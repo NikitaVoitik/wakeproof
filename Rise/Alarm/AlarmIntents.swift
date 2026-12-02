@@ -38,14 +38,20 @@ struct StartMissionIntent: LiveActivityIntent {
     @Parameter(title: "Config ID")
     var configID: String
 
-    init(alarmID: String, configID: String) {
+    /// Fired from a "TEST 10s" alarm: run the alarm's chain without touching its morning.
+    @Parameter(title: "Test", default: false)
+    var isTest: Bool
+
+    init(alarmID: String, configID: String, isTest: Bool = false) {
         self.alarmID = alarmID
         self.configID = configID
+        self.isTest = isTest
     }
 
     init() {
         self.alarmID = ""
         self.configID = ""
+        self.isTest = false
     }
 
     @MainActor
@@ -53,7 +59,11 @@ struct StartMissionIntent: LiveActivityIntent {
         if let id = UUID(uuidString: alarmID) {
             try? AlarmManager.shared.stop(id: id)
         }
-        AlarmScheduler.beginMission(configID: UUID(uuidString: configID))
+        if isTest || alarmID == AlarmScheduler.testAlarmID.uuidString {
+            AlarmScheduler.beginTestMission(configID: UUID(uuidString: configID))
+        } else {
+            AlarmScheduler.beginMission(configID: UUID(uuidString: configID))
+        }
         return .result()
     }
 }

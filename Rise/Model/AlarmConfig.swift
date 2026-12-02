@@ -113,8 +113,9 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
     var weekdays: Set<Weekday> = Set(Weekday.allCases)
     var label: String = ""
     var enabled: Bool = true
-    /// Done in order; all of them end the backups.
-    var missions: [MissionStep] = [MissionStep(kind: .math)]
+    /// Done in order; all of them end the backups. Empty means no mission at
+    /// all: the morning is a single Dawn Gate slide (Caustic) / a hold.
+    var missions: [MissionStep] = AlarmConfig.defaultMissions
     /// Backups keep coming until the missions are done (a rolling chain, refilled
     /// whenever Rise runs). When false, exactly `backupCount` backups follow.
     var backupsUntilDone: Bool = true
@@ -130,6 +131,15 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
     var photoID: String?
     /// A "ring in 20 min" alarm: removed once it has rung and been dealt with.
     var isQuick: Bool = false
+    /// Typing mission: your own phrase instead of the built-in wake-up phrases.
+    var typingPhrase: String?
+    /// Scan mission (Hard): further saved codes to scan after `scanPayload`, in order.
+    var scanExtraCodes: [String] = []
+
+    /// The chain a new alarm (or one saved before chains existed) starts with.
+    static let defaultMissions = [MissionStep(kind: .math)]
+    /// Hard scan asks for at most this many codes in a row.
+    static let maxScanCodes = 3
 
     init() {}
 
@@ -137,6 +147,26 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
     var mission: MissionKind { missions.first?.kind ?? .none }
     /// The chain to solve; never empty.
     var missionSteps: [MissionStep] { missions.isEmpty ? [MissionStep(kind: .none)] : missions }
+
+    /// The custom typing phrase, if it has any text.
+    var customPhrase: String? {
+        guard let typingPhrase, !typingPhrase.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return typingPhrase
+    }
+
+    /// Saved codes to scan in order: the first one, plus the extra ones when the
+    /// scan mission is Hard. Empty when no code has been saved.
+    var scanSequence: [String] {
+        guard let first = scanPayload else { return [] }
+        guard missions.first(where: { $0.kind == .scan })?.difficulty == .hard else { return [first] }
+        return Array(([first] + scanExtraCodes.filter { $0 != first }).prefix(Self.maxScanCodes))
+    }
+
+    /// Add a code to the Hard scan sequence (keeps the newest ones, no repeats).
+    mutating func addScanCode(_ payload: String) {
+        guard payload != scanPayload, !scanExtraCodes.contains(payload) else { return }
+        scanExtraCodes = Array((scanExtraCodes + [payload]).suffix(Self.maxScanCodes - 1))
+    }
 
     var usesScan: Bool { missions.contains { $0.kind == .scan } }
     var usesPhoto: Bool { missions.contains { $0.kind == .photo } }
@@ -146,7 +176,8 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, hour, minute, weekdays, label, enabled, missions, mission, backupsUntilDone,
-             backupCount, backupIntervalMinutes, wakeCheckMinutes, scanPayload, oneShotDate, photoID, isQuick
+             backupCount, backupIntervalMinutes, wakeCheckMinutes, scanPayload, oneShotDate, photoID, isQuick,
+             typingPhrase, scanExtraCodes
     }
 
     /// Tolerates configs saved by older builds (single `mission`, no new fields).
@@ -158,10 +189,15 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
         weekdays = try c.decodeIfPresent(Set<Weekday>.self, forKey: .weekdays) ?? []
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        if let steps = try c.decodeIfPresent([MissionStep].self, forKey: .missions), !steps.isEmpty {
+        // A stored `missions` key wins, even when empty (no missions: Dawn Gate).
+        // Only a config without the key (older builds) falls back to its single
+        // `mission`, or to the default chain.
+        if let steps = try c.decodeIfPresent([MissionStep].self, forKey: .missions) {
             missions = steps
         } else if let legacy = try c.decodeIfPresent(MissionKind.self, forKey: .mission) {
             missions = [MissionStep(kind: legacy)]
+        } else {
+            missions = Self.defaultMissions
         }
         backupsUntilDone = try c.decodeIfPresent(Bool.self, forKey: .backupsUntilDone) ?? true
         backupCount = try c.decodeIfPresent(Int.self, forKey: .backupCount) ?? 10
@@ -171,6 +207,8 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
         oneShotDate = try c.decodeIfPresent(Date.self, forKey: .oneShotDate)
         photoID = try c.decodeIfPresent(String.self, forKey: .photoID)
         isQuick = try c.decodeIfPresent(Bool.self, forKey: .isQuick) ?? false
+        typingPhrase = try c.decodeIfPresent(String.self, forKey: .typingPhrase)
+        scanExtraCodes = (try? c.decodeIfPresent([String].self, forKey: .scanExtraCodes)) ?? []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -190,6 +228,8 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
         try c.encodeIfPresent(oneShotDate, forKey: .oneShotDate)
         try c.encodeIfPresent(photoID, forKey: .photoID)
         if isQuick { try c.encode(isQuick, forKey: .isQuick) }
+        try c.encodeIfPresent(typingPhrase, forKey: .typingPhrase)
+        if !scanExtraCodes.isEmpty { try c.encode(scanExtraCodes, forKey: .scanExtraCodes) }
     }
 
     var repeats: Bool { !weekdays.isEmpty }

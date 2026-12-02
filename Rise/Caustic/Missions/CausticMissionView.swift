@@ -27,7 +27,7 @@ struct CausticMissionView: View {
 
     private var config: AlarmConfig? { pending.configID.flatMap(store.config(id:)) }
     private var session: WakeSession? {
-        guard !pending.preview, let id = pending.configID, let s = store.session(for: id), s.isActive(at: .now) else { return nil }
+        guard !pending.isPractice, let id = pending.configID, let s = store.session(for: id), s.isActive(at: .now) else { return nil }
         return s
     }
     private var step: MissionStep { pending.steps.indices.contains(stepIndex) ? pending.steps[stepIndex] : MissionStep(kind: .none) }
@@ -68,7 +68,8 @@ struct CausticMissionView: View {
 
     private var missionLayer: some View {
         VStack(spacing: 0) {
-            CausticEmberFuse(session: session, isCheck: false, preview: pending.preview, label: config?.displayLabel ?? "TEST")
+            CausticEmberFuse(session: session, isCheck: false, preview: pending.preview,
+                             label: pending.isTest ? "TEST RUN · \(config?.displayLabel ?? "ALARM")" : config?.displayLabel ?? "TEST")
             CausticMissionSpine(count: dawnGateOnly ? 0 : pending.steps.count, current: stepIndex, aligned: aligned)
                 .padding(.top, 10)
             Text(dawnGateOnly ? "SLIDE THE DAWN GATE OPEN" : CausticSpec(step).directive)
@@ -100,11 +101,11 @@ struct CausticMissionView: View {
             case .math: CausticMathPrism(spec: spec, onComplete: stepSolved)
             case .shake: CausticPhosphorAmpoule(spec: spec, onComplete: stepSolved)
             case .memory: CausticMirrorLattice(spec: spec, onComplete: stepSolved)
-            case .typing: CausticEngravingBench(spec: spec, phrase: CausticPhrases.phrase(for: spec, custom: config.flatMap { CausticExtras.get($0.id).phrase }), onComplete: stepSolved)
+            case .typing: CausticEngravingBench(spec: spec, phrase: CausticPhrases.phrase(for: spec, custom: config?.customPhrase), onComplete: stepSolved)
             case .walk: CausticHorizonCorridor(spec: spec, onComplete: stepSolved)
             case .order: CausticFocalConstellation(spec: spec, onComplete: stepSolved)
             case .photo: CausticObscuraMatch(spec: spec, photoID: config?.photoID, onComplete: stepSolved)
-            case .scan: CausticDiffractionScan(spec: spec, codes: config.map { CausticExtras.codes(for: $0, spec: spec) } ?? [], onComplete: stepSolved)
+            case .scan: CausticDiffractionScan(spec: spec, codes: spec.scanAnyCode ? [] : config?.scanSequence ?? [], onComplete: stepSolved)
             case .none: CausticThermalCapacitor(spec: spec, onComplete: stepSolved)
             }
         }
@@ -118,7 +119,7 @@ struct CausticMissionView: View {
         CausticHaptics.shared.crystalSwell()
         if stepIndex + 1 < pending.steps.count, !dawnGateOnly {
             stepIndex += 1
-            if !pending.preview { AlarmScheduler.missionStepDone(configID: pending.configID, completed: stepIndex) }
+            if !pending.isPractice { AlarmScheduler.missionStepDone(configID: pending.configID, completed: stepIndex) }
             AccessibilityNotification.Announcement("Aligned. Mission \(stepIndex + 1) of \(pending.steps.count)").post()
         } else {
             solved(escaped: false)
@@ -130,7 +131,7 @@ struct CausticMissionView: View {
         let now = Date()
         let s = session ?? store.session(for: pending.configID ?? UUID())
         let check: Date? = {
-            guard !escaped, !pending.isCheck, !pending.preview, let config, config.wakeCheckMinutes > 0,
+            guard !escaped, !pending.isCheck, !pending.isPractice, let config, config.wakeCheckMinutes > 0,
                   s?.phase == .mission || DebugScene.is("caustic-finale-check") else { return nil }
             return now.addingTimeInterval(TimeInterval(config.wakeCheckMinutes * 60))
         }()
@@ -142,9 +143,11 @@ struct CausticMissionView: View {
             check: check,
             wasCheck: pending.isCheck,
             escaped: escaped,
-            preview: pending.preview,
+            preview: pending.isPractice,
             next: config.flatMap { WakePlanner.nextOccurrence(of: $0, after: now) })
-        if !pending.preview {
+        if pending.isTest {
+            AlarmScheduler.finishTestMission(clearPending: false)
+        } else if !pending.preview {
             Task { await AlarmScheduler.completeMission(configID: pending.configID, clearPending: false, escaped: escaped) }
         }
     }

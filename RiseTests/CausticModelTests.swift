@@ -194,33 +194,174 @@ final class CausticModelTests: XCTestCase {
         XCTAssertTrue(CausticFuse.readout(session: open, now: now)?.hasSuffix("· ∞") ?? false)
     }
 
-    // MARK: Dawn gate (zero-mission prisms)
+    // MARK: Native per-alarm persistence (zero-mission chains, phrase, scan codes)
+
+    private func tempDefaults() throws -> (UserDefaults, String) {
+        let suite = "caustic.tests.\(UUID().uuidString)"
+        return (try XCTUnwrap(UserDefaults(suiteName: suite)), suite)
+    }
+
+    func testEmptyChainRoundTripsButMissingKeyIsLegacyDefault() throws {
+        var c = AlarmConfig()
+        c.missions = []
+        let data = try JSONEncoder().encode(c)
+        XCTAssertEqual(try JSONDecoder().decode(AlarmConfig.self, from: data).missions, [])
+
+        // No `missions` key at all (older builds): the single `mission`, else the default chain.
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        json["missions"] = nil
+        let bare = try JSONDecoder().decode(AlarmConfig.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(bare.missions, AlarmConfig.defaultMissions)
+        json["mission"] = "walk"
+        let legacy = try JSONDecoder().decode(AlarmConfig.self, from: JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(legacy.missions, [MissionStep(kind: .walk)])
+    }
 
     @MainActor
-    func testEmptyChainSurvivesTheDecoderDefault() throws {
-        let suite = "caustic.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+    func testEmptyChainSurvivesTheStore() throws {
+        let (defaults, suite) = try tempDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = AlarmStore(defaults: defaults)
         var c = AlarmConfig()
         c.missions = []
         store.upsert(c)
-        CausticExtras.note(c)
-        defer { CausticExtras.set(c.id, CausticExtra()) }
-        XCTAssertEqual(CausticExtras.get(c.id).dawnGate, true)
+        XCTAssertEqual(AlarmStore(defaults: defaults).config(id: c.id)?.missions, [])
+    }
 
-        // The shared decoder turns an empty chain into the default on reload.
-        let reloaded = AlarmStore(defaults: defaults)
-        XCTAssertEqual(reloaded.config(id: c.id)?.missions, AlarmConfig().missions)
-        CausticExtras.restoreDawnGates(in: reloaded)
-        XCTAssertEqual(reloaded.config(id: c.id)?.missions, [])
+    func testPhraseAndScanSequencePersistOnTheConfig() throws {
+        var c = AlarmConfig()
+        c.missions = [MissionStep(kind: .scan, difficulty: .hard), MissionStep(kind: .typing)]
+        c.scanPayload = "A"
+        c.typingPhrase = "coffee first"
+        c.addScanCode("B")
+        c.addScanCode("A")   // the first code isn't repeated
+        c.addScanCode("C")
+        c.addScanCode("D")   // keeps the newest two extras
+        XCTAssertEqual(c.scanExtraCodes, ["C", "D"])
+        let back = try JSONDecoder().decode(AlarmConfig.self, from: JSONEncoder().encode(c))
+        XCTAssertEqual(back, c)
+        XCTAssertEqual(back.scanSequence, ["A", "C", "D"])
+        XCTAssertEqual(back.customPhrase, "coffee first")
 
-        // A chain set elsewhere wins and clears the flag.
-        var other = c
-        other.missions = [MissionStep(kind: .shake, difficulty: .hard)]
-        reloaded.upsert(other)
-        CausticExtras.restoreDawnGates(in: reloaded)
-        XCTAssertEqual(reloaded.config(id: c.id)?.missions.count, 1)
-        XCTAssertNil(CausticExtras.get(c.id).dawnGate)
+        var normal = back
+        normal.missions[0].difficulty = .normal
+        XCTAssertEqual(normal.scanSequence, ["A"])
+        normal.typingPhrase = "   "
+        XCTAssertNil(normal.customPhrase)
+        normal.scanPayload = nil
+        XCTAssertEqual(normal.scanSequence, [])
+    }
+
+    @MainActor
+    func testCausticExtrasSidecarMigratesOntoConfigsOnce() throws {
+        let (defaults, suite) = try tempDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var gate = AlarmConfig()           // saved by the old decoder: [] came back as the default
+        gate.label = "gate"
+        var changed = AlarmConfig()        // flagged empty, but another UI set a chain since
+        changed.missions = [MissionStep(kind: .shake, difficulty: .hard)]
+        var typed = AlarmConfig()
+        typed.missions = [MissionStep(kind: .scan, difficulty: .hard), MissionStep(kind: .typing)]
+        typed.scanPayload = "A"
+        let seed = AlarmStore(defaults: defaults)
+        [gate, changed, typed].forEach(seed.upsert)
+
+        // Exactly what the retired `CausticExtras` wrote: JSONEncoder over [UUID: CausticExtra].
+        struct OldExtra: Encodable { var phrase: String?; var extraCodes: [String] = []; var dawnGate: Bool? }
+        let sidecar: [UUID: OldExtra] = [
+            gate.id: OldExtra(dawnGate: true),
+            changed.id: OldExtra(dawnGate: true),
+            typed.id: OldExtra(phrase: "good morning", extraCodes: ["B", "C"]),
+        ]
+        defaults.set(try JSONEncoder().encode(sidecar), forKey: AlarmStore.legacyCausticExtrasKey)
+
+        let store = AlarmStore(defaults: defaults)
+        XCTAssertNil(defaults.data(forKey: AlarmStore.legacyCausticExtrasKey), "sidecar is retired")
+        XCTAssertEqual(store.config(id: gate.id)?.missions, [])
+        XCTAssertEqual(store.config(id: changed.id)?.missions, changed.missions)
+        XCTAssertEqual(store.config(id: typed.id)?.typingPhrase, "good morning")
+        XCTAssertEqual(store.config(id: typed.id)?.scanSequence, ["A", "B", "C"])
+
+        // Persisted: a fresh load (no sidecar any more) still sees it.
+        let again = AlarmStore(defaults: defaults)
+        XCTAssertEqual(again.config(id: gate.id)?.missions, [])
+        XCTAssertEqual(again.config(id: typed.id)?.typingPhrase, "good morning")
+    }
+
+    // MARK: TEST 10s (per-alarm test run)
+
+    @MainActor
+    func testTestAlarmCarriesTheAlarmItself() {
+        var c = AlarmConfig()
+        c.label = "Gym"
+        c.missions = [MissionStep(kind: .photo), MissionStep(kind: .walk)]
+        let r = AlarmScheduler.testAlarmRequest(for: c)
+        XCTAssertEqual(r.title, "Test · Gym")
+        XCTAssertEqual(r.button, "Mission")
+        XCTAssertEqual(r.metadata.configID, c.id)
+        XCTAssertEqual(r.metadata.mission, .photo)
+        XCTAssertTrue(r.metadata.isTest)
+        XCTAssertFalse(r.metadata.isBackup)
+
+        var gate = c
+        gate.missions = []
+        XCTAssertEqual(AlarmScheduler.testAlarmRequest(for: gate).button, "I'm up")
+        XCTAssertNil(AlarmScheduler.testAlarmRequest(for: nil).metadata.configID)
+        XCTAssertTrue(AlarmScheduler.testAlarmRequest(for: nil).metadata.isTest)
+    }
+
+    func testMetadataFromOlderBuildsIsNotATest() throws {
+        let m = try JSONDecoder().decode(RiseMetadata.self, from: Data(#"{"mission":"math","isBackup":true}"#.utf8))
+        XCTAssertFalse(m.isTest)
+        XCTAssertTrue(m.isBackup)
+    }
+
+    @MainActor
+    func testTestRunOpensTheRealChainWithoutTouchingTheMorning() throws {
+        let (defaults, suite) = try tempDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlarmStore(defaults: defaults)
+        var c = AlarmConfig()
+        c.missions = [MissionStep(kind: .order, difficulty: .hard), MissionStep(kind: .typing)]
+        store.upsert(c)
+        var gate = AlarmConfig()
+        gate.missions = []
+        store.upsert(gate)
+        let now = Date()
+        store.mutate { s in
+            s.sessions[c.id] = WakeSession(occurrence: now.addingTimeInterval(-60), backupsStart: now.addingTimeInterval(60), count: 5, interval: 60)
+            s.scheduledMain[c.id] = c.mainSignature
+            s.scheduledBackups[c.id] = [UUID(): now.addingTimeInterval(60)]
+        }
+        store.missionProgress[c.id] = 1
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let before = try encoder.encode(store.state)
+
+        AlarmScheduler.beginTestMission(configID: c.id, store: store)
+        let pending = try XCTUnwrap(store.pendingMission)
+        XCTAssertTrue(pending.isTest)
+        XCTAssertTrue(pending.isPractice)
+        XCTAssertFalse(pending.preview)
+        XCTAssertEqual(pending.configID, c.id)
+        XCTAssertEqual(pending.steps, c.missions)
+        XCTAssertEqual(pending.startAt, 0)
+
+        AlarmScheduler.finishTestMission(store: store)
+        XCTAssertNil(store.pendingMission)
+        XCTAssertEqual(try encoder.encode(store.state), before, "no history, session or schedule change")
+        XCTAssertTrue(store.state.history.isEmpty)
+        XCTAssertEqual(store.missionProgress[c.id], 1, "the real morning's progress is kept")
+
+        // A zero-mission alarm tests its Dawn Gate.
+        AlarmScheduler.beginTestMission(configID: gate.id, store: store)
+        XCTAssertEqual(store.pendingMission?.configID, gate.id)
+        XCTAssertEqual(store.pendingMission?.steps, gate.missionSteps)
+        XCTAssertEqual(store.config(id: gate.id)?.missions, [])
+
+        // Unknown alarm (deleted meanwhile): a generic test mission.
+        AlarmScheduler.beginTestMission(configID: UUID(), store: store)
+        XCTAssertNil(store.pendingMission?.configID)
+        XCTAssertEqual(store.pendingMission?.isTest, true)
     }
 }
