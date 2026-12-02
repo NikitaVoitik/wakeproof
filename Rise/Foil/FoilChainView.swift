@@ -15,29 +15,49 @@ struct FoilChainView: View {
     @State private var capturing: Int?
     @State private var scanning = false
     @State private var checkDrag: CGFloat?
+    /// The camera carried through the slit: 0 = the slit at the contact, 1 = the whole gap.
+    @State private var opened: CGFloat = 0
     @FocusState private var phraseFocused: Bool
 
-    private let layerHeight: CGFloat = 78
     private var size: CGSize { sheet.size }
     private var steps: [MissionStep] { sheet.draft?.config.missions ?? [] }
-    private var gapTop: CGFloat { sheet.safeTop + 74 }
-    private var plateTop: CGFloat { size.height - sheet.safeBottom - 236 }
+    private var contactY: CGFloat { sheet.draft?.anchor.y ?? size.height / 2 }
+    /// The waking face's lower surface and the evening face's upper surface: the space between
+    /// them is all the room the layers have.
+    private var gapTop: CGFloat { sheet.safeTop + 100 }
+    private var gapBottom: CGFloat { plateTop - 58 }
+    private var slot: CGFloat { (gapBottom - gapTop) / CGFloat(AlarmConfig.maxMissions) }
+    private var plateTop: CGFloat { size.height - sheet.safeBottom - 214 }
+    private var top: CGFloat { contactY + (gapTop - contactY) * opened }
+    private var bottom: CGFloat { contactY + (gapBottom - contactY) * opened }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            surfaces
+            faces
             layers
+            insertionPoint
             returnFold
             plate
             if let dragKind {
-                plateCell(dragKind, active: true)
-                    .frame(width: 96, height: 62)
+                // The impression pulled off the plate, carried to its insertion point.
+                FoilSample(kind: dragKind)
+                    .frame(width: 96, height: 30)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(FoilInk.violet).shadow(color: .black.opacity(0.8), radius: 6, y: 4))
                     .position(dragPoint)
                     .allowsHitTesting(false)
             }
         }
         .coordinateSpace(name: "contact")
-        .onAppear { if DebugScene.is("foil-sample") { sampling = .shake } }
+        .onAppear {
+            if DebugScene.is("foil-sample") { sampling = .shake }
+            if DebugScene.is("foil-insert") {
+                // Capture: the Walk impression carried up from the plate to the insertion point after layer 1.
+                sampling = .walk; dragKind = .walk
+                dragPoint = CGPoint(x: size.width * 0.62, y: gapTop + slot * 1.05)
+            }
+            withAnimation(.easeInOut(duration: 0.75)) { opened = 1 }
+        }
         .fullScreenCover(item: Binding(get: { capturing.map { CaptureRequest(index: $0) } }, set: { capturing = $0?.index })) { req in
             DarkroomCamera(title: "The place you'll photograph tomorrow") { image in
                 capturing = nil
@@ -56,25 +76,30 @@ struct FoilChainView: View {
 
     // MARK: The two surfaces
 
-    private var surfaces: some View {
-        let bottom = gapTop + CGFloat(max(steps.count, 1)) * layerHeight + 18
+    /// Tomorrow's surface above, tonight's below: two slabs of the same foil, parted at the contact.
+    private var faces: some View {
+        let time = sheet.draft.map { FoilText.time($0.config.hour, $0.config.minute) } ?? ""
         return ZStack(alignment: .topLeading) {
-            // Tomorrow's surface: the waking finger meets the first layer first.
+            // The dark interior between them.
+            Rectangle().fill(FoilInk.night).frame(width: size.width, height: max(bottom - top, 0)).position(x: size.width / 2, y: (top + bottom) / 2)
+            // Waking face.
+            slab(height: top, litEdgeAtBottom: true)
+                .frame(width: size.width, height: top).position(x: size.width / 2, y: top / 2)
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(sheet.draft.map { FoilText.time($0.config.hour, $0.config.minute) } ?? "") · you, waking")
-                    .font(.foil(13, .semibold)).tracking(0.6)
-                Text("first layer runs first").font(.foil(10)).opacity(0.7)
+                Text("\(time) · you, waking").font(.foil(14, .semibold)).tracking(0.6)
+                Text("the first layer under this face runs first").font(.foil(10.5)).opacity(0.75)
             }
             .engraved(FoilInk.boneDim)
-            .position(x: 110, y: gapTop - 34)
-            Rectangle().fill(LinearGradient(colors: [FoilInk.carbon, .clear], startPoint: .top, endPoint: .bottom))
-                .frame(width: size.width, height: 18).position(x: size.width / 2, y: gapTop - 9)
-            // Tonight's surface, below the last layer.
-            Rectangle().fill(LinearGradient(colors: [.clear, FoilInk.violet.opacity(0.7)], startPoint: .top, endPoint: .bottom))
-                .frame(width: size.width, height: 14).position(x: size.width / 2, y: bottom + 52)
-            Text("tonight · \(steps.count) of 4 layers")
-                .font(.foil(11)).engraved(FoilInk.boneFaint)
-                .position(x: 90, y: bottom + 70)
+            .fixedSize()
+            .position(x: 130, y: top - 30)
+            .opacity(Double(opened))
+            // Evening face.
+            slab(height: size.height - bottom, litEdgeAtBottom: false)
+                .frame(width: size.width, height: size.height - bottom).position(x: size.width / 2, y: (bottom + size.height) / 2)
+            Text("tonight · \(steps.count) of \(AlarmConfig.maxMissions) layers between them")
+                .font(.foil(11)).engraved(FoilInk.boneFaint).fixedSize()
+                .position(x: 130, y: bottom + 18)
+                .opacity(Double(opened))
             Button { sheet.closeChain() } label: {
                 Text("Close the contact").font(.foil(13, .semibold)).tracking(0.6).engraved(FoilInk.boneDim).padding(10)
             }
@@ -83,21 +108,47 @@ struct FoilChainView: View {
         }
     }
 
+    private func slab(height: CGFloat, litEdgeAtBottom: Bool) -> some View {
+        ZStack(alignment: litEdgeAtBottom ? .bottom : .top) {
+            LinearGradient(colors: litEdgeAtBottom ? [FoilInk.violetDeep, FoilInk.violet] : [Color(red: 0.25, green: 0.21, blue: 0.31), FoilInk.violetDeep],
+                           startPoint: .top, endPoint: .bottom)
+            // The grazing highlight on the face's edge, and its contact shadow into the gap.
+            Rectangle().fill(FoilInk.bone.opacity(0.4)).frame(height: 0.8)
+            Rectangle().fill(LinearGradient(colors: [.black.opacity(0.6), .clear], startPoint: litEdgeAtBottom ? .bottom : .top, endPoint: litEdgeAtBottom ? .top : .bottom))
+                .frame(height: 10).offset(y: litEdgeAtBottom ? 10 : -10)
+        }
+        .allowsHitTesting(false)
+    }
+
     // MARK: Layers
 
-    private func layerY(_ i: Int) -> CGFloat { gapTop + CGFloat(i) * layerHeight + layerHeight / 2 }
+    /// Where a dragged plate impression would go, and how far later layers make way for it.
+    private var insertion: Int? {
+        guard dragKind != nil, dragPoint.y < plateTop - 4, steps.count < AlarmConfig.maxMissions else { return nil }
+        return min(max(Int(((dragPoint.y - gapTop) / slot).rounded()), 0), steps.count)
+    }
+
+    private func layerTop(_ i: Int) -> CGFloat {
+        let made = insertion.map { i >= $0 ? slot * 0.55 : 0 } ?? 0
+        return top + CGFloat(i) * slot * opened + made
+    }
 
     @ViewBuilder
     private var layers: some View {
         ForEach(Array(steps.enumerated()), id: \.offset) { i, step in
             let drag = layerDrag?.index == i ? layerDrag!.offset : .zero
             let depthAxis = layerDrag?.index == i && layerDrag?.axis == .horizontal
-            layerPlate(step, index: i, live: depthAxis ? liveStep(step, dx: drag.width) : step)
-                .frame(width: size.width - 36, height: layerHeight - 8)
-                .offset(x: depthAxis ? 0 : drag.width, y: depthAxis ? 0 : drag.height)
-                .position(x: size.width / 2, y: layerY(i))
+            let live = depthAxis ? liveStep(step, dx: drag.width) : step
+            // Deeper stops sit deeper in the gap: thicker, lower, darker, with a longer shadow.
+            let depth = depthAxis ? Double(FoilStop.index(step.difficulty)) + Double(drag.width / 70) : Double(FoilStop.index(step.difficulty))
+            layerSlab(step, index: i, live: live, depth: min(max(depth, 0), 2), demonstrating: depthAxis)
+                .frame(width: size.width, height: slot)
+                .offset(y: depthAxis ? 0 : drag.height)
+                .position(x: size.width / 2, y: layerTop(i) + slot / 2)
                 .zIndex(layerDrag?.index == i ? 2 : 0)
+                .opacity(Double(opened))
                 .gesture(layerGesture(i))
+                .animation(.spring(response: 0.35, dampingFraction: 0.8), value: insertion)
         }
     }
 
@@ -108,43 +159,73 @@ struct FoilChainView: View {
         return s
     }
 
-    private func layerPlate(_ step: MissionStep, index: Int, live: MissionStep) -> some View {
+    private func layerSlab(_ step: MissionStep, index: Int, live: MissionStep, depth: Double, demonstrating: Bool) -> some View {
         let stop = FoilStop.index(live.difficulty)
-        return HStack(spacing: 12) {
-            Image(systemName: step.kind.systemImage).font(.system(size: 20, weight: .light)).engraved()
-                .frame(width: 34)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(FoilSpec.name(step.kind)).font(.foil(16, .semibold)).engraved()
-                Text(FoilSpec.consequence(live)).font(.foil(12)).engraved(FoilInk.amber)
-                    .contentTransition(.numericText())
-                param(step, index: index)
-            }
-            Spacer(minLength: 4)
-            // Three labelled stops: dragging the impression deeper into the foil.
-            HStack(spacing: 6) {
-                ForEach(0..<3, id: \.self) { k in
-                    VStack(spacing: 2) {
-                        Circle().fill(k <= stop ? FoilInk.bone.opacity(0.85) : FoilInk.boneFaint.opacity(0.4))
-                            .frame(width: 7 + CGFloat(k) * 3, height: 7 + CGFloat(k) * 3)
-                        Text(FoilStop.title(FoilStop.at(k))).font(.foil(8.5, k == stop ? .bold : .regular))
-                            .engraved(k == stop ? FoilInk.bone : FoilInk.boneFaint)
+        let thickness = slot * CGFloat(0.66 + depth * 0.14)
+        return ZStack(alignment: .topLeading) {
+            // The layer itself: an edge-to-edge sheet of foil occupying its share of the gap.
+            Rectangle()
+                .fill(LinearGradient(colors: [Color(red: 0.29, green: 0.25, blue: 0.35).opacity(1 - depth * 0.15), FoilInk.violetDeep],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(alignment: .top) { Rectangle().fill(FoilInk.bone.opacity(0.35)).frame(height: 0.7) }
+                .shadow(color: .black.opacity(0.85), radius: 3 + depth * 3, y: 2 + depth * 3)
+                .frame(height: thickness)
+                .offset(y: (slot - thickness) / 2 + CGFloat(depth) * 3)
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(index + 1) · \(FoilSpec.name(step.kind))").font(.foil(16, .semibold)).engraved()
+                    Text(FoilSpec.consequence(live)).font(.foil(12)).engraved(FoilInk.amber)
+                        .contentTransition(.numericText())
+                }
+                Spacer(minLength: 4)
+                // The layer's opening: its own settings live here, and while it is pushed between
+                // stops it demonstrates exactly what that stop asks for.
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5).fill(FoilInk.night.opacity(0.85))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.25)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                    if demonstrating {
+                        FoilSample(kind: step.kind).padding(4)
+                    } else {
+                        param(step, index: index).padding(.horizontal, 6)
+                    }
+                }
+                .frame(width: 128, height: max(thickness - 22, 30))
+                // Three stops cut at three depths along the layer's edge.
+                VStack(spacing: 3) {
+                    ForEach(0..<3, id: \.self) { k in
+                        HStack(spacing: 3) {
+                            Rectangle().fill(k == stop ? FoilInk.bone : FoilInk.boneFaint.opacity(0.5))
+                                .frame(width: 6 + CGFloat(k) * 4, height: k == stop ? 2 : 1)
+                            Text(FoilStop.title(FoilStop.at(k))).font(.foil(8.5, k == stop ? .bold : .regular))
+                                .engraved(k == stop ? FoilInk.bone : FoilInk.boneFaint)
+                        }
+                        .frame(width: 58, alignment: .leading)
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .frame(height: slot)
+            .offset(y: CGFloat(depth) * 3)
         }
-        .padding(.horizontal, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(LinearGradient(colors: [FoilInk.violet.opacity(0.95 - Double(stop) * 0.15), FoilInk.violetDeep],
-                                     startPoint: .top, endPoint: .bottom))
-                .shadow(color: .black.opacity(0.75), radius: 4 + CGFloat(stop) * 2, y: 3)
-        )
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Layer \(index + 1): \(FoilSpec.name(step.kind)), \(FoilStop.title(step.difficulty)), \(FoilSpec.consequence(step))")
         .accessibilityAdjustableAction { dir in setStop(index, FoilStop.index(step.difficulty) + (dir == .increment ? 1 : -1)) }
         .accessibilityAction(named: "Move earlier") { move(index, to: index - 1) }
         .accessibilityAction(named: "Move later") { move(index, to: index + 1) }
         .accessibilityAction(named: "Lift clear") { remove(index) }
+    }
+
+    /// The visible insertion point between layers while an impression is carried in.
+    @ViewBuilder
+    private var insertionPoint: some View {
+        if let i = insertion {
+            let y = top + CGFloat(i) * slot + slot * 0.27
+            Rectangle().fill(FoilInk.amber.opacity(0.8)).frame(width: size.width - 40, height: 1.5)
+                .shadow(color: FoilInk.amber.opacity(0.6), radius: 4)
+                .position(x: size.width / 2, y: y)
+                .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder
@@ -159,7 +240,7 @@ struct FoilChainView: View {
                     .onSubmit { commitPhrase(index) }
                     .onChange(of: phraseFocused) { _, f in if !f { commitPhrase(index) } }
             } else {
-                Text("“\(FoilSpec.phrase(step))” · touch to rewrite").font(.foil(10.5)).engraved(FoilInk.boneDim).lineLimit(1)
+                Text("“\(FoilSpec.phrase(step))”\ntouch to rewrite").font(.foil(10)).engraved(FoilInk.boneDim).lineLimit(2)
                     .onTapGesture {
                         phraseText = FoilSpec.phrase(step)
                         editingPhrase = index
@@ -168,8 +249,9 @@ struct FoilChainView: View {
             }
         case .walk:
             // Stretch the step count to set an exact target.
-            Text("stretch: \(FoilSpec.walkSteps(step)) steps ⟷").font(.foil(10.5)).engraved(FoilInk.boneDim)
-                .padding(.vertical, 2)
+            Text("⟷ \(FoilSpec.walkSteps(step)) steps\nstretch").font(.foil(10.5)).multilineTextAlignment(.center).engraved(FoilInk.boneDim)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(.rect)
                 .gesture(DragGesture(minimumDistance: 2).onChanged { v in
                     let base = sheet.draft?.config.missions[index].steps ?? FoilSpec.walkPreset(step.difficulty)
                     let n = min(max(base + Int(v.translation.width / 4), FoilSpec.walkRange.lowerBound), FoilSpec.walkRange.upperBound)
@@ -185,18 +267,18 @@ struct FoilChainView: View {
             let ref = step.photoID ?? sheet.draft?.config.photoID
             HStack(spacing: 6) {
                 if let ref, let img = PhotoStore.thumbnail(ref) {
-                    Image(uiImage: img).resizable().scaledToFill().frame(width: 22, height: 16).clipShape(.rect(cornerRadius: 3))
+                    Image(uiImage: img).resizable().scaledToFill().frame(width: 30, height: 24).clipShape(.rect(cornerRadius: 3))
                 }
-                Text(ref == nil ? "look through the opening to capture" : "look through to replace").font(.foil(10.5))
+                Text(ref == nil ? "look through to capture" : "look through to replace").font(.foil(10))
             }
             .engraved(ref == nil ? FoilInk.amber : FoilInk.boneDim)
             .onTapGesture { capturing = index }
         case .scan:
-            Text(sheet.draft?.config.scanPayload.map { "code \($0.prefix(12)) · touch to replace" } ?? "any code · touch to register yours")
-                .font(.foil(10.5)).engraved(FoilInk.boneDim).lineLimit(1)
+            Text(sheet.draft?.config.scanPayload.map { "code \($0.prefix(10))\ntouch to replace" } ?? "any code\ntouch to register")
+                .font(.foil(10)).engraved(FoilInk.boneDim).lineLimit(2)
                 .onTapGesture { scanning = true }
         default:
-            EmptyView()
+            FoilSample(kind: step.kind, live: false).padding(4)
         }
     }
 
@@ -220,13 +302,12 @@ struct FoilChainView: View {
                 guard let axis = layerDrag?.axis else { return }
                 if axis == .horizontal {
                     // Released at a stop: Easy, Medium or Hard.
-                    if abs(v.translation.width) > size.width * 0.7, v.translation.width < 0 { remove(i); return }
                     setStop(i, FoilStop.index(steps[i].difficulty) + Int((v.translation.width / 70).rounded()))
                 } else {
-                    let y = layerY(i) + v.translation.height
-                    // Lifted clear of the gap: removed.
-                    if y > plateTop - 10 || y < gapTop - 60 { remove(i); return }
-                    let target = min(max(Int(((y - gapTop) / layerHeight).rounded(.down)), 0), steps.count - 1)
+                    let y = layerTop(i) + slot / 2 + v.translation.height
+                    // Lifted clear of the gap (through either face): removed.
+                    if y > gapBottom + 10 || y < gapTop - 10 { remove(i); return }
+                    let target = min(max(Int(((y - gapTop) / slot).rounded(.down)), 0), steps.count - 1)
                     move(i, to: target)
                 }
             }
@@ -251,40 +332,46 @@ struct FoilChainView: View {
         sheet.updateDraft { $0.config.missions.remove(at: i) }
     }
 
-    private func insert(_ kind: MissionKind, at y: CGFloat) {
+    private func insert(_ kind: MissionKind, at index: Int) {
         guard steps.count < AlarmConfig.maxMissions else { FoilHaptics.slip(); return }
-        let index = min(max(Int(((y - gapTop) / layerHeight).rounded()), 0), steps.count)
         FoilHaptics.knock()
-        sheet.updateDraft { $0.config.missions.insert(MissionStep(kind: kind, difficulty: .normal), at: index) }
+        sheet.updateDraft { $0.config.missions.insert(MissionStep(kind: kind, difficulty: .normal), at: min(max(index, 0), $0.config.missions.count)) }
     }
 
     // MARK: The wake-up check: a return fold from the last mission's exit face
 
     private var returnFold: some View {
         let minutes = sheet.draft?.config.wakeCheckMinutes ?? 0
-        let base = gapTop + CGFloat(max(steps.count, 1)) * layerHeight - 4
+        // The last layer's exit face (its lower surface).
+        let exitY = top + CGFloat(max(steps.count, 1)) * slot * opened - slot * 0.12 + (insertion != nil ? slot * 0.55 : 0)
         let pulled = checkDrag ?? FoilWakeCheck.distance(forMinutes: minutes)
         let m = FoilWakeCheck.minutes(forDistance: pulled)
-        let h = min(pulled, 220) * 0.28 + 8
+        let h = min(pulled, 220) * 0.3
+        let x0 = size.width - 40
         return ZStack(alignment: .topLeading) {
+            // The fold grows out of the exit face, curling back toward the waking side.
             Path { p in
-                p.move(to: CGPoint(x: size.width - 60, y: base))
-                p.addQuadCurve(to: CGPoint(x: size.width - 60 - h * 1.2, y: base + h), control: CGPoint(x: size.width - 40, y: base + h))
+                p.move(to: CGPoint(x: x0, y: exitY))
+                p.addQuadCurve(to: CGPoint(x: x0 - 14 - h * 1.1, y: exitY + 10 + h), control: CGPoint(x: x0 + 8, y: exitY + 10 + h))
             }
-            .stroke(FoilInk.bone.opacity(m > 0 ? 0.6 : 0.2), lineWidth: 2)
+            .stroke(FoilInk.bone.opacity(m > 0 ? 0.7 : 0.25), style: StrokeStyle(lineWidth: m > 0 ? 3 : 1.5, lineCap: .round))
             VStack(alignment: .trailing, spacing: 1) {
                 Text(FoilWakeCheck.label(m)).font(.foil(11, .semibold))
-                Text(m > 0 ? "tuck flush to turn it off" : "pull out 3–30 min for a check").font(.foil(9)).opacity(0.7)
+                Text(m > 0 ? "push it back to retract" : "pull down 3–30 min for a check").font(.foil(9)).opacity(0.7)
             }
             .engraved(m > 0 ? FoilInk.bone : FoilInk.boneFaint)
             .fixedSize()
-            .padding(8)
+            .padding(10)
             .contentShape(.rect)
-            .position(x: size.width - 150, y: base + 22 + h * 0.4)
+            .position(x: x0 - 70 - h * 0.6, y: exitY + 20 + h)
+            .opacity(Double(opened))
             .gesture(DragGesture(minimumDistance: 1).onChanged { v in
-                let d = max(FoilWakeCheck.distance(forMinutes: minutes) + max(v.translation.width * -1, v.translation.height), 0)
-                if FoilWakeCheck.minutes(forDistance: d) != FoilWakeCheck.minutes(forDistance: checkDrag ?? 0) { FoilHaptics.detent() }
-                checkDrag = min(d, FoilWakeCheck.distance(forMinutes: 30) + 10)
+                // Measured along the fold: down/left draws it out, an ordinary reverse drag
+                // (up or right) retracts it all the way.
+                let along = v.translation.height * 0.85 - v.translation.width * 0.5
+                let d = min(max(FoilWakeCheck.distance(forMinutes: minutes) + along, 0), FoilWakeCheck.distance(forMinutes: 30) + 10)
+                if FoilWakeCheck.minutes(forDistance: d) != FoilWakeCheck.minutes(forDistance: checkDrag ?? FoilWakeCheck.distance(forMinutes: minutes)) { FoilHaptics.detent() }
+                checkDrag = d
             }.onEnded { _ in
                 let m = FoilWakeCheck.minutes(forDistance: checkDrag ?? 0)
                 sheet.updateDraft { $0.config.wakeCheckMinutes = m }
@@ -299,77 +386,88 @@ struct FoilChainView: View {
         }
     }
 
-    // MARK: The tooling plate
+    // MARK: The inner plate
 
-    private var plate: some View {
-        let cols = 3
-        let w = (size.width - 48) / CGFloat(cols), h: CGFloat = 62
-        return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 16)
-                .fill(LinearGradient(colors: [FoilInk.violetDeep, Color.black.opacity(0.85)], startPoint: .top, endPoint: .bottom))
-                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(FoilInk.bone.opacity(0.08)))
-                .frame(width: size.width - 24, height: h * 3 + 40)
-                .position(x: size.width / 2, y: plateTop + (h * 3 + 40) / 2)
-            Text(steps.count >= 4 ? "Four layers fill the gap" : "Run a finger over one · draw it into the gap")
-                .font(.foil(10)).engraved(FoilInk.boneFaint)
-                .position(x: size.width / 2, y: plateTop + 12)
-            ForEach(Array(FoilSpec.plate.enumerated()), id: \.element) { i, kind in
-                let p = CGPoint(x: 24 + w * (CGFloat(i % cols) + 0.5), y: plateTop + 30 + h * (CGFloat(i / cols) + 0.5))
-                plateCell(kind, active: sampling == kind)
-                    .frame(width: w - 8, height: h - 8)
-                    .position(p)
-                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("contact"))
-                        .onChanged { v in
-                            sampling = kind
-                            if hypot(v.translation.width, v.translation.height) > 14 {
-                                dragKind = kind
-                                dragPoint = v.location
-                            }
-                        }
-                        .onEnded { v in
-                            if dragKind != nil, v.location.y < plateTop - 4 { insert(kind, at: v.location.y) }
-                            dragKind = nil
-                            sampling = nil
-                        })
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(FoilSpec.name(kind))
-                    .accessibilityHint("Draws this impression into the gap.")
-                    .accessibilityAction { insert(kind, at: gapTop + CGFloat(steps.count) * layerHeight) }
-            }
-        }
+    private func cellCenter(_ i: Int) -> CGPoint {
+        let w = (size.width - 40) / 3, h: CGFloat = 50
+        return CGPoint(x: 20 + w * (CGFloat(i % 3) + 0.5), y: plateTop + 34 + h * (CGFloat(i / 3) + 0.5))
     }
 
-    private func plateCell(_ kind: MissionKind, active: Bool) -> some View {
-        VStack(spacing: 3) {
-            if active {
-                FoilSample(kind: kind).frame(height: 26)
-            } else {
-                Image(systemName: kind.systemImage).font(.system(size: 18, weight: .light)).engraved(FoilInk.bone)
-                    .frame(height: 26)
+    private func cellAt(_ p: CGPoint) -> MissionKind? {
+        let w = (size.width - 40) / 3, h: CGFloat = 50
+        let col = Int((p.x - 20) / w), row = Int((p.y - plateTop - 34) / h)
+        guard (0..<3).contains(col), (0..<3).contains(row) else { return nil }
+        return FoilSpec.plate[row * 3 + col]
+    }
+
+    /// One plate with the nine working impressions cut into it. Sweep a finger across it to
+    /// feel (and see) each one; pull one up off the plate to carry it to an insertion point.
+    private var plate: some View {
+        let w = (size.width - 40) / 3, h: CGFloat = 50
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(LinearGradient(colors: [Color(red: 0.25, green: 0.21, blue: 0.31), FoilInk.violetDeep], startPoint: .top, endPoint: .bottom))
+                .overlay(alignment: .top) { Rectangle().fill(FoilInk.bone.opacity(0.35)).frame(height: 0.8) }
+                .frame(width: size.width, height: size.height - plateTop)
+                .position(x: size.width / 2, y: (plateTop + size.height) / 2)
+            Text(steps.count >= AlarmConfig.maxMissions ? "Four layers fill the gap · lift one clear first" : "Sweep across the plate · pull one up into the gap")
+                .font(.foil(10)).engraved(FoilInk.boneFaint)
+                .position(x: size.width / 2, y: plateTop + 14)
+            ForEach(Array(FoilSpec.plate.enumerated()), id: \.element) { i, kind in
+                let on = sampling == kind
+                // Each impression is a recess in the one plate: shadowed upper lip, lit lower lip.
+                ZStack {
+                    RoundedRectangle(cornerRadius: 4).fill(Color.black.opacity(on ? 0.6 : 0.4))
+                    RoundedRectangle(cornerRadius: 4).strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.22)], startPoint: .top, endPoint: .bottom), lineWidth: 1)
+                    VStack(spacing: 0) {
+                        FoilSample(kind: kind, live: on).frame(height: 24)
+                        Text(FoilSpec.name(kind)).font(.foil(9.5, .medium)).engraved(on ? FoilInk.bone : FoilInk.boneDim)
+                    }
+                }
+                .frame(width: w - 8, height: h - 6)
+                .opacity(dragKind == kind ? 0.35 : 1)
+                .position(cellCenter(i))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(FoilSpec.name(kind))
+                .accessibilityHint("Draws this impression into the gap after the last layer.")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { insert(kind, at: steps.count) }
             }
-            Text(FoilSpec.name(kind)).font(.foil(10.5, .medium)).engraved(FoilInk.boneDim)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(active ? 0.55 : 0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.black.opacity(0.8), lineWidth: 1))
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("contact"))
+            .onChanged { v in
+                guard v.startLocation.y > plateTop else { return }
+                if dragKind == nil {
+                    let k = cellAt(v.location)
+                    if k != sampling, k != nil { FoilHaptics.detent() }
+                    sampling = k ?? sampling
+                    // Pulled up off the plate: it comes away with the finger.
+                    if v.location.y < plateTop + 4, let s = sampling { dragKind = s; FoilHaptics.knock() }
+                }
+                if dragKind != nil { dragPoint = v.location }
+            }
+            .onEnded { _ in
+                if let k = dragKind, let i = insertion { insert(k, at: i) }
+                dragKind = nil
+                sampling = DebugScene.is("foil-sample") ? .shake : nil
+            })
     }
 
     private func savePhoto(_ image: UIImage, index: Int) async {
         guard let id = await PhotoStore.save(image) else { return }
-        sheet.updateDraft { d in
-            if let old = d.config.missions[index].photoID { PhotoStore.delete(old) }
-            d.config.missions[index].photoID = id
-            if d.config.photoID == nil { d.config.photoID = id }
-        }
+        sheet.replacePhoto(layer: index, with: id)
     }
 }
 
 /// A small sample of each working impression, demonstrated only while a finger is on it.
 struct FoilSample: View {
     let kind: MissionKind
+    /// Demonstrating (a finger on it); otherwise the impression rests at a fixed frame.
+    var live = true
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30)) { ctx in
-            let t = ctx.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !live)) { ctx in
+            let t = live ? ctx.date.timeIntervalSinceReferenceDate : 1.3
             Canvas { g, s in
                 let c = FoilInk.bone
                 switch kind {
@@ -431,7 +529,7 @@ struct FoilRegisterCode: View {
             VStack(spacing: 18) {
                 Text("Hold your code in the cut").font(.foil(22)).engraved().padding(.top, 30)
                 if FoilScanner.isAvailable {
-                    FoilScanner { v in if let v { done(v) } }
+                    FoilScanner { v in if let v { done(v.payload) } }
                         .frame(height: 260).clipShape(.rect(cornerRadius: 8)).padding(.horizontal, 20)
                 } else {
                     Text("No scanner on this device").font(.foil(14)).engraved(FoilInk.boneDim)

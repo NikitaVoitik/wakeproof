@@ -79,20 +79,8 @@ enum AlarmScheduler {
 
         var state = store.state
 
-        // Mornings that ended without the missions being done go in the history.
-        for config in state.configs {
-            guard let s = state.sessions[config.id], !s.completed, s.occurrence <= now,
-                  !s.isActive(at: now), !s.isCheckPending(at: now) else { continue }
-            switch s.phase {
-            case .mission:
-                state.record(WakeRecord(configID: config.id, label: config.displayLabel, missions: config.missionSteps,
-                                        ringAt: s.occurrence, startedAt: s.startedAt, doneAt: nil,
-                                        backupsRung: s.totalRung(at: s.end), outcome: .unfinished))
-            case .check:
-                state.recordCheck(configID: config.id, .missed)
-            }
-            state.sessions[config.id]?.completed = true
-        }
+        // Lapsed checks restart mission one; spent chains move aside, still open; stale ones are logged.
+        state.settle(now: now)
 
         // Quick alarms disappear once they've rung and been dealt with.
         state.configs.removeAll { c in
@@ -224,7 +212,8 @@ enum AlarmScheduler {
             return
         }
         let now = Date()
-        let session = store.session(for: configID).flatMap { $0.isActive(at: now) ? $0 : nil }
+        store.settle(now: now)
+        let session = store.state.morning(for: configID, at: now)
 
         if let session, session.acceptsConfirmation(at: now) {
             if store.pendingMission?.configID != configID || store.pendingMission?.isCheck != true {
@@ -237,9 +226,9 @@ enum AlarmScheduler {
             // nothing to present
         } else {
             present(PendingMission(configID: configID, steps: config.missionSteps,
-                                   startAt: store.missionProgress[configID] ?? 0))
+                                   startAt: session?.progress?.solved ?? 0))
         }
-        if let session {
+        if let session, session.isActive(at: now) {
             store.mutate { $0.sessions[configID] = WakePlanner.deferForMission(session, now: now) }
             Task { await sync() }
         }
@@ -272,15 +261,25 @@ enum AlarmScheduler {
     }
 
     /// One mission of a chain is done: remember it and give the next one fresh time.
-    static func missionStepDone(configID: UUID?, completed: Int) {
+    /// Bound to its layer: releasing layer 1 twice (a double tap) advances once.
+    @discardableResult
+    static func missionStepDone(configID: UUID?, layer: Int) -> Bool {
         let store = AlarmStore.shared
-        guard let configID else { return }
-        store.missionProgress[configID] = completed
+        guard let configID else { return true }
         let now = Date()
-        if let session = store.session(for: configID), session.isActive(at: now) {
+        var advanced = false
+        store.mutate { advanced = $0.advance(configID, from: layer, at: now) }
+        guard advanced else { return false }
+        if let session = store.session(for: configID), session.isActive(at: now), session.phase == .mission {
             store.mutate { $0.sessions[configID] = WakePlanner.deferForMission(session, now: now) }
             Task { await sync() }
         }
+        return true
+    }
+
+    /// Older callers pass the number of layers solved so far.
+    static func missionStepDone(configID: UUID?, completed: Int) {
+        missionStepDone(configID: configID, layer: completed - 1)
     }
 
     /// Present without the slide-up: at 7 a.m. the mission should just be there.
@@ -294,7 +293,7 @@ enum AlarmScheduler {
     /// morning, arm the wake-up check if there is one, and arm the next morning.
     /// Pass `clearPending: false` to keep the mission screen up (for its finale);
     /// the caller then clears `pendingMission` itself.
-    static func completeMission(configID: UUID?, clearPending: Bool = true, escaped: Bool = false) async {
+    static func completeMission(configID: UUID?, clearPending: Bool = true, escaped: Bool = false, touch: CGPoint? = nil) async {
         let store = AlarmStore.shared
         if clearPending { store.pendingMission = nil }
         guard let configID else {
@@ -306,32 +305,59 @@ enum AlarmScheduler {
             try? manager.stop(id: id)
             cancel(id)
         }
-        store.missionProgress[configID] = nil
         let now = Date()
         store.mutate { state in
-            let session = state.sessions[configID]
+            state.settle(now: now)
             let config = state.configs.first(where: { $0.id == configID })
-            if let session, let config, session.isActive(at: now) {
-                switch session.phase {
-                case .mission:
-                    let check = escaped ? nil : WakePlanner.checkSession(for: config, completedAt: now)
-                    var record = WakeRecord(configID: configID, label: config.displayLabel, missions: config.missionSteps,
-                                            ringAt: session.occurrence, startedAt: session.startedAt ?? now, doneAt: now,
-                                            backupsRung: session.totalRung(at: now), outcome: escaped ? .escaped : .done,
-                                            checkMinutes: check == nil ? 0 : config.wakeCheckMinutes)
-                    record.marks = session.rungBackupDates(at: now).map { WakeMark(kind: .backup, at: $0) }
-                    state.record(record)
-                    if let check {
-                        state.sessions[configID] = check
-                        state.scheduledBackups[configID] = nil
-                        return
+            let ringing = state.sessions[configID].flatMap { $0.isActive(at: now) ? $0 : nil }
+            let session = ringing ?? state.unfinished[configID].flatMap { $0.isUnfinished(at: now) ? $0 : nil }
+            var armedCheck = false
+            defer {
+                if ringing != nil, !armedCheck {
+                    state.sessions[configID]?.completed = true
+                    state.sessions[configID]?.progress = nil
+                }
+                state.unfinished[configID] = nil
+            }
+            guard let session, let config else {
+                state.scheduledBackups[configID] = nil
+                return
+            }
+            switch session.phase {
+            case .mission where session.attempt > 0:
+                // The restarted chain after a missed check: the same morning gets its new segment's end.
+                state.mark(configID: configID, WakeMark(kind: escaped ? .emergency : .restartDone, at: now))
+                if escaped, let i = state.history.lastIndex(where: { $0.configID == configID }) { state.history[i].outcome = .escaped }
+            case .mission:
+                let check = escaped ? nil : WakePlanner.checkSession(for: config, completedAt: now)
+                var record = WakeRecord(configID: configID, label: config.displayLabel, missions: config.missionSteps,
+                                        ringAt: session.occurrence, startedAt: session.startedAt ?? now, doneAt: now,
+                                        backupsRung: session.totalRung(at: now), outcome: escaped ? .escaped : .done,
+                                        checkMinutes: check == nil ? 0 : config.wakeCheckMinutes)
+                record.marks = session.rungBackupDates(at: now).map { WakeMark(kind: .backup, at: $0) }
+                    + (escaped ? [WakeMark(kind: .emergency, at: now)] : [])
+                state.record(record)
+                if let check, ringing != nil {
+                    state.sessions[configID] = check
+                    state.scheduledBackups[configID] = nil
+                    armedCheck = true
+                    return
+                }
+            case .check:
+                if escaped {
+                    // An emergency during the check cancels the occurrence and cuts its history here.
+                    state.mark(configID: configID, WakeMark(kind: .checkRang, at: session.occurrence))
+                    state.mark(configID: configID, WakeMark(kind: .emergency, at: now))
+                    if let i = state.history.lastIndex(where: { $0.configID == configID }) { state.history[i].outcome = .escaped }
+                } else if session.acceptsConfirmation(at: now) {
+                    state.recordCheck(configID: configID, .passed, checkAt: session.occurrence, at: now)
+                    if let touch, let i = state.history.lastIndex(where: { $0.configID == configID }),
+                       let k = state.history[i].marks?.lastIndex(where: { $0.kind == .checkPassed }) {
+                        state.history[i].marks?[k].x = touch.x
+                        state.history[i].marks?[k].y = touch.y
                     }
-                case .check:
-                    state.recordCheck(configID: configID, session.acceptsConfirmation(at: now) && !escaped ? .passed : .missed,
-                                      checkAt: session.occurrence, at: now)
                 }
             }
-            state.sessions[configID]?.completed = true
             state.scheduledBackups[configID] = nil
         }
         await sync()

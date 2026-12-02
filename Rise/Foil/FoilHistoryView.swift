@@ -8,13 +8,26 @@ struct FoilHistoryView: View {
     @Environment(AlarmStore.self) private var store
     @State private var scroll: CGFloat = 0
     @State private var scrollBase: CGFloat = 0
+    @State private var vScroll: CGFloat = 0
+    @State private var vScrollBase: CGFloat = 0
     @State private var scale: CGFloat = 9          // points per minute
     @State private var scaleBase: CGFloat = 9
-    @State private var selected: UUID?
+    @State private var pinchAnchor: CGFloat?
+    @State private var selected: Pick?
 
     private let column: CGFloat = 46
     private var size: CGSize { sheet.size }
     private var top: CGFloat { sheet.safeTop + 120 }
+
+    /// Everything on the reverse that can be touched.
+    enum Pick: Equatable {
+        case trace(UUID), endpoint(UUID), backup(UUID, Int), check(UUID), restart(UUID), emergency(UUID)
+        var id: UUID {
+            switch self {
+            case .trace(let i), .endpoint(let i), .backup(let i, _), .check(let i), .restart(let i), .emergency(let i): i
+            }
+        }
+    }
 
     private struct Trace: Identifiable {
         let record: WakeRecord
@@ -23,11 +36,16 @@ struct FoilHistoryView: View {
         var id: UUID { record.id }
     }
 
+    /// Every day from today back to the oldest kept record (at least three weeks).
     private var days: [Date] {
         let cal = Calendar.current
         let today = cal.startOfDay(for: sheet.now)
-        return (0..<21).compactMap { cal.date(byAdding: .day, value: -$0, to: today) }
+        let oldest = store.state.history.map(\.ringAt).min().map { cal.startOfDay(for: $0) } ?? today
+        let span = max(cal.dateComponents([.day], from: oldest, to: today).day ?? 0, 20)
+        return (0...span).compactMap { cal.date(byAdding: .day, value: -$0, to: today) }
     }
+
+    private var maxScroll: CGFloat { max(CGFloat(days.count) * column - (size.width - 90), 0) }
 
     private var traces: [Trace] {
         let cal = Calendar.current
@@ -41,43 +59,73 @@ struct FoilHistoryView: View {
         return out
     }
 
-    private func y(_ seconds: TimeInterval) -> CGFloat { top + 16 + CGFloat(seconds / 60) * scale }
+    private func y(_ seconds: TimeInterval) -> CGFloat { top + 16 + CGFloat(seconds / 60) * scale - vScroll }
 
     /// A trace leaves its date mark straight down; further alarms that date branch off at an angle.
     private func point(_ t: Trace, _ seconds: TimeInterval) -> CGPoint {
         let yy = y(seconds)
-        return CGPoint(x: t.x + CGFloat(t.branch) * (yy - top - 16) * 0.32, y: yy)
+        return CGPoint(x: t.x + CGFloat(t.branch) * CGFloat(seconds / 60) * scale * 0.32, y: yy)
+    }
+
+    // MARK: Recorded events only
+
+    private func offset(_ r: WakeRecord, _ kind: WakeMark.Kind) -> TimeInterval? {
+        r.marks?.first { $0.kind == kind }?.at.timeIntervalSince(r.ringAt)
+    }
+
+    /// Where the trace ends: when it was done, or the last thing recorded.
+    private func end(_ r: WakeRecord) -> TimeInterval? {
+        if let up = r.upAfter { return up }
+        return r.marks?.map { $0.at.timeIntervalSince(r.ringAt) }.max()
+    }
+
+    /// Recorded backup times (older records kept only a count: no holes are invented for them).
+    private func backupTimes(_ r: WakeRecord) -> [TimeInterval] {
+        (r.marks ?? []).filter { $0.kind == .backup }.map { $0.at.timeIntervalSince(r.ringAt) }
     }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Canvas { g, _ in draw(g) }
                 .allowsHitTesting(false)
+            countLabels
             header
             dateMarks
-            if let id = selected, let t = traces.first(where: { $0.id == id }) {
-                readout(t)
+            if let selected, let t = traces.first(where: { $0.id == selected.id }) {
+                readout(t, selected)
             }
             if store.state.history.isEmpty {
                 Text("Nothing has pressed through yet.\nEach morning will leave a trace here.")
-                    .font(.foil(15)).multilineTextAlignment(.center).engraved(FoilInk.carbonInk)
+                    .font(.foil(15)).multilineTextAlignment(.center).engraved(FoilInk.boneDim)
                     .position(x: size.width / 2, y: size.height / 2)
             }
         }
         .contentShape(.rect)
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { v in
-                if abs(v.translation.width) > 8 { scroll = min(max(scrollBase + v.translation.width, 0), column * 15) }
+                guard pinchAnchor == nil else { return }
+                if abs(v.translation.width) > 8 { scroll = min(max(scrollBase + v.translation.width, 0), maxScroll) }
+                if abs(v.translation.height) > 8 { vScroll = max(vScrollBase - v.translation.height, 0) }
             }
             .onEnded { v in
                 scrollBase = scroll
+                vScrollBase = vScroll
                 if hypot(v.translation.width, v.translation.height) < 8 { select(at: v.location) }
             })
+        // Pinch stretches time about the point under the fingers, which stays where it is.
         .simultaneousGesture(MagnifyGesture()
-            .onChanged { v in scale = min(max(scaleBase * v.magnification, 3), 40) }
-            .onEnded { _ in scaleBase = scale })
+            .onChanged { v in
+                let anchorY = pinchAnchor ?? v.startLocation.y
+                pinchAnchor = anchorY
+                let minutes = (anchorY - top - 16 + vScrollBase) / scaleBase
+                scale = min(max(scaleBase * v.magnification, 3), 40)
+                vScroll = max(minutes * scale - (anchorY - top - 16), 0)
+            }
+            .onEnded { _ in scaleBase = scale; vScrollBase = vScroll; pinchAnchor = nil })
         .onAppear {
-            if DebugScene.is("foil-history-trace") { selected = store.state.history.last?.id }
+            if DebugScene.is("foil-history-trace") {
+                if let r = store.state.history.first(where: { $0.check == .missed }) ?? store.state.history.last { selected = .restart(r.id) }
+            }
         }
         .accessibilityElement(children: .contain)
     }
@@ -86,11 +134,11 @@ struct FoilHistoryView: View {
         VStack(alignment: .leading, spacing: 4) {
             Button { sheet.turnBack() } label: {
                 Text("Turn the sheet back").font(.foil(12, .semibold)).tracking(1).textCase(.uppercase)
-                    .engraved(FoilInk.carbonInk).padding(.vertical, 10)
+                    .engraved(FoilInk.boneDim).padding(.vertical, 10)
             }
             .buttonStyle(.plain)
-            Text("Mornings, pressed through").font(.foil(26, .light)).engraved(FoilInk.carbonInk)
-            Text("down: minutes from the first ring · pinch to stretch · touch a trace").font(.foil(11)).engraved(FoilInk.carbonInk.opacity(0.6))
+            Text("Mornings, pressed through").font(.foil(26, .light)).engraved(FoilInk.bone)
+            Text("down: minutes from the first ring · pinch to stretch · touch any mark").font(.foil(11)).engraved(FoilInk.boneFaint)
         }
         .padding(.horizontal, 20)
         .padding(.top, sheet.safeTop - 6)
@@ -103,106 +151,162 @@ struct FoilHistoryView: View {
                 VStack(spacing: 1) {
                     Text(day.formatted(.dateTime.weekday(.narrow))).font(.foil(10, .semibold))
                     Text(day.formatted(.dateTime.day())).font(.foilMono(11))
+                    if Calendar.current.component(.day, from: day) == 1 || i == days.count - 1 {
+                        Text(day.formatted(.dateTime.month(.abbreviated))).font(.foil(8))
+                    }
                 }
-                .engraved(FoilInk.carbonInk.opacity(0.8))
+                .engraved(FoilInk.boneDim)
                 .position(x: x, y: top - 6)
                 .allowsHitTesting(false)
             }
         }
     }
 
+    /// Where only a count was kept, the count is shown (no positions are invented).
+    private var countLabels: some View {
+        ForEach(traces.filter { $0.record.marks == nil && $0.record.backupsRung > 0 }) { t in
+            let e = end(t.record) ?? 0
+            Text("\(t.record.backupsRung)×").font(.foilMono(10, .semibold)).engraved(FoilInk.boneDim)
+                .position(x: point(t, e / 2).x + 14, y: point(t, e / 2).y)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// A groove pressed into the back: dark channel with a lit lower lip.
+    private func groove(_ g: GraphicsContext, _ path: Path, width: CGFloat, dash: [CGFloat] = []) {
+        g.stroke(path, with: .color(FoilInk.bone.opacity(0.22)), style: StrokeStyle(lineWidth: width, lineCap: .round, dash: dash))
+        g.stroke(path.offsetBy(dx: 0, dy: -0.7), with: .color(FoilInk.night), style: StrokeStyle(lineWidth: width - 0.8, lineCap: .round, dash: dash))
+    }
+
     private func draw(_ g: GraphicsContext) {
-        let ink = FoilInk.carbonInk
         // Minute graduations, pressed faintly into the back.
-        for m in stride(from: 0, through: 120, by: 5) {
+        for m in stride(from: 0, through: 240, by: 5) {
             let yy = y(Double(m) * 60)
             guard yy < size.height - 20 else { break }
+            guard yy > top else { continue }
             g.stroke(Path { p in p.move(to: CGPoint(x: 0, y: yy)); p.addLine(to: CGPoint(x: size.width, y: yy)) },
-                     with: .color(ink.opacity(m % 15 == 0 ? 0.16 : 0.06)), lineWidth: 0.6)
+                     with: .color(FoilInk.bone.opacity(m % 15 == 0 ? 0.07 : 0.025)), lineWidth: 0.6)
             if m % 15 == 0 {
-                g.draw(Text("+\(m)").font(.foilMono(9)).foregroundStyle(ink.opacity(0.5)), at: CGPoint(x: 18, y: yy - 6))
+                g.draw(Text("+\(m)").font(.foilMono(9)).foregroundStyle(FoilInk.boneFaint), at: CGPoint(x: 18, y: yy - 6))
             }
         }
         for t in traces where t.x > -40 && t.x < size.width + 40 {
             let r = t.record
-            let end = r.upAfter ?? (r.marks?.map { $0.at.timeIntervalSince(r.ringAt) }.max() ?? 25 * 60)
-            let sel = selected == r.id
+            let marks = r.marks ?? []
+            let sel = selected?.id == r.id
+            // The date mark the trace leaves from.
+            g.fill(Path(ellipseIn: CGRect(x: t.x - 4, y: y(0) - 4, width: 8, height: 8)), with: .color(FoilInk.night))
+            g.stroke(Path(ellipseIn: CGRect(x: t.x - 4, y: y(0) - 4, width: 8, height: 8)), with: .color(FoilInk.bone.opacity(0.3)), lineWidth: 0.8)
+            guard let e = end(r) else { continue }
             var trace = Path()
             trace.move(to: point(t, 0))
-            trace.addLine(to: point(t, end))
-            let style = StrokeStyle(lineWidth: sel ? 5 : 3.5, lineCap: .round, dash: r.outcome == .unfinished ? [3, 4] : [])
-            g.stroke(trace, with: .color(ink.opacity(sel ? 1 : 0.8)), style: style)
-            // The date mark the trace leaves from.
-            g.fill(Path(ellipseIn: CGRect(x: t.x - 4, y: y(0) - 4, width: 8, height: 8)), with: .color(ink))
-            // Holes where backups rang.
-            for at in backupTimes(r) {
-                let p = point(t, at)
-                g.fill(Path(ellipseIn: CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)), with: .color(.black))
-                g.stroke(Path(ellipseIn: CGRect(x: p.x - 4.5, y: p.y - 4.5, width: 9, height: 9)), with: .color(ink.opacity(0.7)), lineWidth: 1)
+            trace.addLine(to: point(t, e))
+            groove(g, trace, width: sel ? 5.5 : 4, dash: r.outcome == .unfinished ? [3, 4] : [])
+            // The finish endpoint.
+            if r.outcome == .done {
+                let p = point(t, e)
+                g.fill(Path(ellipseIn: CGRect(x: p.x - 3.5, y: p.y - 3.5, width: 7, height: 7)), with: .color(FoilInk.bone.opacity(sel ? 0.8 : 0.45)))
             }
-            // The wake-up check.
-            let marks = r.marks ?? []
-            if r.check == .passed {
-                let at = marks.first { $0.kind == .checkPassed }?.at.timeIntervalSince(r.ringAt) ?? end + Double(r.checkMinutes * 60)
+            // Backup holes, each with a recessed rim (shadowed upper lip, lit lower lip).
+            for at in backupTimes(r) where at <= e {
                 let p = point(t, at)
-                // A paired print: both impressions kept.
-                g.fill(Path(ellipseIn: CGRect(x: p.x - 7, y: p.y - 5, width: 9, height: 11)), with: .color(ink.opacity(0.85)))
-                g.fill(Path(ellipseIn: CGRect(x: p.x - 1, y: p.y - 6, width: 9, height: 11)), with: .color(ink.opacity(0.55)))
-                g.stroke(Path { q in q.move(to: point(t, end)); q.addLine(to: p) }, with: .color(ink.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-            } else if r.check == .missed {
-                let missed = marks.first { $0.kind == .checkMissed }?.at.timeIntervalSince(r.ringAt) ?? end + Double(r.checkMinutes * 60) + 120
+                let rect = CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)
+                g.fill(Path(ellipseIn: rect), with: .color(.black))
+                g.stroke(Path(ellipseIn: rect.insetBy(dx: -1, dy: -1)), with: .linearGradient(
+                    Gradient(colors: [.black, FoilInk.bone.opacity(0.45)]), startPoint: CGPoint(x: p.x, y: p.y - 6), endPoint: CGPoint(x: p.x, y: p.y + 6)), lineWidth: 1.4)
+            }
+            // The wake-up check, only where it was recorded.
+            if r.check == .passed, let at = offset(r, .checkPassed) {
+                let p = point(t, at)
+                // Two pressure marks: both impressions kept.
+                g.fill(Path(ellipseIn: CGRect(x: p.x - 8, y: p.y - 6, width: 9, height: 12)), with: .color(FoilInk.night))
+                g.fill(Path(ellipseIn: CGRect(x: p.x - 1, y: p.y - 7, width: 9, height: 12)), with: .color(FoilInk.night))
+                g.stroke(Path(ellipseIn: CGRect(x: p.x - 8, y: p.y - 6, width: 9, height: 12)), with: .color(FoilInk.bone.opacity(0.35)), lineWidth: 0.8)
+                g.stroke(Path(ellipseIn: CGRect(x: p.x - 1, y: p.y - 7, width: 9, height: 12)), with: .color(FoilInk.bone.opacity(0.35)), lineWidth: 0.8)
+                groove(g, Path { q in q.move(to: point(t, e)); q.addLine(to: p) }, width: 1.6, dash: [2, 3])
+            } else if r.check == .missed, let missed = offset(r, .checkMissed) {
                 let p = point(t, missed)
-                // An open print, and a new segment for the restarted chain.
-                g.stroke(Path(ellipseIn: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)), with: .color(ink), lineWidth: 1.5)
-                g.stroke(Path { q in q.move(to: point(t, end)); q.addLine(to: CGPoint(x: p.x, y: p.y - 7)) }, with: .color(ink.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                if let restart = marks.first(where: { $0.kind == .restartDone })?.at.timeIntervalSince(r.ringAt) {
-                    g.stroke(Path { q in q.move(to: CGPoint(x: p.x, y: p.y + 7)); q.addLine(to: point(t, restart)) }, with: .color(ink.opacity(0.9)), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                // An open mark, and the new segment of the restarted chain.
+                g.stroke(Path(ellipseIn: CGRect(x: p.x - 7, y: p.y - 7, width: 14, height: 14)), with: .color(FoilInk.bone.opacity(0.6)), lineWidth: 1.4)
+                groove(g, Path { q in q.move(to: point(t, e)); q.addLine(to: CGPoint(x: p.x, y: p.y - 7)) }, width: 1.6, dash: [2, 3])
+                let restartEnd = offset(r, .restartDone) ?? marks.map { $0.at.timeIntervalSince(r.ringAt) }.max() ?? missed
+                if restartEnd > missed {
+                    groove(g, Path { q in q.move(to: CGPoint(x: p.x, y: p.y + 7)); q.addLine(to: point(t, restartEnd)) },
+                           width: selected == .restart(r.id) ? 5.5 : 4)
                 }
             }
-            // An emergency: a permanent straight cut.
+            // An emergency: a straight cut at the actual stop.
             if r.outcome == .escaped {
-                let p = point(t, end)
+                let at = offset(r, .emergency) ?? e
+                let p = point(t, at)
                 g.stroke(Path { q in q.move(to: CGPoint(x: p.x - 15, y: p.y)); q.addLine(to: CGPoint(x: p.x + 15, y: p.y)) },
                          with: .color(FoilInk.cut), style: StrokeStyle(lineWidth: 2.5, lineCap: .butt))
             }
         }
     }
 
-    /// Actual backup times when recorded; older mornings only kept a count.
-    private func backupTimes(_ r: WakeRecord) -> [TimeInterval] {
-        if let marks = r.marks { return marks.filter { $0.kind == .backup }.map { $0.at.timeIntervalSince(r.ringAt) } }
-        let interval = Double((store.config(id: r.configID)?.backupIntervalMinutes ?? 1) * 60)
-        return (0..<r.backupsRung).map { Double($0 + 1) * interval }.filter { $0 < (r.upAfter ?? .infinity) }
-    }
-
     private func select(at p: CGPoint) {
-        var best: (UUID, CGFloat)?
+        var best: (Pick, CGFloat)?
+        func consider(_ pick: Pick, _ q: CGPoint, _ radius: CGFloat) {
+            let d = hypot(p.x - q.x, p.y - q.y)
+            if d < radius, d < (best?.1 ?? .infinity) { best = (pick, d) }
+        }
         for t in traces {
-            let end = t.record.upAfter ?? 25 * 60
-            let a = point(t, 0), b = point(t, end)
-            let yy = min(max(p.y, a.y), b.y)
-            let f = b.y > a.y ? (yy - a.y) / (b.y - a.y) : 0
-            let x = a.x + (b.x - a.x) * f
-            let d = hypot(p.x - x, p.y - yy)
-            if d < 28, d < (best?.1 ?? .infinity) { best = (t.id, d) }
+            let r = t.record
+            guard let e = end(r) else { continue }
+            // Marks first (they win over the trace they sit on).
+            consider(.endpoint(r.id), point(t, e), 18)
+            for (i, at) in backupTimes(r).enumerated() { consider(.backup(r.id, i), point(t, at), 14) }
+            if let at = offset(r, r.check == .missed ? .checkMissed : .checkPassed), r.check != nil { consider(.check(r.id), point(t, at), 18) }
+            if r.check == .missed, let missed = offset(r, .checkMissed) {
+                let restartEnd = offset(r, .restartDone) ?? missed
+                consider(.restart(r.id), point(t, (missed + restartEnd) / 2), 22)
+                consider(.restart(r.id), point(t, restartEnd), 16)
+            }
+            if r.outcome == .escaped { consider(.emergency(r.id), point(t, offset(r, .emergency) ?? e), 18) }
+            if best == nil || best!.1 > 10 {
+                let a = point(t, 0), b = point(t, e)
+                let yy = min(max(p.y, a.y), b.y)
+                let f = b.y > a.y ? (yy - a.y) / (b.y - a.y) : 0
+                consider(.trace(r.id), CGPoint(x: a.x + (b.x - a.x) * f, y: yy), 26)
+            }
         }
         selected = best?.0
         if best != nil { FoilHaptics.detent() }
     }
 
-    private func readout(_ t: Trace) -> some View {
+    private func readout(_ t: Trace, _ pick: Pick) -> some View {
         let r = t.record
+        let detail: String = {
+            switch pick {
+            case .trace: return FoilText.history(r)
+            case .endpoint:
+                return r.outcome == .done ? "Finished \(r.doneAt.map { FoilText.time($0) } ?? "—") · \(r.upAfter.map(WakeRecord.duration) ?? "—") after the first ring"
+                    : r.outcome == .escaped ? "Stopped \(r.doneAt.map { FoilText.time($0) } ?? "—")" : "Left unfinished"
+            case .backup(_, let i):
+                let at = backupTimes(r)[min(i, max(backupTimes(r).count - 1, 0))]
+                return "Backup \(i + 1) rang \(FoilText.time(r.ringAt.addingTimeInterval(at)))"
+            case .check:
+                let kind: WakeMark.Kind = r.check == .missed ? .checkMissed : .checkPassed
+                let at = r.marks?.first { $0.kind == kind }?.at
+                return r.check == .missed ? "Check missed \(at.map { FoilText.time($0) } ?? "") · mission one came back"
+                    : "I’m up \(at.map { FoilText.time($0) } ?? "") · both impressions kept"
+            case .restart:
+                let done = r.marks?.first { $0.kind == .restartDone }?.at
+                return done.map { "Restarted chain · finished again \(FoilText.time($0))" } ?? "Restarted chain · not finished"
+            case .emergency:
+                let at = r.marks?.first { $0.kind == .emergency }?.at ?? r.doneAt
+                return "Emergency stop \(at.map { FoilText.time($0) } ?? "—") · cut here"
+            }
+        }()
         return VStack(alignment: .leading, spacing: 3) {
             Text("\(r.label) · \(r.ringAt.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))) \(FoilText.time(r.ringAt))")
                 .font(.foil(12, .semibold))
-            Text(FoilText.history(r)).font(.foil(14))
-            if let restart = r.marks?.first(where: { $0.kind == .restartDone }) {
-                Text("restarted · finished again \(FoilText.time(restart.at))").font(.foil(11)).opacity(0.75)
-            }
+            Text(detail).font(.foil(14))
         }
-        .engraved(FoilInk.carbonInk)
+        .engraved(FoilInk.bone)
         .padding(12)
-        .background(Color.black.opacity(0.75), in: .rect(cornerRadius: 10))
+        .background(FoilInk.night.opacity(0.85), in: .rect(cornerRadius: 8))
         .frame(maxWidth: size.width - 40, alignment: .leading)
         .position(x: size.width / 2, y: size.height - sheet.safeBottom - 70)
         .accessibilityElement(children: .combine)

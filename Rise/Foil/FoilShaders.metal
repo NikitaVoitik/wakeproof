@@ -34,6 +34,9 @@ struct FoilUniforms {
     uint dentCount;
     uint idPass;
     float underside;      // 0…1 carbon impressions emphasised (history, replay)
+    float inkAlpha;       // 0…1 the registered time printed across the pleats
+    float inkOn;          // 1 when the ink texture holds a time
+    float fan;            // the accordion fanned open by the roll (1 at rest)
 };
 
 struct SheetVertex {
@@ -44,14 +47,15 @@ struct SheetVertex {
 struct SheetOut {
     float4 position [[position]];
     float3 world;
-    float2 sheet;
+    float2 sheet;     // sheet coordinates (unslid): dents and graduations live here
+    float3 rest;      // slid rest position with its deformed depth: where the resting eye sees it
     float day;
     float face;
     float minute;
     float panel;
 };
 
-constant int kMaxDents = 32;
+constant int kMaxDents = 256;
 
 // Anisotropic distance (in radii) from a dent, stretched along its skid.
 static float dentR2(float2 xy, constant FoilDent &d) {
@@ -77,7 +81,7 @@ static float faceDepth(float2 xy, float day, float z, constant FoilUniforms &u, 
         float r2 = dentR2(xy, d);
         if (applies) {
             // Deeper pleats are gathered through a wider cone: a long diagonal toward the glass.
-            float spread = 1.0 + abs(z) / (u.gap * 1.6);
+            float spread = 1.0 + abs(z) / (u.gap * u.fan * 1.6);
             float w = exp(-r2 / (2.0 * spread * spread)) * d.pull;
             float tip = -d.depth * (1.0 - 0.55 * d.shim) - float(di) * 0.6;
             out = mix(out, tip, w);
@@ -105,16 +109,19 @@ vertex SheetOut foilSheetVertex(uint vid [[vertex_id]],
                                 constant FoilDent *dents [[buffer(2)]]) {
     SheetVertex v = verts[vid];
     float3 p = v.rest.xyz;
-    p.y += u.slideY;
-    float2 xy = float2(v.rest.x, v.rest.y + u.slideY);
+    p.z *= u.fan;
+    // Dents are pressed into the sheet itself; sliding carries them (and the graduations) along.
+    float2 xy = v.rest.xy;
     if (v.rest.w > 0.5) {
-        p.z = faceDepth(xy, v.info.x, v.rest.z, u, dents);
+        p.z = faceDepth(xy, v.info.x, v.rest.z * u.fan, u, dents);
     }
+    p.y += u.slideY;
     float4 w = u.model * float4(p, 1.0);
     SheetOut o;
     o.position = project(w.xyz, u);
     o.world = w.xyz;
     o.sheet = xy;
+    o.rest = p;
     o.day = v.info.x;
     o.face = v.rest.w;
     o.minute = v.info.y;
@@ -128,12 +135,55 @@ static float ridge(float phase, float width) {
     return smoothstep(1.0 - width - aa, 1.0 - width * 0.3, f);
 }
 
-fragment float4 foilSheetFragment(SheetOut in [[stage_in]],
+// The pleat layer a fragment belongs to: face d is layer 2d, its return 2d + 1.
+static float layerOf(SheetOut in) { return in.face > 0.5 ? in.day * 2.0 : in.day * 2.0 + 1.0; }
+
+// The registered time as seen from the resting eye at this fragment: (distance, owning pleat).
+static float2 inkAt(SheetOut in, constant FoilUniforms &u, texture2d<float> ink) {
+    constexpr sampler s(filter::linear, address::clamp_to_zero);
+    float2 mid = u.viewSize * 0.5;
+    float k = u.eye / max(u.eye - in.rest.z, 40.0);
+    float2 screen = mid + (in.rest.xy - mid) * k;
+    float4 t = ink.sample(s, screen / u.viewSize);
+    return float2(t.r, t.g * 8.0 - 0.5);
+}
+
+struct SheetColor {
+    float4 color [[color(0)]];
+};
+
+fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
                                   bool front [[front_facing]],
                                   constant FoilUniforms &u [[buffer(1)]],
-                                  constant FoilDent *dents [[buffer(2)]]) {
+                                  constant FoilDent *dents [[buffer(2)]],
+                                  texture2d<float> ink [[texture(0)]]) {
     // Turned over for history: only the sheet's own underside, not the pleats behind it.
     if (u.underside > 0.99 && in.panel > 0.5) discard_fragment();
+    // Registration: each stroke of the time is printed on the pleat it belongs to; every nearer
+    // layer is cut through along that stroke, so face-on the numeral reads whole and, turned,
+    // the strokes separate into the folded week with true occlusion.
+    float inkCover = 0;
+    float slitLip = 0;
+    float solid = 1;   // < 1 inside a slit: alpha-to-coverage antialiases the cut
+    if (u.inkOn > 0.5 && u.underside < 0.5) {
+        float2 k = inkAt(in, u, ink);
+        float aa = max(fwidth(k.x) * 0.8, 0.004);
+        float cover = smoothstep(0.5 - aa, 0.5 + aa, k.x) * u.inkAlpha;
+        int owner = int(k.y + 0.5);
+        float mine = float(owner) * 2.0;                     // strokes live on faces
+        float layer = layerOf(in);
+        if (cover > 0.001) {
+            if (layer < mine - 0.25) {
+                // A nearer layer: cut through. Coverage keeps the slit edge antialiased under MSAA.
+                if (cover > 0.985) discard_fragment();
+                solid = 1.0 - cover;
+            } else if (abs(layer - mine) < 0.25) {
+                inkCover = cover;
+            }
+        }
+        // The cut's lip: a thin dark edge just outside each slit on nearer layers.
+        if (layer < mine - 0.25) slitLip = max(slitLip, smoothstep(0.5 - aa * 4.0, 0.5, k.x) * u.inkAlpha);
+    }
     float3 nw;
     float ridges = 0;
     float dentField = 0;
@@ -170,8 +220,10 @@ fragment float4 foilSheetFragment(SheetOut in [[stage_in]],
         float coarse = minute / spacingMin;
         float whorl = whorlR / (ppm * spacingMin);
         float phase = mix(coarse, whorl, smoothstep(0.05, 0.6, whorlW));
-        ridges = ridge(phase, 0.16) * 0.8;
-        ridges += ridge(minute / 60.0, 0.05) * 0.5;              // hours
+        // Away from a contact the graduations relax to a faint grain; near one they stand up.
+        float near = smoothstep(0.002, 0.25, whorlW);
+        ridges = ridge(phase, 0.16) * mix(0.28, 0.8, near);
+        ridges += ridge(minute / 60.0, 0.05) * mix(0.3, 0.5, near);              // hours
         float fine = smoothstep(3.0, 9.0, lineScreen);           // minute lines once magnified
         ridges += ridge(minute, 0.12) * 0.7 * fine * (1.0 - whorlW);
         ridges = min(ridges, 1.2);
@@ -184,6 +236,26 @@ fragment float4 foilSheetFragment(SheetOut in [[stage_in]],
         // Returns and midnight folds: geometric normal, turned toward the eye.
         nw = normalize(cross(dfdx(in.world), dfdy(in.world)));
         if (nw.z < 0) nw = -nw;
+    }
+    // Contact shadow: where a gathered pleat is pulled up against the layer in front of it.
+    float contact = 0;
+    {
+        int di = int(in.day + 0.5);
+        int nd = min(int(u.dentCount), kMaxDents);
+        for (int i = 0; i < nd; i++) {
+            constant FoilDent &d = dents[i];
+            if (((d.dayMask >> uint(di)) & 1u) == 0u || d.pull < 0.01) continue;
+            float r2 = dentR2(in.sheet, d);
+            float spread = 1.0 + float(di) * 0.65;
+            float ring = exp(-r2 / (2.0 * spread * spread)) - exp(-r2 / (0.7 * spread * spread));
+            contact = max(contact, max(ring, 0.0) * d.pull * (di > 0 || in.face < 0.5 ? 1.0 : 0.5));
+        }
+    }
+    // The fold lips: a narrow grazing line along the midnight folds.
+    float lip = 0;
+    if (in.face < 0.5 && in.panel > 0.5) {
+        float3 g = normalize(cross(dfdx(in.world), dfdy(in.world)));
+        lip = pow(1.0 - abs(g.z), 6.0);
     }
 
     float3 L = normalize(u.light.xyz);
@@ -208,6 +280,10 @@ fragment float4 foilSheetFragment(SheetOut in [[stage_in]],
         color += float3(0.55, 0.45, 0.25) * hi * 0.35;
         // Off shim: daylight through the gap.
         color = mix(color, float3(0.95, 0.90, 0.80), shim * 0.22);
+        color *= 1.0 - 0.55 * clamp(contact, 0.0, 1.0);
+        color += float3(0.92, 0.86, 1.0) * lip * 0.55 * (1.0 - u.night * 0.6);
+        // Dry bone ink on its own pleat; the cut's lip darkens on the layers in front.
+        color *= 1.0 - 0.55 * slitLip;
     } else {
         // Underside: blue-black carbon, darker and glossier where something happened.
         float3 carbon = float3(0.035, 0.045, 0.085);
@@ -217,13 +293,26 @@ fragment float4 foilSheetFragment(SheetOut in [[stage_in]],
         color = mix(color, float3(0.10, 0.16, 0.34), clamp(dentField, 0.0, 1.0) * (0.4 + 0.6 * u.underside));
     }
     color *= depthFade;
-    return float4(color, 1.0);
+    if (front && inkCover > 0) {
+        // Ink keeps its value face-on whatever pleat holds it; it only dims as its face turns away.
+        float3 bone = mix(float3(0.90, 0.86, 0.78), float3(0.60, 0.57, 0.51), u.night);
+        float facing = clamp(abs(nw.z) * 1.4, 0.35, 1.0);
+        color = mix(color, bone * facing * (0.85 + 0.2 * diff), inkCover);
+    }
+    SheetColor out;
+    out.color = float4(color, solid);
+    return out;
 }
 
 // Object-ID picking: dents win where they are pressed, otherwise the panel.
 fragment uint foilSheetID(SheetOut in [[stage_in]],
                           constant FoilUniforms &u [[buffer(1)]],
-                          constant FoilDent *dents [[buffer(2)]]) {
+                          constant FoilDent *dents [[buffer(2)]],
+                          texture2d<float> ink [[texture(0)]]) {
+    if (u.inkOn > 0.5 && u.underside < 0.5) {
+        float2 k = inkAt(in, u, ink);
+        if (k.x * u.inkAlpha > 0.5 && layerOf(in) < float(int(k.y + 0.5)) * 2.0 - 0.25) discard_fragment();
+    }
     uint best = 0x10000u + uint(in.panel + 0.5);
     if (in.face < 0.5) return best;
     float bestW = 0.22;
@@ -247,51 +336,39 @@ struct GlyphInstance {
     float4 style;    // depth z, alpha, weight bias, unused
 };
 
-struct GlyphOut {
+struct InkOut {
     float4 position [[position]];
     float2 uv;
-    float alpha;
-    float bias;
-    float depth;
+    float pleat;
 };
 
-vertex GlyphOut foilGlyphVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
-                                const device GlyphInstance *glyphs [[buffer(0)]],
-                                constant FoilUniforms &u [[buffer(1)]]) {
+// Renders the time into the registered ink texture, in resting screen space.
+vertex InkOut foilInkVertex(uint vid [[vertex_id]], uint iid [[instance_id]],
+                            const device GlyphInstance *glyphs [[buffer(0)]],
+                            constant float2 &viewSize [[buffer(1)]]) {
     GlyphInstance g = glyphs[iid];
     float2 corner = float2((vid == 1 || vid == 3 || vid == 5) ? 1.0 : 0.0,
                            (vid == 2 || vid == 4 || vid == 5) ? 1.0 : 0.0);
     if (vid == 3) corner = float2(1, 0);
-    float2 target = g.rect.xy + corner * g.rect.zw;
-    float z = g.style.x;
-    // Registration: scale by depth so every layer lines up exactly from the resting eye.
-    float2 mid = u.viewSize * 0.5;
-    float k = (u.eye - z) / u.eye;
-    float3 p = float3(mid + (target - mid) * k, z);
-    float4 w = u.model * float4(p, 1.0);
-    GlyphOut o;
-    o.position = project(w.xyz, u);
-    o.position.z = 0;
+    float2 s = g.rect.xy + corner * g.rect.zw;
+    InkOut o;
+    o.position = float4(s.x / viewSize.x * 2.0 - 1.0, 1.0 - s.y / viewSize.y * 2.0, 0, 1);
     o.uv = mix(g.uv.xy, g.uv.zw, corner);
-    o.alpha = g.style.y;
-    o.bias = g.style.z;
-    o.depth = z;
+    o.pleat = g.style.x;
     return o;
 }
 
-fragment float4 foilGlyphFragment(GlyphOut in [[stage_in]],
-                                  texture2d<float> atlas [[texture(0)]],
-                                  constant FoilUniforms &u [[buffer(1)]]) {
+struct InkFrag {
+    float4 color [[color(0)]];
+    float depth [[depth(any)]];
+};
+
+fragment InkFrag foilInkFragment(InkOut in [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     float d = atlas.sample(s, in.uv).r;
-    float w = max(fwidth(d) * 0.75, 0.004);
-    float a = smoothstep(0.5 - in.bias - w, 0.5 - in.bias + w, d);
-    // Dry bone lettering; strokes printed deeper read a touch dimmer once separated.
-    float3 bone = mix(float3(0.90, 0.87, 0.79), float3(0.62, 0.59, 0.53), u.night);
-    float sep = clamp(-in.depth / (u.gap * 8.0), 0.0, 1.0);
-    float3 c = bone * (1.0 - 0.25 * sep * (1.0 - abs(u.model[2][2])));
-    // Embossed edge: a thin shadow on the far side of each stroke.
-    float shadow = smoothstep(0.5 - in.bias - 0.08, 0.5 - in.bias, d) * (1.0 - a);
-    float alpha = a * in.alpha;
-    return float4(c * alpha, alpha + shadow * 0.35 * in.alpha * (1.0 - alpha));
+    InkFrag o;
+    // The strongest stroke at each pixel wins (overlapping cell margins carry low distances).
+    o.color = float4(d, (in.pleat + 0.5) / 8.0, 0, 1);
+    o.depth = 1.0 - d;
+    return o;
 }

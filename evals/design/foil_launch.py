@@ -11,10 +11,12 @@ import capture
 p = argparse.ArgumentParser()
 p.add_argument("scene"); p.add_argument("--ad", required=True); p.add_argument("--shot")
 p.add_argument("--settle", type=float, default=None)
+p.add_argument("--set", action="append", default=[], help="extra launch default key=value")
 a = p.parse_args()
 scenes = {s[0]: s for s in capture.FOIL_SCENES}
 name, _, make, extra, actions, settle, _ = scenes[a.scene]
 dev = capture.Device(a.ad, None)
+extra = dict(extra, **dict(kv.split("=", 1) for kv in a.set))
 dev.launch(capture.base_values(make(), extra))
 time.sleep(a.settle if a.settle is not None else settle)
 for action in actions:

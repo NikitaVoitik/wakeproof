@@ -288,8 +288,21 @@ enum FoilDefaults {
 }
 
 /// The chain a test alarm runs (AlarmKit's test alarm carries no config).
+enum FoilTestError: Error { case notAllowed }
+
 enum FoilTestChain {
     private static let key = "foil.testChain"
+    private static let snapshotKey = "foil.testSnapshot"
+
+    /// The full alarm a test proves (its photo reference and code included), frozen at Test.
+    static func saveSnapshot(_ config: AlarmConfig?, defaults: UserDefaults = .standard) {
+        if let config { defaults.set(try? JSONEncoder().encode(config), forKey: snapshotKey) }
+        else { defaults.removeObject(forKey: snapshotKey) }
+    }
+
+    static func snapshot(defaults: UserDefaults = .standard) -> AlarmConfig? {
+        defaults.data(forKey: snapshotKey).flatMap { try? JSONDecoder().decode(AlarmConfig.self, from: $0) }
+    }
 
     static func save(_ steps: [MissionStep], defaults: UserDefaults = .standard) {
         defaults.set(try? JSONEncoder().encode(steps), forKey: key)
@@ -421,6 +434,13 @@ struct FoilDraft: Equatable {
         // A time already past today means tomorrow.
         if date <= now, let next = calendar.date(byAdding: .day, value: 1, to: date) { return next }
         return date
+    }
+
+    /// Days from today of the date this draft will actually ring on (one source for the dated
+    /// edge's highlight, the dented day and the saved occurrence).
+    func resolvedDayOffset(now: Date, calendar: Calendar = .current) -> Int? {
+        guard let date = config.repeats ? next(now: now, calendar: calendar) : oneShotDate(now: now, calendar: calendar) else { return nil }
+        return calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day
     }
 
     /// The config to save, with the one-off date resolved.

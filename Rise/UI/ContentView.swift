@@ -20,7 +20,9 @@ struct ContentView: View {
 
     var body: some View {
         if FoilDesign.isActive {
+            // The foil never moves for the keyboard; its working text lifts itself above it.
             FoilRoot()
+                .ignoresSafeArea(.keyboard)
         } else {
             reedglass
         }

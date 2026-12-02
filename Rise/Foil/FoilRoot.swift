@@ -13,33 +13,19 @@ enum FoilDesign {
 /// presented over it whenever a morning is pending.
 struct FoilRoot: View {
     @Environment(AlarmStore.self) private var store
-    @State private var authorization = DebugScene.fakeAuthorized ? .authorized
-        : DebugScene.fakeUndetermined ? .notDetermined : AlarmScheduler.authorization
-    @AppStorage("rise.onboarded") private var onboarded = false
 
+    // No onboarding screen: a fresh install opens on the sheet itself. Permission to ring is
+    // asked at the first action that needs it, and the answer is shown on the sheet.
     var body: some View {
         @Bindable var store = store
         FoilSheetView()
             .fullScreenCover(item: $store.pendingMission) { pending in
                 FoilMissionView(pending: pending)
             }
-            .fullScreenCover(isPresented: Binding(
-                get: { !onboarded && authorization == .notDetermined && store.pendingMission == nil },
-                set: { if !$0 { onboarded = true } }
-            )) {
-                OnboardingView {
-                    authorization = await AlarmScheduler.requestAuthorization() ? .authorized : AlarmScheduler.authorization
-                    await AlarmScheduler.sync()
-                    onboarded = true
-                } onLater: {
-                    onboarded = true
-                }
-            }
             .task {
                 FoilDebug.applyMorning(store: store)
                 for await state in AlarmManager.shared.authorizationUpdates {
-                    authorization = DebugScene.fakeAuthorized ? .authorized : DebugScene.fakeUndetermined ? .notDetermined : state
-                    if state == .authorized { await AlarmScheduler.sync() }
+                    if state == .authorized, !DebugScene.fakeUndetermined { await AlarmScheduler.sync() }
                 }
             }
     }

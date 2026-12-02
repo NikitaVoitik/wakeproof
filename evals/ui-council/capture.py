@@ -198,6 +198,8 @@ def foil_mission(kind, diff="normal", step=None, photo=None):
 FOIL = {"RiseScene": "foil"}
 FOIL_SCENES = [
     ("foil-empty", "Empty sheet", lambda: state([]), {}, [], 1.5, "dark"),
+    ("foil-fresh", "Fresh install: nothing asked yet", lambda: state([]), {"rise.onboarded": False, "RiseFakeAuthorized": False, "RiseFakeUndetermined": True}, [], 1.8, "dark"),
+    ("foil-denied", "Not allowed to ring, said on the sheet", lambda: foil_state(), {"RiseFakeAuthorized": False}, [], 1.8, "dark"),
     ("foil-home", "Face-on: next alarm", lambda: foil_state(), {}, [], 1.5, "dark"),
     ("foil-edge", "Edge-on week", lambda: foil_state(), {"RiseScene": "foil-edge"}, [], 2.2, "dark"),
     ("foil-splay", "Coincident folds fanned apart", lambda: foil_state(), {"RiseScene": "foil-splay"}, [], 2.2, "dark"),
@@ -210,8 +212,11 @@ FOIL_SCENES = [
     ("foil-off", "Off shim slipped in", lambda: foil_state(), {"RiseScene": "foil-off"}, [], 1.8, "dark"),
     ("foil-spent", "Re-arming a spent one-off", lambda: foil_state(), {"RiseScene": "foil-spent"}, [], 1.8, "dark"),
     ("foil-loose", "Erased: loose impression (undo)", lambda: foil_state(), {"RiseScene": "foil-loose"}, [], 1.8, "dark"),
+    ("foil-peel", "Erase: the ridge peeling from its place, its void showing", lambda: foil_state(), {"RiseScene": "foil-peel"}, [], 1.8, "dark"),
+    ("foil-label", "Making: typing the label with the keyboard open", lambda: foil_state(), {"RiseScene": "foil-label"}, [], 2.6, "dark"),
     ("foil-chain", "Inside the contact: mission chain", lambda: foil_state(), {"RiseScene": "foil-chain"}, [], 2.2, "dark"),
     ("foil-sample", "Plate sample demonstrating", lambda: foil_state(), {"RiseScene": "foil-sample"}, [], 2.2, "dark"),
+    ("foil-insert", "Inside the contact: an impression carried to its insertion point", lambda: foil_state(), {"RiseScene": "foil-insert"}, [], 2.4, "dark"),
     ("foil-nap", "Nap corner pulled", lambda: foil_state(), {"RiseScene": "foil-nap"}, [], 1.5, "dark"),
     ("foil-test", "Test in 10 s", lambda: foil_state(), {"RiseScene": "foil-test"}, [], 1.5, "dark"),
     ("foil-crease", "Turned away: Missions unfinished", foil_ringing, {"RiseScene": "foil-crease"}, [], 1.5, "dark"),
@@ -227,6 +232,14 @@ FOIL_SCENES = [
                             ("memory", "normal", None, None, {}), ("typing", "hard", {"phrase": "First train, 06:58!"}, None, {}),
                             ("walk", "normal", {"steps": 40}, None, {}), ("order", "hard", None, None, {}),
                             ("photo", "normal", None, "debug", {}), ("scan", "normal", None, None, {}), ("none", "normal", None, None, {})]
+] + [
+    (f"foil-m-{k}-held", f"Mission {k}, mid-interaction", (lambda k=k, d=d, st=st, ph=ph: foil_mission(k, d, st, ph)),
+     {"RiseScene": "mission", "RiseFakeCamera": True, "RiseHeld": True}, [], 2.4, "dark")
+    for k, d, st, ph in [("memory", "normal", None, None), ("typing", "hard", {"phrase": "First train, 06:58!"}, None),
+                         ("order", "hard", None, None), ("photo", "normal", None, "debug"), ("scan", "normal", None, None),
+                         ("none", "normal", None, None)]
+] + [
+    ("foil-meet", "Finishing: the two surfaces meet", foil_ringing, {"RiseScene": "finale", "RiseHeld": True}, [], 2.0, "dark"),
 ]
 
 VARIANTS = {
@@ -277,7 +290,7 @@ class Device:
 
 
 def base_values(scene_state, extra):
-    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0,
+    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False,
               **HEALTHY, "rise.state.v1": json.dumps(scene_state).encode()}
     values.update(extra)
     return values

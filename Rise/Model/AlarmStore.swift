@@ -11,10 +11,12 @@ struct PersistedState: Codable {
     var scheduledBackups: [UUID: [UUID: Date]] = [:] // config ID -> backup ID -> fire date
     /// Past mornings, oldest first.
     var history: [WakeRecord] = []
+    /// Chains that rang, ran out of backups and were never finished: still open, silently.
+    var unfinished: [UUID: WakeSession] = [:]
 
     init() {}
 
-    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history }
+    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history, unfinished }
 
     /// Every field optional, so state saved by an older build still loads.
     init(from decoder: Decoder) throws {
@@ -24,6 +26,62 @@ struct PersistedState: Codable {
         scheduledMain = try c.decodeIfPresent([UUID: String].self, forKey: .scheduledMain) ?? [:]
         scheduledBackups = try c.decodeIfPresent([UUID: [UUID: Date]].self, forKey: .scheduledBackups) ?? [:]
         history = (try? c.decodeIfPresent([WakeRecord].self, forKey: .history)) ?? []
+        unfinished = (try? c.decodeIfPresent([UUID: WakeSession].self, forKey: .unfinished)) ?? [:]
+    }
+
+    /// The morning a config is in right now: ringing (or its check), else a silent unfinished chain.
+    func morning(for id: UUID, at now: Date) -> WakeSession? {
+        if let s = sessions[id], s.isActive(at: now) || s.checkLapsed(at: now) { return s }
+        if let s = unfinished[id], s.isUnfinished(at: now) { return s }
+        return nil
+    }
+
+    /// Brings stored mornings up to date with the clock. Pure state, no AlarmKit:
+    /// - a lapsed wake-up check records its miss once and restarts mission one;
+    /// - a chain whose backups ran out moves aside, still open, so the next morning can be planned;
+    /// - an unfinished chain that outlived its day goes into the history as unfinished.
+    mutating func settle(now: Date) {
+        for config in configs {
+            guard let s = sessions[config.id] else { continue }
+            if s.checkLapsed(at: now) {
+                recordCheck(configID: config.id, .missed, checkAt: s.occurrence, at: s.backupsStart)
+                sessions[config.id] = WakePlanner.restartAfterMissedCheck(s, config: config)
+            } else if s.isUnfinished(at: now) {
+                unfinished[config.id] = s
+                sessions[config.id]?.completed = true
+            }
+        }
+        for (id, s) in unfinished where !s.isUnfinished(at: now) || sessions[id].map({ $0.occurrence > s.occurrence && $0.isActive(at: now) }) == true {
+            unfinished[id] = nil
+            guard let config = configs.first(where: { $0.id == id }) else { continue }
+            if s.attempt > 0 { continue } // the morning is already in the history from its first attempt
+            record(WakeRecord(configID: id, label: config.displayLabel, missions: config.missionSteps,
+                              ringAt: s.occurrence, startedAt: s.startedAt, doneAt: nil,
+                              backupsRung: s.totalRung(at: s.end), outcome: .unfinished))
+        }
+    }
+
+    /// Writes into whichever morning (ringing or unfinished) the config is in.
+    mutating func updateMorning(_ id: UUID, at now: Date, _ body: (inout WakeSession) -> Void) {
+        if var s = sessions[id], s.isActive(at: now) || s.checkLapsed(at: now) {
+            body(&s); sessions[id] = s
+        } else if var s = unfinished[id], s.isUnfinished(at: now) {
+            body(&s); unfinished[id] = s
+        }
+    }
+
+    /// Releases layer `layer` and moves on — only if that layer is the current one, so a
+    /// double tap (or a stale screen) cannot advance twice. Returns whether it advanced.
+    @discardableResult
+    mutating func advance(_ id: UUID, from layer: Int, at now: Date) -> Bool {
+        var advanced = false
+        updateMorning(id, at: now) { s in
+            let current = s.progress?.solved ?? 0
+            guard current == layer else { return }
+            s.progress = MissionProgress(solved: layer + 1)
+            advanced = true
+        }
+        return advanced
     }
 
     /// Log a morning, keeping the list bounded.
@@ -48,6 +106,12 @@ struct PersistedState: Codable {
         }
         history[index].marks = marks
     }
+
+    /// Adds one event to the latest morning of a config (the restart's finish, an emergency, a confirming touch).
+    mutating func mark(configID: UUID, _ mark: WakeMark) {
+        guard let index = history.lastIndex(where: { $0.configID == configID }) else { return }
+        history[index].marks = (history[index].marks ?? []) + [mark]
+    }
 }
 
 @MainActor
@@ -63,9 +127,51 @@ final class AlarmStore {
     /// Set by the "Mission" alarm button (or the in-app banner); the UI presents the mission.
     var pendingMission: PendingMission?
 
-    /// Missions already solved in this morning's chain (by config ID), so hiding
-    /// the mission screen doesn't make you start over. Not persisted on purpose.
-    var missionProgress: [UUID: Int] = [:]
+    /// Missions already solved in this morning's chain (by config ID). Backed by the persisted
+    /// progress of the occurrence itself, so a relaunch resumes where the morning stands.
+    var missionProgress: [UUID: Int] {
+        get {
+            let now = Date()
+            var out: [UUID: Int] = [:]
+            for c in state.configs { if let p = state.morning(for: c.id, at: now)?.progress { out[c.id] = p.solved } }
+            return out
+        }
+        set {
+            let now = Date()
+            mutate { st in
+                for c in st.configs where newValue[c.id] != st.morning(for: c.id, at: now)?.progress?.solved {
+                    st.updateMorning(c.id, at: now) { $0.progress = newValue[c.id].map { MissionProgress(solved: $0) } }
+                }
+            }
+        }
+    }
+
+    func progress(for id: UUID, now: Date = Date()) -> MissionProgress? { state.morning(for: id, at: now)?.progress }
+
+    /// Keeps the current layer's target and partial progress (same layer only).
+    func saveProgress(for id: UUID, layer: Int, target: String?, partial: Double?, now: Date = Date()) {
+        mutate { st in
+            st.updateMorning(id, at: now) { s in
+                guard (s.progress?.solved ?? 0) == layer else { return }
+                s.progress = MissionProgress(solved: layer, target: target, partial: partial)
+            }
+        }
+    }
+
+    /// Brings the stored mornings up to date with the clock (see PersistedState.settle).
+    func settle(now: Date = Date()) {
+        var next = state
+        next.settle(now: now)
+        if next.sessions != state.sessions || next.unfinished != state.unfinished || next.history != state.history {
+            mutate { $0 = next }
+        }
+    }
+
+    /// Mornings still open: ringing ones first, then silent unfinished chains.
+    func openMornings(now: Date = Date()) -> [(AlarmConfig, WakeSession)] {
+        configs.compactMap { c in state.morning(for: c.id, at: now).map { (c, $0) } }
+            .sorted { $0.1.isActive(at: now) && !$1.1.isActive(at: now) }
+    }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults

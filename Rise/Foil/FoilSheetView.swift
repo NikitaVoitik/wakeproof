@@ -13,6 +13,9 @@ struct FoilSheetView: View {
                 FoilSheetBody(sheet: sheet)
             }
         }
+        // The sheet is the whole glass and never moves for the keyboard (the working text and the
+        // emergency edge lift themselves above it).
+        .ignoresSafeArea(.keyboard)
         .preferredColorScheme(.dark)
         .onAppear {
             if sheet == nil {
@@ -28,13 +31,29 @@ private struct FoilSheetBody: View {
     @Bindable var sheet: FoilSheet
     @Environment(AlarmStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    @State private var keyboardHeight: CGFloat = 0
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            // The overlays ride on the canvas itself (the whole glass), so nothing they lay out can
+            // resize or re-centre the sheet, keyboard or not.
             FoilCanvas(stage: sheet.stage) { sheet.handle($0) }
+                .overlay(alignment: .topLeading) { overlays }
                 .ignoresSafeArea()
-            overlays
+            // While a morning is active its emergency edge is exposed in every view of the sheet,
+            // riding above the keyboard when one is open (the face view places its own).
+            if let (config, _) = sheet.activeMorning, sheet.mode != .face, sheet.mode != .edge {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    FoilEmergencyStrip(configID: config.id, compact: true)
+                        .padding(.top, 6)
+                        .padding(.bottom, keyboardHeight > 0 ? 8 : sheet.safeBottom)
+                        .background(FoilInk.night.opacity(0.92))
+                        .padding(.bottom, keyboardHeight)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
+            }
         }
         .onAppear {
             let window = (UIApplication.shared.connectedScenes.first as? UIWindowScene)?.keyWindow
@@ -43,9 +62,26 @@ private struct FoilSheetBody: View {
                 sheet.safeBottom = insets.bottom
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
+            guard let r = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            keyboardHeight = max(UIScreen.main.bounds.height - r.minY, 0)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardHeight = 0 }
         .onChange(of: store.state.configs) { _, _ in sheet.now = Date(); sheet.stage.redraw() }
+        // When the shown occurrence passes, move on to the next one.
+        .task(id: sheet.nextAlarm?.date) {
+            guard let due = sheet.nextAlarm?.date else { return }
+            try? await Task.sleep(for: .seconds(max(due.timeIntervalSinceNow + 1, 0.5)))
+            guard !Task.isCancelled else { return }
+            sheet.now = Date()
+            sheet.stage.redraw()
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { sheet.now = Date(); sheet.stage.redraw() }
+            if phase == .active {
+                sheet.now = Date(); sheet.stage.redraw()
+                // Back from Settings: show what is true now.
+                if sheet.access != .unasked { sheet.access = FoilSheet.currentAccess }
+            }
         }
     }
 
@@ -66,6 +102,9 @@ private struct FoilSheetBody: View {
                 }
             }
             .frame(width: sheet.size.width, height: sheet.size.height, alignment: .topLeading)
+            // Flexible and anchored at the top-left, so ignoring the safe area (keyboard included)
+            // spans the whole glass instead of re-centring a fixed-size block.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 }
@@ -78,9 +117,10 @@ struct FoilFaceOverlay: View {
 
     var body: some View {
         let size = sheet.size
-        let turned = min(abs(sheet.stage.pose.turn) / 1.1, 1)
+        let turned = min(max(abs(sheet.stage.pose.turn) / 0.6, sheet.rollProgress * 1.6), 1)
         ZStack(alignment: .topLeading) {
             dateLine
+            accessLine
             if let featured = sheet.featured {
                 Text(FoilText.dayAndLabel(featured.date, label: featured.config.label, now: sheet.now) + (featured.config.enabled ? "" : " · off"))
                     .font(.foil(19, .regular))
@@ -116,6 +156,29 @@ struct FoilFaceOverlay: View {
                     .position(x: size.width / 2, y: sheet.safeTop + 30)
                     .allowsHitTesting(false)
             }
+        }
+    }
+
+    /// The honest answer about ringing, engraved under the date once it has been asked.
+    @ViewBuilder
+    private var accessLine: some View {
+        let text: String? = switch sheet.access {
+        case .denied: "Rise isn’t allowed to ring · open Settings"
+        case .unavailable: "This device can’t ring alarms · simulator"
+        case .unasked, .granted: nil
+        }
+        if let text {
+            Button {
+                if sheet.access == .denied, let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Text(text).font(.foil(12, .semibold)).tracking(0.4).engraved(FoilInk.amber)
+                    .fixedSize().frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .disabled(sheet.access != .denied)
+            .position(x: sheet.size.width / 2, y: sheet.safeTop + 28)
         }
     }
 
@@ -161,9 +224,12 @@ struct FoilFaceOverlay: View {
         let splay = sheet.splayOffsets()
         let showAll = sheet.mode == .edge || !splay.isEmpty
         let configs = store.configs
+        let bounds = labelBounds
+        let layout = labelLayout()
         ForEach(configs) { c in
-            // Coincident alarms share a root; their names stack apart.
-            let twins = configs.filter { $0.hour == c.hour && $0.minute == c.minute }
+            // Coincident alarms share a root; collapsed, their names stack beside it, and when the
+            // tips fan each name rides its own tip.
+            let twins = sheet.coincident(c)
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
             let root = sheet.dentPoint(c)
             let off = splay[c.id] ?? 0
@@ -182,7 +248,9 @@ struct FoilFaceOverlay: View {
                     }
                     .engraved(c.enabled ? FoilInk.bone : FoilInk.boneDim)
                     .fixedSize()
-                    .position(x: apex.x + 34, y: apex.y - 14 + twinIndex * 30)
+                    // Kept on the sheet: never under the big time, the dated edge or the near edge.
+                    .position(layout[c.id] ?? CGPoint(x: min(max(apex.x + 34, bounds.minX), bounds.maxX),
+                                                       y: min(max(apex.y - 14 + (abs(off) > 1 ? 0 : twinIndex * 30), bounds.minY), bounds.maxY)))
                 }
                 if !c.enabled {
                     // The Off shim: daylight through the gap between dent and glass.
@@ -199,12 +267,71 @@ struct FoilFaceOverlay: View {
         }
     }
 
+    /// The rectangles the engraved names occupy right now (to keep the readout off them).
+    private func labelRects() -> [CGRect] {
+        labelLayout().values.map { CGRect(x: $0.x - 34, y: $0.y - 18, width: 68, height: 36) }
+    }
+
+    /// Each shown name's centre: beside its impression, then moved clear of every name already
+    /// placed (dents of one day can project almost on top of each other once the week is rolled).
+    private func labelLayout() -> [UUID: CGPoint] {
+        let splay = sheet.splayOffsets()
+        let showAll = sheet.mode == .edge || !splay.isEmpty
+        let bounds = labelBounds
+        var wanted: [(UUID, CGPoint)] = []
+        for c in store.configs where showAll || !c.enabled {
+            let off = splay[c.id] ?? 0
+            let root = sheet.dentPoint(c)
+            let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: -14)
+            let twins = sheet.coincident(c)
+            let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
+            wanted.append((c.id, CGPoint(x: min(max(apex.x + 34, bounds.minX), bounds.maxX),
+                                         y: min(max(apex.y - 14 + (abs(off) > 1 ? 0 : twinIndex * 30), bounds.minY), bounds.maxY))))
+        }
+        wanted.sort { $0.1.y < $1.1.y || ($0.1.y == $1.1.y && $0.1.x < $1.1.x) }
+        var placed: [UUID: CGPoint] = [:]
+        func box(_ p: CGPoint) -> CGRect { CGRect(x: p.x - 36, y: p.y - 15, width: 76, height: 30) }
+        for (id, p) in wanted {
+            var q = p
+            var tries = 0
+            while placed.values.contains(where: { box($0).intersects(box(q)) }), tries < 12 {
+                tries += 1
+                // Step below the name it hits; past the sheet's lower bound, step right instead.
+                if let hit = placed.values.first(where: { box($0).intersects(box(q)) }) {
+                    if hit.y + 30 <= bounds.maxY { q.y = hit.y + 30 } else { q.x = hit.x + 78; q.y = p.y }
+                }
+            }
+            placed[id] = q
+        }
+        return placed
+    }
+
+    /// Where engraved names may sit: below the big time, left of the dated edge, above the near edge.
+    private var labelBounds: CGRect {
+        let top = sheet.bigTimeTop + sheet.bigTimeHeight + 30
+        // A lifted Nap length (and its hint) takes the band above the near edge.
+        let bottom = sheet.nearEdge.minY - (sheet.napArmed ? 96 : 30)
+        return CGRect(x: 44, y: top, width: max(sheet.datedEdge.minX - 44 - 44, 10), height: max(bottom - top, 10))
+    }
+
     private func readout(_ c: AlarmConfig) -> some View {
         let p = sheet.stage.screen(sheet.dentPoint(c))
-        let x = min(max(p.x, 120), sheet.size.width - 130)
-        // Clear of the finger and every splayed label: low on the sheet, unless the impression is there.
-        let low = sheet.size.height - sheet.safeBottom - 160
-        let y = p.y > low - 90 ? sheet.safeTop + 260 : low
+        // On the clear face beside the impression (the side away from the nearer screen edge),
+        // level with it, and inside the free band between the big time and the near edge.
+        let half: CGFloat = 112, tall: CGFloat = 44
+        let right = p.x < sheet.size.width / 2
+        let free = labelBounds
+        let x = min(max(right ? p.x + 44 + half : p.x - 44 - half, 16 + half), sheet.datedEdge.minX - 6 - half)
+        // Just below the impression, else above it, else at either end of the free band: the first
+        // place that covers no engraved name and no fanned tip.
+        let taken = labelRects()
+        let preferred = p.y + 74 + tall
+        let candidates = stride(from: free.minY + tall, through: max(free.maxY - tall, free.minY + tall), by: 8)
+            .sorted { abs($0 - preferred) < abs($1 - preferred) }
+        let y = candidates.first { cy in
+            let r = CGRect(x: x - half, y: cy - tall, width: half * 2, height: tall * 2)
+            return !taken.contains { $0.intersects(r) } && abs(cy - p.y) > tall + 20
+        } ?? min(max(preferred, free.minY + tall), free.maxY - tall)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(c.timeText).font(.foilMono(30, .light))
@@ -227,7 +354,8 @@ struct FoilFaceOverlay: View {
         return ZStack(alignment: .topLeading) {
             ForEach(0..<7, id: \.self) { d in
                 let day = sheet.startOfDay(d)
-                let has = sheet.occurrences(onDay: d).count
+                let occ = sheet.occurrences(onDay: d)
+                let has = occ.count
                 let y = r.minY + (CGFloat(d) + 0.5) * r.height / 7
                 let selected = sheet.scrubDay == d
                 HStack(spacing: 3) {
@@ -243,12 +371,31 @@ struct FoilFaceOverlay: View {
                 .position(x: r.maxX - 12, y: y)
                 Rectangle().fill(FoilInk.boneFaint.opacity(0.5)).frame(width: 14, height: 0.6)
                     .position(x: r.maxX - 7, y: r.minY + CGFloat(d) * r.height / 7)
+                // One notch per occurrence in the day's band (off ones hollow), so each is reachable.
+                ForEach(Array(occ.enumerated()), id: \.offset) { i, o in
+                    let band = r.height / 7
+                    let yy = r.minY + CGFloat(d) * band + (CGFloat(i) + 0.5) * band / CGFloat(max(has, 1))
+                    let on = sheet.scrubDay == d && sheet.scrubIndex == i
+                    Capsule()
+                        .stroke(o.config.enabled ? FoilInk.bone : FoilInk.boneFaint, lineWidth: 0.8)
+                        .background(Capsule().fill(o.config.enabled ? FoilInk.bone.opacity(on ? 1 : 0.6) : .clear))
+                        .frame(width: on ? 12 : 7, height: 2.4)
+                        .position(x: r.minX + 6, y: yy)
+                }
             }
         }
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Dated edge")
-        .accessibilityHint("Drag along it to scrub the week; roll it inward to turn the week edge-on.")
+        .accessibilityValue(sheet.featured.map { "\(FoilText.time($0.date)), \(FoilText.dayAndLabel($0.date, label: $0.config.label, now: sheet.now))\($0.config.enabled ? "" : ", off")" } ?? "")
+        .accessibilityHint("Swipe up or down to step through every alarm this week; roll it inward to turn the week edge-on.")
+        .accessibilityAdjustableAction { dir in
+            switch dir {
+            case .increment: sheet.scrubStep(1)
+            case .decrement: sheet.scrubStep(-1)
+            @unknown default: break
+            }
+        }
     }
 
     @ViewBuilder
@@ -277,6 +424,18 @@ struct FoilFaceOverlay: View {
                 .engraved()
             }
             .position(x: size.width / 2, y: e.minY - 4)
+        } else if let failure = sheet.testFailure {
+            // A real failure to arm the test, said plainly on the lip.
+            Button {
+                if sheet.access == .denied, let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                sheet.testFailure = nil
+            } label: {
+                Text("Test not armed · \(failure)")
+                    .font(.foil(12, .semibold)).engraved(FoilInk.amber)
+                    .fixedSize().frame(minHeight: 44)
+            }
+            .buttonStyle(.plain)
+            .position(x: size.width / 2, y: e.minY - 4)
         } else {
             Button { sheet.startTest() } label: {
                 Text("Test in 10 s")
@@ -288,31 +447,74 @@ struct FoilFaceOverlay: View {
             .position(x: size.width / 2, y: e.minY + 26)
             .accessibilityHint("Schedules a real alarm ten seconds from now that runs the selected mission chain.")
         }
-        // The Nap corner, measured from now.
+        // Nap: a length of the near edge lifts from the right, one minute per 3 pt, and carries its reading.
         ZStack {
-            if sheet.napArmed {
-                let m = sheet.napMinutes
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text("+\(m) min").font(.foilMono(22, .light))
-                    Text(FoilText.time(Date().addingTimeInterval(Double(m * 60)))).font(.foilMono(13))
-                    Text("Press it down to leave Nap").font(.foil(10)).opacity(0.7)
-                }
-                .engraved()
-                .fixedSize()
-                .position(x: size.width - 84, y: e.minY - 30 - (sheet.napDistance ?? 0) * 0.5)
-            }
-            Text("Nap")
-                .font(.foil(12, .medium)).tracking(0.8)
-                .engraved(FoilInk.boneDim)
-                .position(x: size.width - 40, y: e.minY + 26)
-            // A dog-eared corner lifting with the pull.
+            let d = CGFloat(sheet.napDistance ?? 0)
+            let length = sheet.napArmed ? min(150 + d, size.width - 16) : 56
+            let lift = sheet.napArmed ? 10 + min(d, 240) * 0.1 : 4
+            let x0 = size.width - length
+            let edgeY = e.minY + 8
+            // The daylight under the lifted length.
             Path { p in
-                let lift = CGFloat(sheet.napDistance ?? 0) * 0.5
-                p.move(to: CGPoint(x: size.width, y: e.minY + 60 - lift))
-                p.addLine(to: CGPoint(x: size.width - 40 - lift * 0.6, y: e.minY + 60))
-                p.addLine(to: CGPoint(x: size.width, y: e.minY + 60))
+                p.move(to: CGPoint(x: x0, y: edgeY))
+                p.addLine(to: CGPoint(x: x0 + 18, y: edgeY - lift))
+                p.addLine(to: CGPoint(x: size.width, y: edgeY - lift))
+                p.addLine(to: CGPoint(x: size.width, y: edgeY))
+                p.closeSubpath()
             }
-            .fill(FoilInk.carbon.opacity(sheet.napArmed ? 0.9 : 0.5))
+            .fill(Color.black.opacity(0.75))
+            // The lifted length itself, its fold at x0.
+            Path { p in
+                p.move(to: CGPoint(x: x0, y: edgeY))
+                p.addLine(to: CGPoint(x: x0 + 18, y: edgeY - lift - 30))
+                p.addLine(to: CGPoint(x: size.width, y: edgeY - lift - 30))
+                p.addLine(to: CGPoint(x: size.width, y: edgeY - lift))
+                p.addLine(to: CGPoint(x: x0 + 18, y: edgeY - lift))
+                p.closeSubpath()
+            }
+            .fill(LinearGradient(colors: [FoilInk.carbon.opacity(sheet.napArmed ? 0.95 : 0.6), FoilInk.night.opacity(0.95)],
+                                 startPoint: .top, endPoint: .bottom))
+            .overlay {
+                // Lit fold line.
+                Path { p in p.move(to: CGPoint(x: x0, y: edgeY)); p.addLine(to: CGPoint(x: x0 + 18, y: edgeY - lift - 30)) }
+                    .stroke(FoilInk.bone.opacity(0.35), lineWidth: 1)
+            }
+            if sheet.napArmed {
+                // Graduations along the lifted length: a tick every 5 minutes, long every 30.
+                Path { p in
+                    var m = 5
+                    while CGFloat(m - FoilDefaults.napRange.lowerBound) * 3 <= d, m <= FoilDefaults.napRange.upperBound {
+                        if m >= FoilDefaults.napRange.lowerBound {
+                            let x = size.width - 150 - CGFloat(m - FoilDefaults.napRange.lowerBound) * 3
+                            if x > x0 + 20 {
+                                p.move(to: CGPoint(x: x, y: edgeY - lift))
+                                p.addLine(to: CGPoint(x: x, y: edgeY - lift - (m % 30 == 0 ? 9 : 5)))
+                            }
+                        }
+                        m += 5
+                    }
+                }
+                .stroke(FoilInk.bone.opacity(0.45), lineWidth: 0.8)
+                let m = sheet.napMinutes
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("+\(m) min").font(.foilMono(17, .medium))
+                    Text(FoilText.time(sheet.now.addingTimeInterval(Double(m * 60)))).font(.foilMono(13))
+                }
+                .engraved(FoilInk.bone)
+                .fixedSize()
+                .frame(width: 130, alignment: .trailing)
+                .position(x: size.width - 14 - 65, y: edgeY - lift - 15)
+                Text("Press the lifted edge down to seal it")
+                    .font(.foil(10)).engraved(FoilInk.boneDim)
+                    .fixedSize()
+                    .frame(width: 220, alignment: .trailing)
+                    .position(x: size.width - 14 - 110, y: edgeY - lift - 42)
+            } else {
+                Text("Nap")
+                    .font(.foil(12, .medium)).tracking(0.8)
+                    .engraved(FoilInk.boneDim)
+                    .position(x: size.width - 30, y: edgeY - lift - 15)
+            }
         }
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
@@ -321,22 +523,34 @@ struct FoilFaceOverlay: View {
             sheet.napArmed = true
             sheet.napDistance = max((sheet.napDistance ?? 0) + (dir == .increment ? 15 : -15), 0)
         }
-        .accessibilityAction(named: "Leave nap") { sheet.commitNap() }
+        .accessibilityAction(named: "Seal nap") { sheet.commitNap(print: nil) }
     }
 
+    /// The erased ridge's void stays in the sheet where it was; the same loose piece lies curled
+    /// just below it. Press (or push) the piece back into its void to restore the alarm.
     private func looseImpression(_ c: AlarmConfig) -> some View {
-        Button { sheet.pressBack() } label: {
-            VStack(spacing: 2) {
-                Text("\(c.timeText) · \(c.displayLabel)").font(.foil(14, .semibold))
-                Text("Loose impression · press back to undo").font(.foil(10)).opacity(0.75)
+        let void = sheet.looseAt ?? CGPoint(x: sheet.size.width / 2, y: sheet.nearEdge.minY - 120)
+        let piece = CGPoint(x: min(max(void.x + 18, 110), sheet.size.width - 110),
+                            y: min(void.y + 58, sheet.nearEdge.minY - 30))
+        return ZStack(alignment: .topLeading) {
+            FoilVoid(label: c.displayLabel, time: c.timeText)
+                .position(void)
+                .allowsHitTesting(false)
+            Path { p in p.move(to: void); p.addLine(to: piece) }
+                .stroke(FoilInk.boneFaint, style: StrokeStyle(lineWidth: 0.6, dash: [2, 3]))
+                .allowsHitTesting(false)
+            Button { sheet.pressBack() } label: {
+                VStack(spacing: 3) {
+                    FoilRidgePiece(time: c.timeText, label: c.displayLabel, curl: 0.55)
+                    Text("loose · press it back").font(.foil(10)).engraved(FoilInk.boneDim)
+                }
             }
-            .engraved(FoilInk.carbonInk)
-            .padding(.horizontal, 14).padding(.vertical, 9)
-            .background(FoilInk.carbon, in: .rect(cornerRadius: 12))
-            .rotationEffect(.degrees(-4))
+            .buttonStyle(.plain)
+            .rotationEffect(.degrees(-5))
+            .position(piece)
+            .accessibilityLabel("Loose impression \(c.timeText) \(c.displayLabel)")
+            .accessibilityHint("Press it back into its void to restore the alarm.")
         }
-        .buttonStyle(.plain)
-        .position(x: sheet.size.width / 2, y: sheet.nearEdge.minY - 50)
     }
 }
 

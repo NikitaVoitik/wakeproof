@@ -67,8 +67,20 @@ struct WakeMark: Codable, Equatable, Hashable, Sendable {
         case checkMissed
         /// The restarted chain was finished (the end of the new segment).
         case restartDone
+        /// The emergency stop was held through (during the chain or the check).
+        case emergency
     }
 
     var kind: Kind
     var at: Date
+    /// Where on the screen the contact was, normalized 0…1 (the confirming touch of a check).
+    var x: Double? = nil
+    var y: Double? = nil
+
+    init(kind: Kind, at: Date, x: Double? = nil, y: Double? = nil) {
+        self.kind = kind
+        self.at = at
+        self.x = x
+        self.y = y
+    }
 }

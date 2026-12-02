@@ -21,6 +21,8 @@ enum DebugScene {
     static let fakeCamera = defaults.bool(forKey: "RiseFakeCamera")
     /// Open a mission chain at this step.
     static let chainStep = defaults.integer(forKey: "RiseChainStep")
+    /// Show a mission layer mid-interaction (code held, frame accepted, hollow pressed...).
+    static let held = defaults.bool(forKey: "RiseHeld")
     #else
     static let name: String? = nil
     static let fakeAuthorized = false
@@ -30,6 +32,7 @@ enum DebugScene {
     static let configID: UUID? = nil
     static let fakeCamera = false
     static let chainStep = 0
+    static let held = false
     #endif
 
     static var active: Bool { name != nil }

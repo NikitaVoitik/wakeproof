@@ -14,8 +14,7 @@ enum FoilDebug {
             switch scene {
             case "foil-edge":
                 sheet.stage.set { $0.anchor = CGPoint(x: size.width * 0.5, y: size.height * 0.45) }
-                sheet.mode = .edge
-                sheet.stage.settle { $0.turn = -1.42 }
+                sheet.settleEdge()
             case "foil-splay":
                 if let first { sheet.splayFinger = sheet.stage.screen(sheet.dentPoint(first)); sheet.touchedID = first.id }
                 sheet.stage.redraw()
@@ -32,13 +31,13 @@ enum FoilDebug {
                     sheet.leavesOpen = true
                     sheet.updateDraft { $0.config.weekdays = [.monday, .wednesday, .friday]; $0.config.label = "First train" }
                 }
-            case "foil-edit", "foil-off", "foil-loose", "foil-chain", "foil-sample":
+            case "foil-edit", "foil-off", "foil-loose", "foil-chain", "foil-sample", "foil-peel", "foil-label", "foil-insert":
                 guard let first else { return }
                 sheet.edit(first)
                 try? await Task.sleep(for: .milliseconds(500))
                 if scene == "foil-off" { sheet.setShim(true) }
                 if scene == "foil-loose" { sheet.erase() }
-                if scene == "foil-chain" || scene == "foil-sample" { sheet.openChain() }
+                if scene == "foil-chain" || scene == "foil-sample" || scene == "foil-insert" { sheet.openChain() }
             case "foil-spent":
                 guard var c = store.configs.last else { return }
                 c.weekdays = []

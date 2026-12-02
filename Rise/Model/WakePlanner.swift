@@ -31,6 +31,12 @@ struct WakeSession: Codable, Equatable, Sendable {
     var rungBefore: Int = 0
     /// When those earlier backups rang (for the history map).
     var rungTimes: [Date] = []
+    /// 0 for the first try this morning; +1 each time a missed wake-up check restarts mission one.
+    var attempt: Int = 0
+    /// Where this occurrence's chain stands, so a relaunch resumes the same layer and target.
+    var progress: MissionProgress?
+    /// When a missed wake-up check closed and restarted the chain (this attempt's start).
+    var checkMissedAt: Date?
 
     init(occurrence: Date, backupsStart: Date, count: Int?, interval: TimeInterval, completed: Bool = false, phase: Phase = .mission) {
         self.occurrence = occurrence
@@ -41,7 +47,7 @@ struct WakeSession: Codable, Equatable, Sendable {
         self.phase = phase
     }
 
-    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, rungBefore, rungTimes }
+    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, rungBefore, rungTimes, attempt, progress, checkMissedAt }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -54,6 +60,9 @@ struct WakeSession: Codable, Equatable, Sendable {
         startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
         rungBefore = try c.decodeIfPresent(Int.self, forKey: .rungBefore) ?? 0
         rungTimes = (try? c.decodeIfPresent([Date].self, forKey: .rungTimes)) ?? []
+        attempt = (try? c.decodeIfPresent(Int.self, forKey: .attempt)) ?? 0
+        progress = try? c.decodeIfPresent(MissionProgress.self, forKey: .progress)
+        checkMissedAt = try? c.decodeIfPresent(Date.self, forKey: .checkMissedAt)
     }
 
     /// Every backup that has rung this session, with its time, across mission deferrals.
@@ -111,6 +120,18 @@ struct WakeSession: Codable, Equatable, Sendable {
     /// The main alarm (or the check) has rung and isn't dealt with yet.
     func isActive(at now: Date) -> Bool {
         !completed && occurrence <= now && now <= end.addingTimeInterval(60)
+    }
+
+    /// The chain rang and was never finished, and its backups are spent: it stays open, silently,
+    /// until it is finished or the day has clearly moved on.
+    func isUnfinished(at now: Date) -> Bool {
+        !completed && phase == .mission && occurrence <= now && !isActive(at: now)
+            && now < occurrence.addingTimeInterval(WakePlanner.unfinishedLimit)
+    }
+
+    /// The wake-up check rang and its confirmation window closed without "I'm up".
+    func checkLapsed(at now: Date) -> Bool {
+        phase == .check && !completed && now >= backupsStart
     }
 
     /// A wake-up check that hasn't rung yet.
@@ -199,6 +220,8 @@ enum WakePlanner {
     /// next one doesn't interrupt the mission, but keep enough of them armed that
     /// walking away from the mission still gets you woken up.
     static func deferForMission(_ session: WakeSession, now: Date) -> WakeSession {
+        // A check's confirmation deadline is absolute; a spent chain stays silent.
+        guard session.phase == .mission, session.isActive(at: now) else { return session }
         var s = session
         s.rungBefore = session.totalRung(at: now)
         s.rungTimes = session.rungBackupDates(at: now)
@@ -207,6 +230,21 @@ enum WakePlanner {
             s.count = max(remaining, minimumBackupsDuringMission)
         }
         s.backupsStart = now.addingTimeInterval(missionGrace)
+        return s
+    }
+
+    /// How long an unfinished, silent chain stays open for finishing late.
+    static let unfinishedLimit: TimeInterval = 16 * 3600
+
+    /// A lapsed wake-up check: the confirmation closes and mission one returns with a fresh
+    /// backup plan starting at the deadline (the alarms the check already armed). The earlier
+    /// attempt stays in the history; this is attempt + 1.
+    static func restartAfterMissedCheck(_ session: WakeSession, config: AlarmConfig) -> WakeSession {
+        let deadline = session.backupsStart
+        var s = WakeSession(occurrence: deadline, backupsStart: deadline, count: backupCount(for: config),
+                            interval: TimeInterval(max(config.backupIntervalMinutes, 1) * 60))
+        s.attempt = session.attempt + 1
+        s.checkMissedAt = deadline
         return s
     }
 
@@ -255,5 +293,22 @@ enum WakePlanner {
             left -= extra
         }
         return result
+    }
+}
+
+/// Where one occurrence's mission chain stands. Persisted inside its session, so it belongs to
+/// that morning and that attempt, and survives relaunch.
+struct MissionProgress: Codable, Equatable, Sendable {
+    /// Layers already released.
+    var solved: Int = 0
+    /// The current layer's target (an equation, a sequence, a layout), encoded by the mission.
+    var target: String?
+    /// Meaningful partial progress on the current layer (steps walked, cycles shaken, tiles entered).
+    var partial: Double?
+
+    init(solved: Int = 0, target: String? = nil, partial: Double? = nil) {
+        self.solved = solved
+        self.target = target
+        self.partial = partial
     }
 }

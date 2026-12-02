@@ -62,6 +62,7 @@ final class FoilStage {
 
     init() {
         springs[3].set(1)
+        springs[6].set(1)
     }
 
     var isAnimating: Bool { link != nil }
@@ -95,6 +96,8 @@ final class FoilStage {
         p.slide = springs[2].value
         p.scale = springs[3].value
         p.pan = CGSize(width: springs[4].value, height: springs[5].value)
+        p.fan = springs[6].value
+        p.anchorZ = springs[7].value
         return p
     }
 
@@ -105,6 +108,7 @@ final class FoilStage {
         pose.anchor = p.anchor
         springs[0].set(p.turn); springs[1].set(p.pitch); springs[2].set(p.slide); springs[3].set(p.scale)
         springs[4].set(p.pan.width); springs[5].set(p.pan.height)
+        springs[6].set(p.fan); springs[7].set(p.anchorZ)
         pose = read()
         tick &+= 1
         redraw()
@@ -112,8 +116,7 @@ final class FoilStage {
 
     /// Lets the pose settle to `change`'s result with a damped spring.
     func settle(response: Double = 0.55, _ change: (inout FoilPose) -> Void) {
-        var p = FoilPose(anchor: pose.anchor, turn: springs[0].target, pitch: springs[1].target, scale: springs[3].target,
-                         slide: springs[2].target, pan: CGSize(width: springs[4].target, height: springs[5].target))
+        var p = targetPose
         change(&p)
         // Changing the pivot mid-flight must not jump: keep the screen image where it is.
         if p.anchor != pose.anchor {
@@ -121,13 +124,17 @@ final class FoilStage {
         }
         springs[0].target = p.turn; springs[1].target = p.pitch; springs[2].target = p.slide; springs[3].target = p.scale
         springs[4].target = p.pan.width; springs[5].target = p.pan.height
+        springs[6].target = p.fan; springs[7].target = p.anchorZ
         self.response = response
         start()
     }
 
     var targetPose: FoilPose {
-        FoilPose(anchor: pose.anchor, turn: springs[0].target, pitch: springs[1].target, scale: springs[3].target,
-                 slide: springs[2].target, pan: CGSize(width: springs[4].target, height: springs[5].target))
+        var p = FoilPose(anchor: pose.anchor, turn: springs[0].target, pitch: springs[1].target, scale: springs[3].target,
+                         slide: springs[2].target, pan: CGSize(width: springs[4].target, height: springs[5].target))
+        p.fan = springs[6].target
+        p.anchorZ = springs[7].target
+        return p
     }
 
     /// Keep drawing for `seconds` (a replayed print, a mission release…), then stop.

@@ -20,6 +20,8 @@ final class FoilSheet {
     // Face / edge
     var touchedID: UUID?
     var scrubDay: Int?
+    /// Which of the scrubbed day's occurrences (enabled and off alike) the big time shows.
+    var scrubIndex = 0
     var splayFinger: CGPoint?
     var turnProgress: Double = 0
 
@@ -36,6 +38,13 @@ final class FoilSheet {
     var napArmed = false
     var testEnds: Date?
     var testSimulated = false
+    /// An honest reason the test couldn't be armed, inscribed on the lip.
+    var testFailure: String?
+    @ObservationIgnored private var testTask: Task<Void, Never>?
+
+    /// What the sheet knows about permission to ring. Asked at the first action that needs it.
+    enum Access: Equatable { case unasked, granted, denied, unavailable }
+    var access: Access = FoilSheet.currentAccess
     var loose: AlarmConfig?
 
     /// Dent object IDs from the last frame -> alarm.
@@ -72,6 +81,44 @@ final class FoilSheet {
     var size: CGSize { stage.layout.size }
     var layout: FoilLayout { stage.layout }
 
+    static var currentAccess: Access {
+        if DebugScene.fakeAuthorized { return .granted }
+        if DebugScene.fakeUndetermined { return .unasked }
+        switch AlarmScheduler.authorization {
+        case .authorized: return .granted
+        case .denied: return isSimulator ? .unavailable : .denied
+        default: return .unasked
+        }
+    }
+
+    static var isSimulator: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Simulated alarms only where a real one can't exist (the simulator) or in an explicit debug run.
+    static var canSimulate: Bool { isSimulator || DebugScene.active }
+
+    /// Ask for permission to ring (once, at the first action that needs it) and reflect the answer.
+    @discardableResult
+    func requestAccess() async -> Bool {
+        if DebugScene.fakeAuthorized { access = .granted; return true }
+        let ok = await AlarmScheduler.requestAuthorization()
+        access = ok ? .granted : (Self.isSimulator ? .unavailable : .denied)
+        return ok
+    }
+
+    /// Ask for access, then bring AlarmKit in line with the saved alarms.
+    func armAndSync() {
+        Task {
+            await requestAccess()
+            await AlarmScheduler.sync()
+        }
+    }
+
     // MARK: Facts on the sheet
 
     /// The next enabled occurrence: the large face-on time.
@@ -85,7 +132,7 @@ final class FoilSheet {
     var featured: (config: AlarmConfig, date: Date)? {
         if let scrubDay {
             let day = occurrences(onDay: scrubDay)
-            if let pick = day.first(where: { $0.config.enabled }) ?? day.first { return pick }
+            if !day.isEmpty { return day[min(max(scrubIndex, 0), day.count - 1)] }
         }
         return nextAlarm
     }
@@ -118,8 +165,23 @@ final class FoilSheet {
         }.sorted { $0.1 < $1.1 }
     }
 
-    /// Where an alarm's dent sits across the sheet: where the finger that set it was.
+    /// Alarms at the same minute on a shared day: they grow from one root.
+    func coincident(_ c: AlarmConfig) -> [AlarmConfig] {
+        let mask = dayMask(c)
+        return store.configs.filter {
+            $0.hour == c.hour && $0.minute == c.minute && (mask == 0 || dayMask($0) == 0 || dayMask($0) & mask != 0)
+        }
+    }
+
+    /// Where an alarm's dent sits across the sheet: coincident alarms share one root (the mean of
+    /// where their fingers were); a lone alarm sits where the finger that set it was.
     func dentX(_ c: AlarmConfig) -> Double {
+        let group = coincident(c)
+        guard group.count > 1 else { return baseX(c) }
+        return group.map(baseX).reduce(0, +) / Double(group.count)
+    }
+
+    private func baseX(_ c: AlarmConfig) -> Double {
         if let a = c.touchPrint?.anchor { return a.x * size.width }
         let h = abs(c.id.uuidString.hashValue % 1000)
         return size.width * (0.22 + 0.5 * Double(h) / 1000)
@@ -154,7 +216,9 @@ final class FoilSheet {
         var f = FoilFrame(pose: pose)
         identMap = [:]
         let splay = splayOffsets()
-        for (i, c) in store.configs.enumerated() where i < 28 {
+        var roots = Set<String>()
+        // The reverse stays clean: scheduled alarms leave no impression there, only recorded mornings do.
+        for (i, c) in store.configs.enumerated() where mode != .history {
             if draft?.config.id == c.id { continue }
             let ident = UInt32(i + 1)
             identMap[ident] = c.id
@@ -176,6 +240,17 @@ final class FoilSheet {
             d.highlight = touchedID == c.id ? 1 : (scrubDay.map { mask & (1 << $0) != 0 ? 0.6 : 0 } ?? 0)
             d.splay = Float(splay[c.id] ?? 0)
             f.dents.append(d)
+            // A shared root for coincident alarms: it stays still while the tips fan out of it.
+            let group = coincident(c)
+            if group.count > 1, roots.insert("\(c.hour):\(c.minute)").inserted {
+                var r = FoilGPUDent()
+                r.pos = d.pos
+                r.radius = d.radius * 1.25
+                r.depth = 7
+                r.pull = 0.6
+                r.dayMask = group.reduce(UInt32(0)) { $0 | dayMask($1) } | (mask & (1 << 7))
+                f.dents.append(r)
+            }
         }
         if let draft {
             // The draft is held at the anchor: a deep dent wedging the fold open.
@@ -187,7 +262,8 @@ final class FoilSheet {
             d.radius = 22 / k
             d.depth = (setPressing ? 22 : 16) / k
             d.pull = 1
-            d.dayMask = draft.config.repeats ? dayMask(draft.config) | 1 : 1 << UInt32(min(max(draft.dayOffset, 0), 6))
+            d.dayMask = draft.config.repeats ? dayMask(draft.config) | 1
+                : 1 << UInt32(min(max(draft.resolvedDayOffset(now: now) ?? draft.dayOffset, 0), 6))
             d.ident = 999
             d.highlight = 0.4
             d.shim = draft.config.enabled ? 0 : 1
@@ -197,8 +273,13 @@ final class FoilSheet {
         if let featured, let atlas = stage.renderer?.atlas, mode != .history, mode != .chain {
             let text = FoilText.time(featured.date)
             let width = size.width * 0.84
-            f.glyphs = atlas.layout(text, origin: CGPoint(x: size.width * 0.08, y: bigTimeTop), width: width,
-                                    alpha: mode == .making ? 0.18 : 1)
+            // The strokes live on the pleats of the days this alarm rings (from its next one on),
+            // so the edge roll discovers the time folded into those days.
+            let mask = dayMask(featured.config)
+            var pleats = (0..<7).filter { mask & (1 << $0) != 0 }
+            if pleats.count < 3 { pleats = Array(Set(pleats + [0, 2, 4])).sorted() }
+            f.glyphs = atlas.layout(text, origin: CGPoint(x: size.width * 0.08, y: bigTimeTop), width: width, pleats: pleats)
+            f.inkAlpha = mode == .making ? 0 : 1   // no ghost of the home time over the working surface
         }
         if store.configs.isEmpty, draft == nil, mode == .face {
             // The empty sheet's slight hollow at thumb height.
@@ -224,7 +305,12 @@ final class FoilSheet {
 
     var datedEdge: CGRect { CGRect(x: size.width - 40, y: safeTop + 190, width: 40, height: size.height - safeTop - 190 - 150) }
     var nearEdge: CGRect { CGRect(x: 0, y: size.height - safeBottom - 74, width: size.width, height: safeBottom + 74) }
-    var napCorner: CGRect { CGRect(x: size.width - 130, y: nearEdge.minY - (napDistance ?? 0) * 0.5, width: 130, height: nearEdge.height + (napDistance ?? 0) * 0.5) }
+    /// The lifted length of the near edge (matches what FoilSheetView draws), plus a margin to grab it.
+    var napCorner: CGRect {
+        let length = napArmed ? min(150 + (napDistance ?? 0), size.width - 16) : 56
+        let w = max(length + 20, 110)
+        return CGRect(x: size.width - w, y: nearEdge.minY - 60, width: w, height: nearEdge.height + 60)
+    }
     var leaveCorner: CGRect { CGRect(x: 0, y: nearEdge.minY, width: 130, height: nearEdge.height) }
     var testLip: CGRect { CGRect(x: 130, y: nearEdge.minY + 18, width: size.width - 260, height: nearEdge.height - 18) }
     var turnLine: CGRect { CGRect(x: 0, y: safeTop - 10, width: size.width * 0.7, height: 34) }
@@ -261,6 +347,22 @@ final class FoilSheet {
         case .making:
             guard let draft else { track.role = .ignore; break }
             let a = stageAnchor(draft)
+            if datedEdge.insetBy(dx: -14, dy: 0).contains(p), draft.isNew, draft.minuteOfDay == draftStartMinute,
+               let thumb = others.first(where: { $0.role == .anchor }),
+               hypot(thumb.location.x - thumb.start.x, thumb.location.y - thumb.start.y) < 14 {
+                // The 420 ms hold opened a draft, but the second finger went to the dated edge:
+                // this is a deliberate roll with the thumb planted. The untouched draft closes unsaved.
+                self.draft = nil
+                minutesOpen = false
+                mode = .face
+                holdingAnchor = false
+                tracks = tracks.mapValues { var v = $0; if v.role == .anchor { v.role = .ignore }; return v }
+                stage.set { $0.slide = 0; $0.scale = 1; $0.pan = .zero }
+                track.role = .roll
+                track.baseTurn = 0
+                plantRoll(at: thumb.location)
+                break
+            }
             if others.contains(where: { $0.role == .anchor }) {
                 track.role = .mover
             } else if hypot(p.x - a.x, p.y - a.y) < 34, !holdingAnchor {
@@ -280,8 +382,8 @@ final class FoilSheet {
                 // A second finger while the first holds still.
                 if datedEdge.insetBy(dx: -14, dy: 0).contains(p) {
                     track.role = .roll
-                    track.baseTurn = stage.pose.turn
-                    stage.set { $0.anchor = anchor.location }
+                    track.baseTurn = rollProgress
+                    plantRoll(at: anchor.location)
                 } else {
                     startMaking(at: anchor.location, isNew: true)
                     tracks = tracks.mapValues { var v = $0; if v.role == .bare { v.role = .anchor }; return v }
@@ -376,9 +478,11 @@ final class FoilSheet {
             }
             stage.redraw()
         case .roll:
-            let turn = max(min(track.baseTurn - Double(-dx) / 240 * 1.42, 0), -1.5)
-            stage.set { $0.turn = turn }
-            turnProgress = turn
+            let t = max(min(track.baseTurn + Double(-dx) / 240, 1.08), 0)
+            let pose = edgePose(t)
+            let planted = plantedRoll
+            stage.set { $0.turn = pose.turn; $0.pitch = pose.pitch; $0.scale = pose.scale; $0.pan = planted ? .zero : pose.pan; $0.fan = pose.fan }
+            rollProgress = t
         case .scrub:
             if abs(dx) > 28, abs(dx) > abs(dy) * 1.4 {
                 // Rolling the dated edge inward turns the week edge-on around the sheet's middle.
@@ -386,7 +490,7 @@ final class FoilSheet {
                     stage.set { $0.anchor = CGPoint(x: size.width * 0.5, y: t.location.y) }
                 }
                 track.role = .roll
-                track.baseTurn = stage.pose.turn
+                track.baseTurn = rollProgress
             } else {
                 scrub(at: t.location)
             }
@@ -432,9 +536,8 @@ final class FoilSheet {
                 stage.redraw()
             }
         case .roll:
-            if stage.pose.turn < -0.55 {
-                mode = .edge
-                stage.settle(response: 0.5) { $0.turn = -1.42 }
+            if rollProgress > 0.4 {
+                settleEdge()
             } else {
                 settleFace()
             }
@@ -452,7 +555,10 @@ final class FoilSheet {
             }
         case .nap:
             if quick, napArmed, (napDistance ?? 0) > 0 {
-                commitNap()
+                // The sealing press is kept like any commit's.
+                var samples = track.samples
+                samples.append(sample(t.location, t.radius >= 1 ? t.radius : CGFloat(samples.last?.radius ?? 22), t.timestamp))
+                commitNap(print: TouchPrint(samples: samples))
             } else if (napDistance ?? 0) < 6 {
                 napArmed = false
                 napDistance = nil
@@ -485,14 +591,37 @@ final class FoilSheet {
 
     // MARK: Find
 
+    /// Each day's band on the dated edge is divided among that day's occurrences (enabled and off),
+    /// so scrubbing passes through every one of them, several on one day included.
     private func scrub(at p: CGPoint) {
-        let f = (p.y - datedEdge.minY) / max(datedEdge.height, 1)
+        let f = min(max((p.y - datedEdge.minY) / max(datedEdge.height, 1), 0), 0.9999)
         let day = min(max(Int(f * 7), 0), 6)
-        if day != scrubDay {
+        let within = f * 7 - Double(day)
+        let count = occurrences(onDay: day).count
+        let index = count > 1 ? min(Int(within * Double(count)), count - 1) : 0
+        if day != scrubDay || index != scrubIndex {
             scrubDay = day
+            scrubIndex = index
             FoilHaptics.detent()
             stage.redraw()
         }
+    }
+
+    /// Every occurrence in the displayed week, in order (for the adjustable dated edge).
+    var weekOccurrences: [(day: Int, index: Int)] {
+        (0..<7).flatMap { d in occurrences(onDay: d).indices.map { (d, $0) } }
+    }
+
+    /// Step the dated edge to the next or previous occurrence (VoiceOver's adjustable action).
+    func scrubStep(_ delta: Int) {
+        let all = weekOccurrences
+        guard !all.isEmpty else { return }
+        let current = all.firstIndex { $0.day == scrubDay && $0.index == scrubIndex } ?? (delta > 0 ? -1 : all.count)
+        let next = all[min(max(current + delta, 0), all.count - 1)]
+        scrubDay = next.day
+        scrubIndex = next.index
+        FoilHaptics.detent()
+        stage.redraw()
     }
 
     func clearReadout() {
@@ -505,7 +634,34 @@ final class FoilSheet {
     func settleFace() {
         mode = .face
         splayFinger = nil
-        stage.settle(response: 0.55) { $0.turn = 0; $0.pitch = 0; $0.scale = 1; $0.slide = 0; $0.pan = .zero }
+        rollProgress = 0
+        plantedRoll = false
+        stage.settle(response: 0.55) { $0.turn = 0; $0.pitch = 0; $0.scale = 1; $0.slide = 0; $0.pan = .zero; $0.anchorZ = 0; $0.fan = 1 }
+    }
+
+    /// How far the dated edge has been rolled, 0 face-on … 1 edge-on.
+    var rollProgress: Double = 0
+
+    /// The roll as one composed path: the sheet turns about the planted contact (or its middle),
+    /// tips back and steps away, so a midnight return, the receding day faces and the gathered
+    /// contacts come into view before the numerals finish breaking apart.
+    func edgePose(_ t: Double) -> (turn: Double, pitch: Double, scale: Double, pan: CGSize, fan: Double) {
+        var turn = -0.8, pitch = -0.75, scale = 0.45, pan = CGSize(width: size.width * 0.05, height: size.height * 0.22), fan = 3.0
+        #if DEBUG
+        if let o = UserDefaults.standard.string(forKey: "RiseEdge")?.dropFirst(2).split(separator: ",").compactMap({ Double($0) }), o.count == 6 {
+            turn = o[0]; pitch = o[1]; scale = o[2]; pan = CGSize(width: size.width * o[3], height: size.height * o[4]); fan = o[5]
+        }
+        #endif
+        let e = t * t * (3 - 2 * t)
+        return (turn * t, pitch * e, 1 - (1 - scale) * e, CGSize(width: pan.width * e, height: pan.height * e), 1 + (fan - 1) * e)
+    }
+
+    func settleEdge() {
+        mode = .edge
+        rollProgress = 1
+        let p = edgePose(1)
+        let planted = plantedRoll
+        stage.settle(response: 0.5) { $0.turn = p.turn; $0.pitch = p.pitch; $0.scale = p.scale; $0.pan = planted ? .zero : p.pan; $0.fan = p.fan }
     }
 
     // MARK: Make and edit
@@ -522,6 +678,11 @@ final class FoilSheet {
             config.minute = ((m % 1440) + 1440) % 1440 % 60
         }
         var draft = FoilDraft(config: config, isNew: isNew, anchor: CGPointCodable(x: p.x, y: p.y))
+        draftStartMinute = draft.minuteOfDay
+        // What Discard puts back: the alarm exactly as it was, with its working photos.
+        original = existing
+        newPhotos = []
+        retiredPhotos = []
         if let date = config.oneShotDate, !config.repeats {
             draft.dayOffset = max(Calendar.current.dateComponents([.day], from: startOfDay(0), to: Calendar.current.startOfDay(for: date)).day ?? 0, 0)
         }
@@ -533,18 +694,69 @@ final class FoilSheet {
         splayFinger = nil
         mode = .making
         FoilHaptics.knock()
-        stage.set { $0.anchor = p }
+        // The pivot is the pressed surface itself, at its depth, so magnifying keeps it under the skin.
+        stage.set { $0.anchor = p; $0.anchorZ = -16 }
         followDraft(animated: true)
+    }
+
+    /// The saved alarm as it was when this edit opened (nil for a new one).
+    @ObservationIgnored private(set) var original: AlarmConfig?
+    /// Photos captured during this edit (deleted on Discard) and ones they replaced (deleted on Set).
+    @ObservationIgnored var newPhotos: Set<String> = []
+    @ObservationIgnored var retiredPhotos: Set<String> = []
+
+    /// Swap a layer's reference photo inside the draft; nothing on disk is removed until Set.
+    func replacePhoto(layer index: Int, with id: String) {
+        newPhotos.insert(id)
+        updateDraft { d in
+            guard d.config.missions.indices.contains(index) else { return }
+            if let old = d.config.missions[index].photoID { retiredPhotos.insert(old) }
+            d.config.missions[index].photoID = id
+            if d.config.photoID == nil { d.config.photoID = id }
+        }
+    }
+
+    /// The minute a new draft opened at (an untouched draft can still give way to a roll).
+    private var draftStartMinute = -1
+    var draftOpenedMinute: Int { draftStartMinute }
+    /// A roll whose pivot is a planted thumb: no pan, the contact stays under the skin.
+    private(set) var plantedRoll = false
+
+    /// Pivot the roll on the touched surface point at its actual depth.
+    private func plantRoll(at screenPoint: CGPoint) {
+        plantedRoll = true
+        let sheetPoint = stage.pose.unproject(screenPoint, layout: layout)
+        let z = surfaceDepth(at: sheetPoint)
+        stage.set { $0.anchor = screenPoint; $0.anchorZ = z }
+    }
+
+    /// The front face's depth at a sheet point (CPU mirror of the shader's day-0 face).
+    func surfaceDepth(at p: CGPoint) -> Double {
+        var z = 0.0
+        for d in frame(pose: stage.pose, time: 0).dents {
+            let c = CGPoint(x: Double(d.pos.x + d.splay), y: Double(d.pos.y))
+            let sk = hypot(Double(d.skid.x), Double(d.skid.y))
+            let dir = sk > 0.5 ? CGPoint(x: Double(d.skid.x) / sk, y: Double(d.skid.y) / sk) : CGPoint(x: 1, y: 0)
+            let v = CGPoint(x: p.x - c.x, y: p.y - c.y)
+            let along = v.x * dir.x + v.y * dir.y - sk * 0.35
+            let perp = -v.x * dir.y + v.y * dir.x
+            let sa = Double(d.radius) + sk * 0.6, sp = Double(d.radius)
+            let r2 = along * along / (sa * sa) + perp * perp / (sp * sp)
+            let shim = Double(d.shim)
+            if d.dayMask & 1 != 0 {
+                let w = exp(-r2 / 2) * Double(d.pull)
+                z += (-Double(d.depth) * (1 - 0.55 * shim) - z) * w
+            } else {
+                z += -Double(d.depth) * 0.45 * exp(-r2 * 0.5) * (1 - 0.55 * shim)
+            }
+        }
+        return z
     }
 
     /// Taking hold of a saved ridge opens the same physical section.
     func edit(_ config: AlarmConfig) {
-        var p = stage.screen(dentPoint(config))
-        // Opening an impression near either edge: the sheet slides it into the band where the
-        // readout, ridge, leaves and accordion all fit around it (followDraft carries the sheet).
-        let low = safeTop + 236, high = max(low, size.height - safeBottom - 340)
-        p.y = min(max(p.y, low), high)
-        startMaking(at: p, isNew: false, config: config)
+        // The impression opens exactly where it is; the inscriptions arrange themselves around the hand.
+        startMaking(at: stage.screen(dentPoint(config)), isNew: false, config: config)
     }
 
     /// The sheet slid so the draft's minute sits under the held point; magnified once the hour opens.
@@ -553,9 +765,9 @@ final class FoilSheet {
         let slide = draft.anchor.y - layout.y(minute: Double(draft.minuteOfDay))
         let scale = minutesOpen ? 12 / layout.pointsPerMinute : 1
         if animated {
-            stage.settle(response: 0.42) { $0.slide = slide; $0.scale = scale; $0.turn = 0; $0.pitch = 0.0; $0.pan = .zero }
+            stage.settle(response: 0.42) { $0.slide = slide; $0.scale = scale; $0.turn = 0; $0.pitch = 0.0; $0.pan = .zero; $0.fan = 1 }
         } else {
-            stage.set { $0.slide = slide; $0.scale = scale; $0.turn = 0; $0.pan = .zero }
+            stage.set { $0.slide = slide; $0.scale = scale; $0.turn = 0; $0.pan = .zero; $0.fan = 1 }
         }
     }
 
@@ -621,16 +833,29 @@ final class FoilSheet {
         if draft.isNew || datePrompt { config.enabled = true }
         datePrompt = false
         store.upsert(config)
+        // Only now do replaced reference photos go (unless something still uses them).
+        let inUse = Set(config.missions.compactMap(\.photoID) + [config.photoID].compactMap { $0 })
+        for p in retiredPhotos.subtracting(inUse) { PhotoStore.delete(p) }
+        retiredPhotos = []
+        newPhotos = []
+        original = nil
         FoilHaptics.commit()
-        Task {
-            await AlarmScheduler.requestAuthorization()
-            await AlarmScheduler.sync()
-        }
+        armAndSync()
         close(after: 0.45)
     }
 
     /// Pull the open edges apart at Discard.
     func discard() {
+        // Put back the alarm as it was (including an Off toggled in this edit) and drop photos
+        // captured for the abandoned draft; the replaced ones were never deleted.
+        if let original {
+            store.upsert(original)
+            Task { await AlarmScheduler.sync() }
+        }
+        for p in newPhotos { PhotoStore.delete(p) }
+        newPhotos = []
+        retiredPhotos = []
+        original = nil
         datePrompt = false
         FoilHaptics.slip()
         close(after: 0)
@@ -664,17 +889,29 @@ final class FoilSheet {
         }
         self.draft = draft
         FoilHaptics.knock()
-        if !draft.isNew, !datePrompt {
-            store.upsert(draft.resolved(now: now))
+        // The shim acts at once on the saved alarm, but only on whether it rings: the rest of
+        // the draft waits for Set (or is thrown away by Discard).
+        if !draft.isNew, !datePrompt, var stored = store.config(id: draft.config.id) {
+            stored.enabled = draft.config.enabled
+            store.upsert(stored)
             Task { await AlarmScheduler.sync() }
         }
         stage.redraw()
     }
 
+    /// Where the erased ridge was (its void), in screen points.
+    var looseAt: CGPoint?
+
     /// Peel the labelled impression through the perforation.
-    func erase() {
+    func erase(at point: CGPoint? = nil) {
         guard let draft, !draft.isNew else { discard(); return }
-        let config = store.config(id: draft.config.id) ?? draft.config
+        // Erasing removes the alarm as it was saved; draft edits and photos taken for them go too.
+        let config = original ?? store.config(id: draft.config.id) ?? draft.config
+        for p in newPhotos { PhotoStore.delete(p) }
+        newPhotos = []
+        retiredPhotos = []
+        original = nil
+        looseAt = point ?? stage.screen(dentPoint(config))
         finalizeLoose()
         store.mutate { state in
             state.configs.removeAll { $0.id == config.id }
@@ -715,16 +952,14 @@ final class FoilSheet {
 
     var napMinutes: Int { FoilDefaults.napMinutes(forDistance: napDistance ?? 0) }
 
-    func commitNap() {
-        let config = FoilDefaults.nap(minutes: napMinutes, now: Date())
+    func commitNap(print: TouchPrint?) {
+        var config = FoilDefaults.nap(minutes: napMinutes, now: Date())
+        if let print, !print.samples.isEmpty { config.touchPrint = print }
         store.upsert(config)
         napArmed = false
         napDistance = nil
         FoilHaptics.commit()
-        Task {
-            await AlarmScheduler.requestAuthorization()
-            await AlarmScheduler.sync()
-        }
+        armAndSync()
         stage.redraw()
     }
 
@@ -740,32 +975,56 @@ final class FoilSheet {
         return FoilTestChain.load(defaults: UserDefaults(suiteName: "foil.empty") ?? .standard)
     }
 
+    /// The alarm a test proves: the touched one, else the next.
+    var testSource: AlarmConfig? {
+        if let id = touchedID, let c = store.config(id: id) { return c }
+        return nextAlarm?.config
+    }
+
     func startTest() {
+        // Snapshot the whole chain with its photo and code, as they are now.
         FoilTestChain.save(testChain)
-        testEnds = Date().addingTimeInterval(10)
+        FoilTestChain.saveSnapshot(testSource)
+        let ends = Date().addingTimeInterval(10)
+        testEnds = ends
         testSimulated = false
+        testFailure = nil
         FoilHaptics.commit()
-        let ends = testEnds!
-        Task {
+        testTask?.cancel()
+        // Cancel is bound to this request: if it lands while permission or scheduling is
+        // still pending, nothing gets armed afterwards.
+        testTask = Task { [weak self] in
+            guard let self else { return }
+            let allowed = await self.requestAccess()
+            guard !Task.isCancelled, self.testEnds == ends else { return }
             do {
-                await AlarmScheduler.requestAuthorization()
+                guard allowed else { throw FoilTestError.notAllowed }
                 try await AlarmScheduler.scheduleTestAlarm(in: max(ends.timeIntervalSinceNow, 1))
+                if Task.isCancelled || self.testEnds != ends { AlarmScheduler.cancelTestAlarm(); return }
             } catch {
-                // The simulator can't schedule AlarmKit alarms: prove the chain locally instead.
-                testSimulated = true
+                guard !Task.isCancelled, self.testEnds == ends else { return }
+                if Self.canSimulate {
+                    // No real alarm can exist here: prove the chain locally, and say so.
+                    self.testSimulated = true
+                } else {
+                    self.testEnds = nil
+                    self.testFailure = allowed ? "The phone refused the test alarm" : "Rise isn’t allowed to ring · Settings"
+                    FoilHaptics.slip()
+                    return
+                }
             }
-        }
-        Task {
             // The countdown on the lip is the truth: end exactly when it reads 0.
             try? await Task.sleep(for: .seconds(max(ends.timeIntervalSinceNow, 0)))
-            guard testEnds == ends else { return }
-            testEnds = nil
-            if testSimulated { AlarmScheduler.beginMission(configID: nil) }
+            guard !Task.isCancelled, self.testEnds == ends else { return }
+            self.testEnds = nil
+            if self.testSimulated { AlarmScheduler.beginMission(configID: nil) }
         }
     }
 
     func cancelTest() {
         testEnds = nil
+        testTask?.cancel()
+        testTask = nil
         AlarmScheduler.cancelTestAlarm()
         FoilHaptics.slip()
     }

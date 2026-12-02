@@ -32,11 +32,15 @@ struct FoilGPUUniforms {
     var dentCount: UInt32 = 0
     var idPass: UInt32 = 0
     var underside: Float = 0
+    var inkAlpha: Float = 1
+    var inkOn: Float = 0
+    var fan: Float = 1
 }
 
-struct FoilGlyphInstance {
+struct FoilGlyphInstance: Equatable {
     var rect: SIMD4<Float>
     var uv: SIMD4<Float>
+    /// x: the day pleat this stroke is printed on (0 = today's face).
     var style: SIMD4<Float>
 }
 
@@ -75,9 +79,13 @@ struct FoilPose: Equatable {
     var slide: Double = 0
     /// Extra translation of the whole sheet (points).
     var pan: CGSize = .zero
+    /// Depth of the touched surface point: pivots happen about the actual contact, not the glass.
+    var anchorZ: Double = 0
+    /// How far the accordion is fanned open (1 at rest): pleat depths are multiplied by it.
+    var fan: Double = 1
 
     var matrix: simd_float4x4 {
-        let a = SIMD3<Float>(Float(anchor.x), Float(anchor.y), 0)
+        let a = SIMD3<Float>(Float(anchor.x), Float(anchor.y), Float(anchorZ))
         let t1 = simd_float4x4(translation: a + SIMD3(Float(pan.width), Float(pan.height), 0))
         let ry = simd_float4x4(rotationY: Float(turn))
         let rx = simd_float4x4(rotationX: Float(pitch))
@@ -127,7 +135,9 @@ extension simd_float4x4 {
 struct FoilFrame {
     var pose = FoilPose()
     var dents: [FoilGPUDent] = []
+    /// The registered time: strokes, each owned by a day pleat (rendered into the ink texture).
     var glyphs: [FoilGlyphInstance] = []
+    var inkAlpha: Double = 1
     var night: Double = 0
     var underside: Double = 0
 }
@@ -138,10 +148,17 @@ struct FoilFrame {
 /// change or a settling spring asks for a frame.
 @MainActor
 final class FoilRenderer: NSObject, MTKViewDelegate {
+    /// Every alarm gets its dent (plus drafts, roots and morning contacts); no render cap below this.
+    static let maxDents = 256
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private var sheetPipeline: MTLRenderPipelineState!
-    private var glyphPipeline: MTLRenderPipelineState!
+    private var inkPipeline: MTLRenderPipelineState!
+    private var inkTexture: MTLTexture?
+    private var inkDepth: MTLTexture?
+    private var inkGlyphs: [FoilGlyphInstance] = []
+    private var inkSize: CGSize = .zero
+    private var emptyInk: MTLTexture?
     private var idPipeline: MTLRenderPipelineState!
     private var depthOn: MTLDepthStencilState!
     private var depthOff: MTLDepthStencilState!
@@ -176,18 +193,14 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         sheet.colorAttachments[0].pixelFormat = .bgra8Unorm
         sheet.depthAttachmentPixelFormat = .depth32Float
         sheet.rasterSampleCount = 4
+        // Slits cut along the time's strokes are antialiased through MSAA coverage.
+        sheet.isAlphaToCoverageEnabled = true
 
-        let glyph = MTLRenderPipelineDescriptor()
-        glyph.vertexFunction = library.makeFunction(name: "foilGlyphVertex")
-        glyph.fragmentFunction = library.makeFunction(name: "foilGlyphFragment")
-        glyph.colorAttachments[0].pixelFormat = .bgra8Unorm
-        glyph.colorAttachments[0].isBlendingEnabled = true
-        glyph.colorAttachments[0].sourceRGBBlendFactor = .one
-        glyph.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
-        glyph.colorAttachments[0].sourceAlphaBlendFactor = .one
-        glyph.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        glyph.depthAttachmentPixelFormat = .depth32Float
-        glyph.rasterSampleCount = 4
+        let ink = MTLRenderPipelineDescriptor()
+        ink.vertexFunction = library.makeFunction(name: "foilInkVertex")
+        ink.fragmentFunction = library.makeFunction(name: "foilInkFragment")
+        ink.colorAttachments[0].pixelFormat = .rgba8Unorm
+        ink.depthAttachmentPixelFormat = .depth32Float
 
         let id = MTLRenderPipelineDescriptor()
         id.vertexFunction = library.makeFunction(name: "foilSheetVertex")
@@ -203,13 +216,17 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         off.isDepthWriteEnabled = false
         do {
             sheetPipeline = try device.makeRenderPipelineState(descriptor: sheet)
-            glyphPipeline = try device.makeRenderPipelineState(descriptor: glyph)
+            inkPipeline = try device.makeRenderPipelineState(descriptor: ink)
             idPipeline = try device.makeRenderPipelineState(descriptor: id)
         } catch {
             return false
         }
         depthOn = device.makeDepthStencilState(descriptor: on)
         depthOff = device.makeDepthStencilState(descriptor: off)
+        let e = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        e.usage = .shaderRead
+        emptyInk = device.makeTexture(descriptor: e)
+        emptyInk?.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [UInt8](repeating: 0, count: 4), bytesPerRow: 4)
         return true
     }
 
@@ -258,9 +275,12 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         u.dayHeight = Float(layout.dayHeight)
         u.zoom = Float(f.pose.scale)
         u.night = Float(f.night)
-        u.dentCount = UInt32(min(f.dents.count, 32))
+        u.dentCount = UInt32(min(f.dents.count, FoilRenderer.maxDents))
         u.idPass = idPass ? 1 : 0
         u.underside = Float(f.underside)
+        u.inkAlpha = Float(f.inkAlpha)
+        u.fan = Float(f.pose.fan)
+        u.inkOn = f.glyphs.isEmpty || inkTexture == nil ? 0 : 1
         return u
     }
 
@@ -272,8 +292,10 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
               let drawable = view.currentDrawable,
               let command = queue.makeCommandBuffer() else { return }
 
+        updateInk(frame.glyphs, view: view, command: command)
         var u = uniforms(frame, idPass: false)
-        var dents = frame.dents.isEmpty ? [FoilGPUDent(dayMask: 0)] : Array(frame.dents.prefix(32))
+        let inkTex = u.inkOn > 0.5 ? inkTexture : emptyInk
+        var dents = frame.dents.isEmpty ? [FoilGPUDent(dayMask: 0)] : Array(frame.dents.prefix(FoilRenderer.maxDents))
         if frame.dents.isEmpty { u.dentCount = 0 }
 
         pass.colorAttachments[0].loadAction = .clear
@@ -287,22 +309,11 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
             enc.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
             enc.setVertexBytes(&u, length: MemoryLayout<FoilGPUUniforms>.stride, index: 1)
             enc.setFragmentBytes(&u, length: MemoryLayout<FoilGPUUniforms>.stride, index: 1)
-            enc.setVertexBytes(&dents, length: MemoryLayout<FoilGPUDent>.stride * dents.count, index: 2)
-            enc.setFragmentBytes(&dents, length: MemoryLayout<FoilGPUDent>.stride * dents.count, index: 2)
+            let dentBuffer = device.makeBuffer(bytes: &dents, length: MemoryLayout<FoilGPUDent>.stride * dents.count)
+            enc.setVertexBuffer(dentBuffer, offset: 0, index: 2)
+            enc.setFragmentBuffer(dentBuffer, offset: 0, index: 2)
+            enc.setFragmentTexture(inkTex, index: 0)
             enc.drawIndexedPrimitives(type: .triangle, indexCount: indexCount, indexType: .uint32, indexBuffer: indexBuffer, indexBufferOffset: 0)
-
-            if !frame.glyphs.isEmpty {
-                enc.setRenderPipelineState(glyphPipeline)
-                enc.setDepthStencilState(depthOff)
-                let glyphs = frame.glyphs
-                glyphs.withUnsafeBytes { raw in
-                    enc.setVertexBytes(raw.baseAddress!, length: raw.count, index: 0)
-                }
-                enc.setVertexBytes(&u, length: MemoryLayout<FoilGPUUniforms>.stride, index: 1)
-                enc.setFragmentBytes(&u, length: MemoryLayout<FoilGPUUniforms>.stride, index: 1)
-                enc.setFragmentTexture(atlas.texture, index: 0)
-                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: glyphs.count)
-            }
             enc.endEncoding()
         }
 
@@ -310,14 +321,14 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         if !pendingPicks.isEmpty {
             let picks = pendingPicks
             pendingPicks = []
-            encodePicks(picks, command: command, view: view, vertexBuffer: vertexBuffer, indexBuffer: indexBuffer, dents: dents, u: u)
+            encodePicks(picks, command: command, view: view, vertexBuffer: vertexBuffer, indexBuffer: indexBuffer, dents: dents, u: u, ink: inkTex)
         }
         command.present(drawable)
         command.commit()
     }
 
     private func encodePicks(_ picks: [(CGPoint, (UInt32) -> Void)], command: MTLCommandBuffer, view: MTKView,
-                             vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, dents: [FoilGPUDent], u: FoilGPUUniforms) {
+                             vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, dents: [FoilGPUDent], u: FoilGPUUniforms, ink: MTLTexture?) {
         // Quarter resolution is plenty for a fingertip.
         let scale = 0.5 * view.contentScaleFactor
         let w = max(Int(layout.size.width * scale), 1), h = max(Int(layout.size.height * scale), 1)
@@ -351,8 +362,10 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         enc.setVertexBuffer(vertexBuffer, offset: 0, index: 0)
         enc.setVertexBytes(&uu, length: MemoryLayout<FoilGPUUniforms>.stride, index: 1)
         enc.setFragmentBytes(&uu, length: MemoryLayout<FoilGPUUniforms>.stride, index: 1)
-        enc.setVertexBytes(&dd, length: MemoryLayout<FoilGPUDent>.stride * dd.count, index: 2)
-        enc.setFragmentBytes(&dd, length: MemoryLayout<FoilGPUDent>.stride * dd.count, index: 2)
+        let dentBuffer = device.makeBuffer(bytes: &dd, length: MemoryLayout<FoilGPUDent>.stride * dd.count)
+        enc.setVertexBuffer(dentBuffer, offset: 0, index: 2)
+        enc.setFragmentBuffer(dentBuffer, offset: 0, index: 2)
+        enc.setFragmentTexture(ink, index: 0)
         enc.drawIndexedPrimitives(type: .triangle, indexCount: indexCount, indexType: .uint32, indexBuffer: indexBuffer, indexBufferOffset: 0)
         enc.endEncoding()
 
@@ -372,6 +385,49 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
                 for (done, id) in zip(completions, ids) { done(id) }
             }
         }
+    }
+
+    // MARK: The registered ink
+
+    /// Renders the time's strokes into resting screen space once per change: distance in R,
+    /// the owning pleat in G. The sheet shader then prints or cuts every layer from it.
+    private func updateInk(_ glyphs: [FoilGlyphInstance], view: MTKView, command: MTLCommandBuffer) {
+        guard !glyphs.isEmpty else { return }
+        let size = view.bounds.size
+        guard glyphs != inkGlyphs || size != inkSize || inkTexture == nil, size.width > 0 else { return }
+        let scale = view.contentScaleFactor
+        let w = Int(size.width * scale), h = Int(size.height * scale)
+        if inkTexture?.width != w || inkTexture?.height != h {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: w, height: h, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .private
+            inkTexture = device.makeTexture(descriptor: d)
+            let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: w, height: h, mipmapped: false)
+            dd.usage = .renderTarget
+            dd.storageMode = .private
+            inkDepth = device.makeTexture(descriptor: dd)
+        }
+        guard let inkTexture, let inkDepth else { return }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = inkTexture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        pass.depthAttachment.texture = inkDepth
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.clearDepth = 1
+        pass.depthAttachment.storeAction = .dontCare
+        guard let enc = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+        enc.setRenderPipelineState(inkPipeline)
+        enc.setDepthStencilState(depthOn)
+        glyphs.withUnsafeBytes { raw in enc.setVertexBytes(raw.baseAddress!, length: raw.count, index: 0) }
+        var vs = SIMD2<Float>(Float(size.width), Float(size.height))
+        enc.setVertexBytes(&vs, length: MemoryLayout<SIMD2<Float>>.stride, index: 1)
+        enc.setFragmentTexture(atlas.texture, index: 0)
+        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: glyphs.count)
+        enc.endEncoding()
+        inkGlyphs = glyphs
+        inkSize = size
     }
 
     // MARK: The folded week as one continuous strip
@@ -523,7 +579,11 @@ final class FoilGlyphAtlas {
     /// Glyph quads for `text` laid out so it spans `width` points with its top at
     /// `origin.y`. Each character is cut into horizontal strokes printed on
     /// different pleats; from the resting eye they register into one time.
-    func layout(_ text: String, origin: CGPoint, width: CGFloat, alpha: Double = 1, layered: Bool = true) -> [FoilGlyphInstance] {
+    /// `pleats` are the day pleats the strokes may live on (the featured alarm's days), so turning
+    /// the sheet finds the time folded into the days it rings. The colon's two points take
+    /// pleats far apart, so they separate at visibly different depths.
+    func layout(_ text: String, origin: CGPoint, width: CGFloat, pleats: [Int] = Array(0..<7)) -> [FoilGlyphInstance] {
+        let pleats = pleats.isEmpty ? [0] : pleats
         let chars = Array(text)
         let total = chars.reduce(CGFloat(0)) { $0 + (advances[$1] ?? Self.cell.width * 0.5) }
         guard total > 0 else { return [] }
@@ -535,16 +595,23 @@ final class FoilGlyphAtlas {
             guard let idx = Self.characters.firstIndex(of: c), let adv = advances[c] else { x += Self.cell.width * 0.5 * k; continue }
             let cellX = x - (Self.cell.width - adv) / 2 * k
             let u0 = Float(idx) * Float(Self.cell.width) / texW, u1 = Float(idx + 1) * Float(Self.cell.width) / texW
-            let slices = layered ? (c == ":" ? 2 : 3) : 1
-            for s in 0..<slices {
-                let v0 = Float(s) / Float(slices), v1 = Float(s + 1) / Float(slices)
+            // Horizontal strokes of each figure, each printed on its own pleat. The colon splits
+            // between its two points (the cut falls at the cell's middle).
+            let cuts: [Float] = c == ":" ? [0, 0.62, 1] : [0, 0.36, 0.64, 1]
+            for s in 0..<(cuts.count - 1) {
+                let v0 = cuts[s], v1 = cuts[s + 1]
                 let y = origin.y + CGFloat(v0) * Self.cell.height * k
                 let h = CGFloat(v1 - v0) * Self.cell.height * k
-                let depth: Float = layered ? -Float(FoilLayout.gap) * Float((i * 2 + s * 3 + 1) % 7) : 0
+                let pleat: Int
+                if c == ":" {
+                    pleat = s == 0 ? pleats[0] : pleats[pleats.count - 1]
+                } else {
+                    pleat = pleats[(i * 2 + s * 3 + 1) % pleats.count]
+                }
                 out.append(FoilGlyphInstance(
                     rect: SIMD4(Float(cellX), Float(y), Float(Self.cell.width * k), Float(h)),
                     uv: SIMD4(u0, v0, u1, v1),
-                    style: SIMD4(depth, Float(alpha), 0.02, 0)))
+                    style: SIMD4(Float(pleat), 1, 0, 0)))
             }
             x += adv * k
         }
