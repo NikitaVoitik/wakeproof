@@ -110,8 +110,9 @@ struct CausticLayout {
         }
         if scene.closeT.value > 0.0001 {
             var close = pose
-            close.zoom = pose.zoom * 1.5
-            close.focus = pose.focus + V3(0, 10, 18)
+            // The obscura / slit fill the glass; a crystal close-up stays at 1.5×.
+            close.zoom = pose.zoom * (CausticScene.opticsSocket(scene.focus) != nil ? 1.9 : 1.5)
+            close.focus = pose.focus + V3(0, 10, CausticScene.opticsSocket(scene.focus) != nil ? CausticBenchRenderer.opticsLift : 18)
             pose = CausticPose.mix(pose, close, scene.closeT.value)
         }
         if archive > 0.0001 {
@@ -258,7 +259,9 @@ enum CausticBenchStation: CaseIterable {
     /// the rear mirror so the whole corridor stays inside the margins.
     func dx(gap: Double = 3) -> Double {
         switch self {
-        case .echo: (Self.frontMirrorDX + Self.rearMirrorDX(gap: gap)) / 2 - 10
+        // Centred between the mirror pair and the 1–5m rail (the yawed mirrors
+        // read right of their feet, so the frame leans toward the front mirror).
+        case .echo: ((Self.frontMirrorDX + Self.rearMirrorDX(gap: gap)) / 2 + (Self.frontMirrorDX + Self.rearMirrorDX(gap: 5)) / 2) / 2 + 20
         case .prism: 0
         case .sockets: (Self.socketDX[0] + Self.socketDX[3]) / 2
         case .iris: (Self.irisRail.lowerBound + Self.irisRail.upperBound) / 2

@@ -250,7 +250,7 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
     float3 R = reflect(-V, N);
     float NV = max(dot(N, V), 0.0);
     float3 Fe = F0 + (max(float3(1.0 - rough), F0) - F0) * pow(1.0 - NV, 5.0);
-    c += env(R, L, rough) * Fe * (kind > 3.5 ? 1.6 : 1.0);
+    c += env(R, L, rough) * Fe * (kind > 3.5 ? 1.6 : 1.0) * f.key.w;
     c += diffC * 0.012;                                // faint ambient bounce
     c *= kn;
     return float4(c * fogK(in.world, f), opacity * alpha);
@@ -647,14 +647,14 @@ fragment float4 c3d_composite(FSOut in [[stage_in]],
         float inside = 1.0 - smoothstep(0.96, 1.0, abs(v));
         float mag = 1.0 - 0.38 * ls * (1.0 - v * v) * inside;
         float y = yc + (pt.y - yc) * mag;
-        float ca = 0.9 * ls * v * v * v * inside;
+        float ca = 0.35 * ls * v * v * v * inside;
         uv.y = y / f.screen.y;
         uvR.y = (y + ca) / f.screen.y; uvR.x = uv.x;
         uvB.y = (y - ca) / f.screen.y; uvB.x = uv.x;
-        float rim = exp(-pow((abs(v) - 0.93) / 0.035, 2.0));
-        float streak = exp(-pow((v + 0.52) / 0.06, 2.0)) * 0.6 + exp(-pow((v - 0.7) / 0.03, 2.0)) * 0.25;
+        // Crystal-clear rod: only whisper-thin Fresnel edges (no mid-lens bars).
+        float rim = exp(-pow((abs(v) - 0.97) / 0.012, 2.0));
         float edgeX = smoothstep(f.loupe.z, f.loupe.z + 10.0, pt.x) * (1.0 - smoothstep(f.loupe.w - 10.0, f.loupe.w, pt.x));
-        lensLight = float3(0.95, 0.62, 0.28) * (rim * 0.55 + streak * 0.35) * ls * edgeX;
+        lensLight = float3(0.95, 0.62, 0.28) * rim * 0.18 * ls * edgeX;
     }
     float3 c = float3(hdr.sample(smp, uvR).r, hdr.sample(smp, uv).g, hdr.sample(smp, uvB).b);
     c += bloom.sample(smp, uv).rgb * f.post.x;
@@ -670,6 +670,41 @@ fragment float4 c3d_composite(FSOut in [[stage_in]],
     return float4(max(m, 0.0), 1.0);
 }
 
+
+// MARK: Live camera viewport (obscura plate / slit pane)
+
+struct ViewVertex { float3 pos; float2 uv; };
+struct ViewParams { float4 p; float4 fill; };   // p: circle, lift, flash, alpha · fill: uv scale (aspect-fill)
+struct ViewOut { float4 position [[position]]; float2 uv; float3 world; };
+
+vertex ViewOut c3d_viewVertex(uint vid [[vertex_id]], const device ViewVertex* v [[buffer(0)]],
+                              constant Frame& f [[buffer(1)]]) {
+    ViewOut o;
+    o.position = f.viewProj * float4(v[vid].pos, 1.0);
+    o.uv = v[vid].uv;
+    o.world = v[vid].pos;
+    return o;
+}
+
+/// The camera image as a dark-adapted candle-amber projection (§5.7: never
+/// white): luminance → amber, capped, with a soft vignette into the bezel.
+fragment float4 c3d_viewFragment(ViewOut in [[stage_in]], constant ViewParams& vp [[buffer(2)]],
+                                 constant Frame& f [[buffer(1)]],
+                                 texture2d<float> cam [[texture(1)]]) {
+    constexpr sampler smp(filter::linear, address::clamp_to_edge);
+    float2 q = in.uv * 2.0 - 1.0;
+    float r = vp.p.x > 0.5 ? length(q) : max(abs(q.x), abs(q.y));
+    float aa = fwidth(r) * 1.5;
+    float mask = 1.0 - smoothstep(1.0 - aa, 1.0, r);
+    if (mask <= 0.0) discard_fragment();
+    float2 uv = 0.5 + (in.uv - 0.5) * vp.fill.xy;
+    float3 c = cam.sample(smp, uv).rgb;
+    float y = dot(c, float3(0.299, 0.587, 0.114));
+    y = clamp((y - 0.04) * (0.9 + vp.p.y), 0.0, 0.62);
+    float vig = 1.0 - smoothstep(0.55, 1.0, r) * 0.75;
+    float3 amber = float3(0.90, 0.56, 0.22) * y * vig * 0.9 + float3(1.0, 0.80, 0.52) * vp.p.z;
+    return float4(amber * fogK(in.world, f), mask * vp.p.w);
+}
 
 // MARK: MSDF glyph generation (compute)
 

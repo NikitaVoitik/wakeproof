@@ -60,8 +60,11 @@ struct CausticLightRenderer {
                           alpha: a, maxWidth: max(30, room))
             }
             if p.ringing {
-                floorText(&d, "RINGING · TAP THE BEAM", .engraved, x: (p.x0 + p.x1) / 2, linear: lin + p.height * 0.5 + 26, points: 8,
-                          color: CausticLight.ember * 1.6, alpha: alpha, anchor: .center)
+                // Below the caustic envelope and lifted over the string plane, so
+                // neither the caustic stripe nor a Day-String crosses the letters.
+                let ll = CausticZenithRenderer.ringingLabelLinear(p, lin: lin)
+                d.anamorphic("RINGING · TAP THE BEAM", .engraved, at: layout.floor(x: (p.x0 + p.x1) / 2, linear: ll, lift: 17), a: V3(1, 0, 0),
+                             b: layout.tangent(linear: ll), points: 8, color: CausticLight.ember * 1.6, alpha: alpha, anchor: .center)
             }
         }
     }

@@ -37,6 +37,8 @@ enum CausticLight {
     static let gold = causticLinear(0xF3C25C)
     static let deepAmber = causticLinear(0xE0892E)
     static let vermilionGold = causticLinear(0xD9622C)
+    /// Deep vermilion (the eclipsed check seal's loop-back seam).
+    static let vermilion = causticLinear(0xB8351E)
 
     static func fire(_ d: Difficulty) -> F3 {
         switch d {
@@ -472,6 +474,27 @@ struct CausticDrawList {
     /// A contact shadow segment on the floor (floor coordinates x, s).
     struct Shadow { var a: F2; var b: F2; var width: Float; var darkness: Float }
 
+    /// A live camera aperture in the scene: a planar disc or rectangle (centre,
+    /// half-extent axes) that samples `cameraImage` aspect-filled through the
+    /// nocturnal candle-amber curve. Depth-tested like any other surface.
+    struct Viewport {
+        var centre: V3
+        var u: V3
+        var v: V3
+        var circle: Bool
+        var lift: Float = 0.4
+        var flash: Float = 0
+        var alpha: Float = 1
+    }
+    var viewports: [Viewport] = []
+    /// Key-light intensity (the archive well dims it so the backing stays obsidian).
+    var keyLight: Float = 1
+    /// Dark cut strokes drawn *after* the additive light (alpha-blended), so a
+    /// groove can slice clean through glowing light (archive echo-notches).
+    var cutLines: [LineVertex] = []
+    /// The latest live camera frame (only while an optical instrument is open).
+    var cameraImage: CGImage?
+
     var camera: CausticCamera
     var items: [Item] = []
     var dynamic = CausticMeshBuilder()
@@ -532,7 +555,7 @@ struct CausticDrawList {
 
     // MARK: Lines
 
-    mutating func line(_ pts: [V3], width: Float, color: F3, alpha: Float = 1, ink: Bool = false, soft: Float = 1) {
+    mutating func line(_ pts: [V3], width: Float, color: F3, alpha: Float = 1, ink: Bool = false, soft: Float = 1, cut: Bool = false) {
         guard alpha > 0.002, pts.count >= 2 else { return }
         // A closed loop joins its last segment back onto the first seamlessly.
         let closed = pts.count > 3 && simd_distance(pts[0], pts[pts.count - 1]) < 1e-6
@@ -544,7 +567,7 @@ struct CausticDrawList {
             let quad: [(Float, Float)] = [(-1, 0), (1, 0), (1, 1), (-1, 0), (1, 1), (-1, 1)]
             for (side, end) in quad {
                 let v = LineVertex(a: a, b: b, prev: prev, next: next, color: col, params: F4(side, end, width, soft))
-                if ink { inkLines.append(v) } else { lightLines.append(v) }
+                if cut { cutLines.append(v) } else if ink { inkLines.append(v) } else { lightLines.append(v) }
             }
         }
     }

@@ -62,7 +62,9 @@ enum CausticDebugScenes {
                 case "closeup": scene.setFocus(.closeUp(0))
                 case "inscribe": scene.setFocus(.inscribe)
                 case "etch": scene.setFocus(.etch(typing))
-                case "obscura": scene.setFocus(.obscura(photo))
+                case "obscura":
+                    scene.setFocus(.obscura(photo))
+                    if defaults.bool(forKey: "RiseTorch") { try? await Task.sleep(for: .milliseconds(400)); scene.toggleTorch() }
                 case "slit": scene.setFocus(.slit(scan))
                 case "fuse":
                     // The flint struck: a 10-second fuse burning toward a test alarm (not scheduled).

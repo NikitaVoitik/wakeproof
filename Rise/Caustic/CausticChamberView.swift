@@ -70,7 +70,6 @@ struct CausticChamberView: View {
     /// Archive Well below the floor — is one real 3D scene rendered by Metal.
     @ViewBuilder
     private func chamber(_ layout: CausticLayout, now: Date) -> some View {
-        let inWell = scene.shutterDoors.value > 0.001 || scene.mode == .archive
         ZStack {
             CausticMetalChamber(list: drawList(layout, now: now))
                 .allowsHitTesting(false)
@@ -79,7 +78,7 @@ struct CausticChamberView: View {
                 .gesture(chamberGesture(layout))
                 .simultaneousGesture(MagnifyGesture().onEnded { v in scene.pinch(v.magnification) })
                 .simultaneousGesture(RotateGesture().onEnded { v in scene.twist(v.rotation.degrees, layout: layout, at: CGPoint(x: layout.size.width / 2, y: layout.size.height / 2)) })
-                .allowsHitTesting(store.pendingMission == nil && (inWell || !instrumentOpen))
+                .allowsHitTesting(store.pendingMission == nil)
         }
     }
 
@@ -121,13 +120,6 @@ struct CausticChamberView: View {
             CausticArchiveRenderer(layout: layout, scene: scene, records: records, now: now).build(&d)
         }
         return d
-    }
-
-    private var instrumentOpen: Bool {
-        switch scene.focus {
-        case .obscura, .slit: true
-        default: false
-        }
     }
 
     @ViewBuilder
@@ -172,30 +164,7 @@ struct CausticChamberView: View {
                     .opacity(0.01)
                 }
                 .onAppear { scene.etchDraft = store.config(id: id)?.typingPhrase ?? "" }
-            case .obscura(let i):
-                CausticObscura(onPlate: { image in
-                    Task {
-                        if let photo = await PhotoStore.save(image) {
-                            if let old = store.config(id: id)?.photoID { PhotoStore.delete(old) }
-                            scene.edit(id) { $0.photoID = photo }
-                        }
-                        CausticHaptics.shared.crystalSwell(steps: 2)
-                        scene.setFocus(.closeUp(i))
-                    }
-                }, onClose: { scene.setFocus(.closeUp(i)) })
-                .transition(.opacity)
-            case .slit(let i):
-                CausticSlit(onCode: { payload in
-                    guard let c = store.config(id: id) else { return }
-                    if c.missions.indices.contains(i), c.missions[i].difficulty == .hard, let first = c.scanPayload, first != payload {
-                        // Hard: further codes join the sequence (up to 3).
-                        scene.edit(id) { $0.addScanCode(payload) }
-                    } else {
-                        scene.edit(id) { $0.scanPayload = payload; if $0.missions[i].difficulty == .easy { $0.missions[i].difficulty = .normal } }
-                    }
-                    scene.setFocus(.closeUp(i))
-                }, onClose: { scene.setFocus(.closeUp(i)) })
-                .transition(.opacity)
+            // .obscura / .slit are in-scene 3D instruments (CausticBenchRenderer.optics).
             default:
                 EmptyView()
             }

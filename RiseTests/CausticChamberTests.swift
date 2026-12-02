@@ -86,4 +86,39 @@ final class CausticChamberTests: XCTestCase {
         XCTAssertFalse(CausticScene.archiveOverscrollCloses(startScroll: 0, dy: 60))
         XCTAssertFalse(CausticScene.archiveOverscrollCloses(startScroll: 120, dy: 200))
     }
+
+    func testOpticsSocketOnlyForObscuraAndSlit() {
+        XCTAssertEqual(CausticScene.opticsSocket(.obscura(1)), 1)
+        XCTAssertEqual(CausticScene.opticsSocket(.slit(3)), 3)
+        XCTAssertNil(CausticScene.opticsSocket(.closeUp(1)))
+        XCTAssertNil(CausticScene.opticsSocket(.etch(0)))
+        XCTAssertNil(CausticScene.opticsSocket(.none))
+    }
+
+    /// Review r2 #3.6: a tap / strum on the bridge resolves to the string drawn
+    /// under the finger — the hit-test x equals the drawn wire's crest x.
+    func testBridgeHitTestMatchesDrawnStringCrests() throws {
+        let suite = "rise.tests.bridge.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlarmStore(defaults: defaults)
+        var c = AlarmConfig()
+        c.hour = 7; c.minute = 0
+        store.upsert(c)
+        let scene = CausticScene(store: store)
+        scene.size = size
+        scene.enterBench(c.id)
+        scene.benchT.value = 1; scene.benchT.target = 1
+        scene.pan.value = 0; scene.pan.target = 0
+        let layout = CausticLayout(scene: scene, tilt: .zero)
+        let hits = scene.bridgeStringXs(layout: layout)
+        let z = CausticZenithRenderer(layout: layout, scene: scene, now: Date())
+        for k in 0..<7 {
+            let path = z.stringPath(k, samples: 51)          // t = 0.82 is the bridge crest
+            let crest = layout.camera.point(path[41])
+            XCTAssertEqual(hits[k], Double(crest.x), accuracy: 1.0, "string \(k)")
+        }
+        // Strictly left → right, at least a fingertip-resolvable step apart.
+        for k in 1..<7 { XCTAssertGreaterThan(hits[k] - hits[k - 1], 20) }
+    }
 }

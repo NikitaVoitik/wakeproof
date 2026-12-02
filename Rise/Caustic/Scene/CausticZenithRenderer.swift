@@ -74,9 +74,12 @@ struct CausticZenithRenderer {
             guard sy > topLimit, sy < bottomLimit else { continue }
             // Point on the wall face (x = k) at mid-depth that projects to the same screen row.
             let zMid = (layout.drumZ(y: fp.y) - CausticChamberGeometry.lipDepth) * 0.5
-            guard let wp = cam.onPlane(CGPoint(x: cam.point(V3(xFace, fp.y, zMid)).x, y: sy), normal: V3(1, 0, 0), d: xFace) else { continue }
+            guard var wp = cam.onPlane(CGPoint(x: cam.point(V3(xFace, fp.y, zMid)).x, y: sy), normal: V3(1, 0, 0), d: xFace) else { continue }
+            // Set just proud of the wall face, in a plane parallel to the glass:
+            // the off-axis projection keeps such glyphs upright and unsheared under tilt.
+            wp.x += 7
             let warm = h == Int(layout.nowMinute) / 60
-            d.anamorphic(String(format: "%02d", h), .readout, at: wp, a: V3(0, 0, -1), b: V3(0, 1, 0), points: 7.5,
+            d.anamorphic(String(format: "%02d", h), .readout, at: wp, a: V3(1, 0, 0), b: V3(0, 1, 0), points: 7.5,
                          color: (warm ? CausticLight.gold : CausticLight.brassLit) * (warm ? 1.1 : 0.62), alpha: a, weight: 0.4)
             // Fine brass graduation on the floor margin (clear of the readout column).
             d.line([layout.floor(x: k + 3, linear: linear, lift: 0.2), layout.floor(x: 19, linear: linear, lift: 0.2)],
@@ -89,14 +92,22 @@ struct CausticZenithRenderer {
             }
         }
         // Day letters along the top bevel, below the status bar / Dynamic Island.
+        // Seated down the top bevel (≈ 74 pt) and clamped inside the visible face
+        // across the whole ±6° tilt cone, so no letter slips under the lip.
         let yFace = k + 0.05
-        let z = wallZ(y: yFace, x: W / 2, screenY: 64)
+        let lip = CausticChamberGeometry.lipDepth
+        let faceTop = Double(cam.point(V3(W / 2, yFace, -lip)).y)
+        let faceBottom = Double(cam.point(V3(W / 2, yFace, layout.drumZ(y: k) + 2)).y)
+        let target = min(max(74, faceTop + 8), faceBottom - 8)
+        let z = wallZ(y: yFace, x: W / 2, screenY: target)
+        let yGlyph = yFace + 6     // proud of the face, inside the chamber
         for (i, name) in CausticLayout.stringNames.enumerated() {
             // Directly above the string's far end.
             let sx = cam.point(layout.floor(x: layout.stringX[i], linear: -layout.arcLimit, lift: 14)).x
-            guard let p = cam.onPlane(CGPoint(x: sx, y: cam.point(V3(W / 2, yFace, z)).y), normal: V3(0, 1, 0), d: yFace) else { continue }
+            guard let p = cam.onPlane(CGPoint(x: sx, y: cam.point(V3(W / 2, yFace, z)).y), normal: V3(0, 0, 1), d: z) else { continue }
             let warm = i == today
-            d.anamorphic(name, .engraved, at: p, a: V3(1, 0, 0), b: V3(0, 0, -1), points: 9.5,
+            // Glyph plane parallel to the glass: upright and orthogonal to the screen.
+            d.anamorphic(name, .engraved, at: V3(p.x, max(p.y, yGlyph), p.z), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 9.5,
                          color: (warm ? CausticLight.gold : CausticLight.brassLit) * (warm ? 1.2 : 0.7), alpha: a, weight: 0.3)
         }
     }
@@ -133,6 +144,15 @@ struct CausticZenithRenderer {
         }
     }
 
+    /// Floor-linear band of the `RINGING · TAP THE BEAM` label (shared with CausticLightRenderer).
+    static func ringingLabelLinear(_ p: CausticLayout.Prism, lin: Double) -> Double { lin + p.height + 34 }
+
+    private var ringingLabelBand: ClosedRange<Double>? {
+        guard let p = layout.prisms.first(where: { $0.ringing && $0.visible }) else { return nil }
+        let c = Self.ringingLabelLinear(p, lin: p.linear)
+        return (c - 9)...(c + 9)
+    }
+
     private func strings(_ d: inout CausticDrawList) {
         let a = Float(floorContent)
         guard a > 0.01 else { return }
@@ -141,7 +161,20 @@ struct CausticZenithRenderer {
             let flash = scene.stringFlash[k].map { max(0, 1 - now.timeIntervalSince($0) / 0.6) } ?? 0
             d.mesh(.identity, .brass(polish: 0.28, brushed: 0.8), alpha: a) { $0.tube(pts.map(\.f), radius: 1.0, sides: 8, part: 0) }
             if k == today || flash > 0 {
-                d.line(pts, width: 0.8, color: CausticLight.amber * Float(0.5 + flash * 1.2), alpha: a * Float(0.55 + flash * 0.45), soft: 1.2)
+                // The glowing wire parts around the ringing label so no string crosses its letters.
+                var runs: [[V3]] = [[]]
+                let n = pts.count, lim = layout.arcLimit
+                for (j, p) in pts.enumerated() {
+                    let lin = -lim + 2 * lim * Double(j) / Double(n - 1)
+                    if let band = ringingLabelBand, u < 0.01, band.contains(lin) {
+                        if !(runs.last?.isEmpty ?? true) { runs.append([]) }
+                    } else {
+                        runs[runs.count - 1].append(p)
+                    }
+                }
+                for run in runs where run.count >= 2 {
+                    d.line(run, width: 0.8, color: CausticLight.amber * Float(0.5 + flash * 1.2), alpha: a * Float(0.55 + flash * 0.45), soft: 1.2)
+                }
             }
             // Contact shadow on the stone, cast away from the dawn light.
             if u < 0.5 {
@@ -202,7 +235,8 @@ struct CausticZenithRenderer {
             let minute = (m + Double(dm)).rounded()
             let l = layout.manifold.offset(of: minute, from: layout.scroll)
             let major = Int(CausticTimeManifold.wrap(minute)) % 5 == 0
-            d.line([layout.floor(x: 76, linear: l, lift: 0.3), layout.floor(x: major ? 104 : 94, linear: l, lift: 0.3)],
+            // Right of the readout column (clear of 07:02), where the echo slits stood.
+            d.line([layout.floor(x: 100, linear: l, lift: 0.3), layout.floor(x: major ? 117 : 110, linear: l, lift: 0.3)],
                    width: major ? 1.0 : 0.6, color: CausticLight.brassLit * 0.8, alpha: Float(k), soft: 0.5)
         }
     }
@@ -368,7 +402,9 @@ struct CausticZenithRenderer {
         let on = prism.armed
         let a = Float(alpha)
         let notch = CausticEcho.notch(for: cfg)
-        if notch > 0 {
+        // While the vernier loupe dials, the echo slits step aside for its minute ticks.
+        let loupeK = Float(min(1, max(0, (scene.loupe.value - 1) / 6)))
+        if notch > 0, loupeK < 0.99 {
             let infinite = notch == CausticEcho.infinityNotch
             let n = infinite ? 7 : min(notch, 6)
             let room = max(6, prism.x0 - 5 - 76)
@@ -377,7 +413,7 @@ struct CausticZenithRenderer {
                 let x = prism.x0 - 5 - Double(i) * gap * (infinite ? pow(0.9, Double(i)) : 1)
                 let o = Float(on ? 0.85 * pow(0.8, Double(i)) : 0.3)
                 d.line([layout.floor(x: x, linear: lin - 3.6, lift: 0.3), layout.floor(x: x, linear: lin + 3.6, lift: 0.3)],
-                       width: 0.8, color: on ? CausticLight.amber : CausticLight.slate * 0.6, alpha: a * o, soft: 0.8)
+                       width: 0.8, color: on ? CausticLight.amber : CausticLight.slate * 0.6, alpha: a * o * (1 - loupeK), soft: 0.8)
             }
         }
         // Mission crystals standing in front of the bar.
@@ -387,11 +423,19 @@ struct CausticZenithRenderer {
             let f = (Double(i) + 1) / Double(count + 1)
             let x = prism.x0 + (prism.x1 - prism.x0) * f
             let spec = CausticSpec(step)
-            let h = 8.5 * spec.crystalHeight
-            let model = layout.floorModel(x: x, linear: lin + hb + 6) * CausticMatrix.scale(F3(Float(h), Float(h), Float(h)))
+            // Legible standing crystals (h ≈ 12–15) raised clear of the bar's floor shadow.
+            let h = 12 + (spec.crystalHeight - 1) * 4    // easy 12 · normal 13.4 · hard 15
+            // Leaned 62° towards the viewer: from overhead a standing crystal is
+            // only its footprint; leaned, its sculpted profile reads.
+            let model = layout.floorModel(x: x, linear: lin + hb + 6) * CausticMatrix.translate(V3(0, 0, 1.5)) *
+                CausticMatrix.rotate(-62 * .pi / 180, F3(1, 0, 0)) * CausticMatrix.scale(F3(Float(h), Float(h), Float(h)))
             let fire = on ? CausticLight.fire(step.difficulty) : CausticLight.slate * 0.5
-            d.add(.crystalGlass(step.kind), model, on ? .crystal(fire: fire, glow: 1.2, opacity: 0.6) : .smoked(), alpha: a)
+            d.add(.crystalGlass(step.kind), model, on ? .crystal(fire: fire, glow: 1.5, opacity: 0.6) : .smoked(), alpha: a)
             d.add(.crystalParts(step.kind), model, .obsidian, alpha: a)
+            if on {
+                // Warm light trapped inside the crystal.
+                d.point(layout.floor(x: x, linear: lin + hb + 6 + h * 0.4, lift: 1.5 + h * 0.22), size: 5, color: fire * 0.45, alpha: a)
+            }
         }
         // Wake-up iris: an oblique brass aperture, never edge-on.
         if cfg.wakeCheckMinutes > 0 {

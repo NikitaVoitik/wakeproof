@@ -282,6 +282,13 @@ def bench_state():
     return state(typical(chain=BENCH_CHAIN, check=10, payload=CODE, photo="debug"))
 
 
+def bench_oneoff_state():
+    s = bench_state()
+    s["configs"][0]["weekdays"] = []
+    s["configs"][0]["label"] = "DENTIST"
+    return s
+
+
 def mstate(kind, difficulty="normal", **kw):
     return mission_state(kind, chain=[dict(kind=kind, difficulty=difficulty)], **kw)
 
@@ -320,6 +327,7 @@ CAUSTIC_SCENES = [
     ("delete", lambda: state(typical()), {"RiseScene": "delete"}, 1.6),
     ("ember", lambda: state(typical()), {"RiseScene": "ember"}, 2.2),
     ("bench", bench_state, {"RiseScene": "bench"}, 2.0),
+    ("bench-oneoff", bench_oneoff_state, {"RiseScene": "bench"}, 2.0),
     ("bench-echo", bench_state, {"RiseScene": "bench-echo"}, 2.2),
     ("bench-sockets", bench_state, {"RiseScene": "bench-sockets"}, 2.2),
     ("bench-iris", bench_state, {"RiseScene": "bench-iris"}, 2.2),
@@ -328,7 +336,9 @@ CAUSTIC_SCENES = [
     ("inscribe", bench_state, {"RiseScene": "inscribe"}, 2.4),
     ("etch", bench_state, {"RiseScene": "etch"}, 2.4),
     ("obscura", bench_state, {"RiseScene": "obscura", "RiseFakeCamera": True}, 2.6),
+    ("obscura-torch", bench_state, {"RiseScene": "obscura", "RiseFakeCamera": True, "RiseTorch": True}, 3.0),
     ("slit", bench_state, {"RiseScene": "slit", "RiseFakeCamera": True}, 2.6),
+    ("slit-lock", bench_state, {"RiseScene": "slit", "RiseFakeCamera": True, "RiseFakeScan": CODE}, 3.4),
     ("fuse", bench_state, {"RiseScene": "fuse", "RiseFuseLeft": 17}, 2.2),
     ("archive", lambda: state(typical(chain=CHAIN, check=10), None, history()), {"RiseScene": "archive"}, 2.6),
     ("archive-pop", lambda: state(typical(chain=CHAIN, check=10), None, history()), {"RiseScene": "archive-pop", "RisePlate": 2}, 2.8),

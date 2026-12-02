@@ -28,6 +28,8 @@ struct CausticGestureState {
         case turret
         case closeUp(Int)
         case closeFeature(Int, String)
+        /// Inside an open obscura / slit: taps elsewhere do nothing (pinch closes).
+        case optics
         // Archive
         case archiveScroll
         case archiveEdge
@@ -116,7 +118,8 @@ extension CausticScene {
     func pinch(_ scale: Double) {
         guard case .bench = mode else { return }
         if scale < 0.8 {
-            if focus != .none { setFocus(.none) } else { riseToZenith() }
+            if let i = Self.opticsSocket(focus) { setFocus(.closeUp(i)) }
+            else if focus != .none { setFocus(.none) } else { riseToZenith() }
         }
     }
 
@@ -216,7 +219,15 @@ extension CausticScene {
             }
             if near(r.at(x, 0, h * 0.5), 90) { return .closeUp(i) }
             return .closeUp(-1)
-        case .inscribe, .etch, .obscura, .slit:
+        case .obscura(let i):
+            let f = r.opticsFrame(i)
+            if near(r.obscuraShutter(f), 46) { return .closeFeature(i, "shutter") }
+            if near(r.obscuraTorch(f), 30) { return .closeFeature(i, "torch") }
+            return .optics
+        case .slit(let i):
+            if near(r.slitTorch(r.opticsFrame(i)), 30) { return .closeFeature(i, "torch") }
+            return .optics
+        case .inscribe, .etch:
             return .closeUp(-1)
         case .none:
             break
@@ -567,6 +578,8 @@ extension CausticScene {
             case "pinhole": setFocus(.obscura(i))
             case "grating": setFocus(.slit(i))
             case "slate": setFocus(.etch(i))
+            case "shutter": exposeObscura()
+            case "torch": toggleTorch()
             case "pin":
                 // Base pin: toggles "Any Code" (Easy) against the saved code.
                 edit(id) { c in c.missions[i].difficulty = c.missions[i].difficulty == .easy ? .normal : .easy }

@@ -94,6 +94,14 @@ final class CausticScene {
     var engraveFlash: Date?
     /// The wake-up phrase being laser-etched onto a Typing crystal's slate.
     var etchDraft = ""
+    /// The live camera behind an open Camera Obscura / Diffraction Slit (in-scene
+    /// optics). Runs only while one of them is open.
+    private(set) var cameraRig: CausticCameraRig?
+    /// The code the slit locked onto (etching), before the slit closes.
+    private(set) var slitLocked: String?
+    /// The obscura shutter's exposure flash.
+    var exposeFlash: Date?
+    @ObservationIgnored private var exposing = false
     var strumLast: Int?
     var strumValue: Bool?
 
@@ -207,6 +215,18 @@ final class CausticScene {
             moving = true
         }
         if let e = engraveFlash { if date.timeIntervalSince(e) < 0.5 { moving = true } else { engraveFlash = nil } }
+        // Live optics: new camera frames redraw through observation; only the
+        // slit's sweeping laser hair needs the clock, and 30 fps is plenty.
+        var sweepOnly = false
+        if let e = exposeFlash { if date.timeIntervalSince(e) < 0.7 { moving = true } else { exposeFlash = nil } }
+        if cameraRig != nil, case .slit = focus, slitLocked == nil {
+            sweepOnly = !moving
+            moving = true
+        }
+        let rate: Float = sweepOnly ? 30 : 120
+        if l.preferredFrameRateRange.preferred != rate {
+            l.preferredFrameRateRange = CAFrameRateRange(minimum: sweepOnly ? 15 : 30, maximum: rate, preferred: rate)
+        }
         if touchDown { moving = true; loupeWatchdog(now: date) }
 
         frame &+= 1
@@ -306,7 +326,13 @@ final class CausticScene {
     }
 
     func setFocus(_ f: Focus) {
+        let wasOptics = Self.opticsSocket(focus) != nil
         focus = f
+        switch f {
+        case .obscura: openOptics(scanCodes: false)
+        case .slit: openOptics(scanCodes: true)
+        default: if wasOptics { closeOptics() }
+        }
         if let i = Self.focusSocket(f) {
             // Auto-centre the camera on the socket being configured.
             pan.target = CausticBenchStation.socketDX[i]
@@ -342,5 +368,92 @@ private final class CausticLinkProxy: NSObject {
     @MainActor @objc func tick(_ l: CADisplayLink) {
         guard let scene else { l.invalidate(); return }
         scene.tick(l)
+    }
+}
+
+// MARK: In-scene optics (Camera Obscura · Diffraction Slit)
+
+extension CausticScene {
+    /// Socket of the open obscura / slit, if any.
+    static func opticsSocket(_ f: Focus) -> Int? {
+        switch f {
+        case .obscura(let i), .slit(let i): i
+        default: nil
+        }
+    }
+
+    fileprivate func openOptics(scanCodes: Bool) {
+        cameraRig?.stop()
+        let rig = CausticCameraRig()
+        cameraRig = rig
+        slitLocked = nil
+        exposing = false
+        rig.onCode = { [weak self] payload in self?.received(code: payload) }
+        Task { @MainActor in
+            await rig.start(scanCodes: scanCodes)
+            #if DEBUG
+            if scanCodes, let fake = UserDefaults.standard.string(forKey: "RiseFakeScan"), !fake.isEmpty {
+                try? await Task.sleep(for: .milliseconds(500))
+                if self.cameraRig === rig { rig.simulate(payload: fake) }
+            }
+            #endif
+        }
+        animate()
+    }
+
+    fileprivate func closeOptics() {
+        cameraRig?.stop()
+        cameraRig = nil
+        slitLocked = nil
+        exposeFlash = nil
+    }
+
+    func toggleTorch() {
+        guard let rig = cameraRig else { return }
+        CausticHaptics.shared.snick()
+        rig.setTorch(!rig.torch)
+        animate()
+    }
+
+    /// The brass shutter ring: expose the live view onto the crystal's glass plate.
+    func exposeObscura() {
+        guard case .obscura(let i) = focus, case .bench(let id) = mode, let rig = cameraRig, !exposing else { return }
+        exposing = true
+        CausticHaptics.shared.snick()
+        exposeFlash = Date()
+        animate()
+        let image = rig.still() ?? CausticCameraRig.fakeFrame().map { UIImage(cgImage: $0) }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            if let image, let photo = await PhotoStore.save(image) {
+                if let old = self.store.config(id: id)?.photoID { PhotoStore.delete(old) }
+                self.edit(id) { $0.photoID = photo }
+            }
+            CausticHaptics.shared.crystalSwell(steps: 2)
+            self.exposing = false
+            if case .obscura(i) = self.focus { self.setFocus(.closeUp(i)) }
+        }
+    }
+
+    /// A code under the slit's laser: lock, etch the diffraction bars, then seal it.
+    private func received(code payload: String) {
+        guard case .slit(let i) = focus, case .bench(let id) = mode, slitLocked == nil else { return }
+        CausticHaptics.shared.opticalLock()
+        slitLocked = payload
+        animate()
+        #if DEBUG
+        if DebugScene.active { return }   // design captures hold the etched state
+        #endif
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard case .slit(i) = self.focus, let c = self.store.config(id: id) else { return }
+            if c.missions.indices.contains(i), c.missions[i].difficulty == .hard, let first = c.scanPayload, first != payload {
+                // Hard: further codes join the sequence (up to 3).
+                self.edit(id) { $0.addScanCode(payload) }
+            } else {
+                self.edit(id) { $0.scanPayload = payload; if $0.missions[i].difficulty == .easy { $0.missions[i].difficulty = .normal } }
+            }
+            self.setFocus(.closeUp(i))
+        }
     }
 }

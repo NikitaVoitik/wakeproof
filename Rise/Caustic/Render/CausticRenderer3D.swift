@@ -19,6 +19,14 @@ private struct FrameU {
     var fog: F4
 }
 
+private struct ViewVertexU {
+    var pos: F4    // float3 + pad (Metal packs float3 to 16 bytes)
+    var uv: F4
+    init(_ p: V3, _ uv: F2) { pos = F4(p.f, 1); self.uv = F4(uv.x, uv.y, 0, 0) }
+}
+
+private struct ViewParamsU { var p: F4; var fill: F4 }
+
 private struct ItemU {
     var model: simd_float4x4
     var normalM: simd_float4x4
@@ -81,6 +89,11 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
     private var down: MTLRenderPipelineState!
     private var up: MTLRenderPipelineState!
     private var compositePipe: MTLRenderPipelineState!
+    private var viewPipe: MTLRenderPipelineState!
+    private var viewPipe1: MTLRenderPipelineState!
+    /// The live camera frame as a texture (re-uploaded only when the frame changes).
+    private var cameraTex: MTLTexture?
+    private var cameraSource: CGImage?
     private var depthWrite: MTLDepthStencilState!
     private var depthTest: MTLDepthStencilState!
     private var depthNone: MTLDepthStencilState!
@@ -152,6 +165,8 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         meshOpaque1 = try pipe("c3d_meshVertex", "c3d_meshFragment", samples: 1, blend: alpha)
         lineInk1 = try pipe("c3d_lineVertex", "c3d_lineInkFragment", samples: 1, blend: alpha)
         textInk1 = try pipe("c3d_textVertex", "c3d_textInkFragment", samples: 1, blend: alpha)
+        viewPipe = try pipe("c3d_viewVertex", "c3d_viewFragment", blend: alpha)
+        viewPipe1 = try pipe("c3d_viewVertex", "c3d_viewFragment", samples: 1, blend: alpha)
         let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false)
         dd.usage = [.shaderRead]
         dummy = device.makeTexture(descriptor: dd)
@@ -171,6 +186,30 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
     }
 
     // MARK: Resources
+
+    /// Upload the camera frame (BGRA, top-left origin) into a reusable texture.
+    private func cameraTexture(_ image: CGImage?) -> MTLTexture? {
+        guard let image else { return nil }
+        if let cameraTex, cameraSource === image { return cameraTex }
+        let w = image.width, h = image.height
+        if cameraTex?.width != w || cameraTex?.height != h {
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            d.usage = .shaderRead
+            d.storageMode = .shared
+            cameraTex = device.makeTexture(descriptor: d)
+        }
+        guard let cameraTex else { return nil }
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        let info = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        bytes.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info) else { return }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            cameraTex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: raw.baseAddress!, bytesPerRow: w * 4)
+        }
+        cameraSource = image
+        return cameraTex
+    }
 
     private func ensureTargets(_ size: CGSize) {
         guard size != targetSize, size.width > 0, size.height > 0 else { return }
@@ -274,7 +313,7 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             viewProj: l.camera.viewProjection(),
             eye: F4(l.camera.eye.f, 0),
             screen: F4(Float(l.camera.size.width), Float(l.camera.size.height), scale, Float(l.camera.zoom)),
-            key: F4(simd_normalize(F3(-0.42, -0.78, 0.62)), 1.0),
+            key: F4(simd_normalize(F3(-0.42, -0.78, 0.62)), l.keyLight),
             drum: F4(l.drumCentre.x, l.drumCentre.y, l.drumRadius, l.missionBlack),
             floorB: F4(l.floorDim, l.vermilion, Float(min(l.sources.count, 32)), Float(min(l.shadows.count, 96))),
             heat: l.heat,
@@ -360,6 +399,30 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             enc.setDepthStencilState(depthTest)
             drawLines(enc, l.inkLines, pre ? lineInk1 : lineInk)
             drawText(enc, l.inkText, pre ? textInk1 : textInk)
+            // 3b. Live camera apertures, seated in their bezels.
+            drawViewports(enc, pre ? viewPipe1 : viewPipe)
+        }
+        func drawViewports(_ enc: MTLRenderCommandEncoder, _ p: MTLRenderPipelineState) {
+            guard !l.viewports.isEmpty, let tex = cameraTexture(l.cameraImage) else { return }
+            enc.setRenderPipelineState(p)
+            enc.setDepthStencilState(depthTest)
+            enc.setFragmentTexture(tex, index: 1)
+            let iw = Double(tex.width), ih = Double(tex.height)
+            for vp in l.viewports {
+                let c = vp.centre, u = vp.u, v = vp.v
+                var verts: [ViewVertexU] = [
+                    .init(c - u - v, F2(0, 0)), .init(c + u - v, F2(1, 0)), .init(c + u + v, F2(1, 1)),
+                    .init(c - u - v, F2(0, 0)), .init(c + u + v, F2(1, 1)), .init(c - u + v, F2(0, 1)),
+                ]
+                // Aspect-fill (centred crop) in the aperture's own proportions.
+                let aw = simd_length(u), ah = simd_length(v)
+                let s = max(aw / iw, ah / ih)
+                var params = ViewParamsU(p: F4(vp.circle ? 1 : 0, vp.lift, vp.flash, vp.alpha),
+                                         fill: F4(Float(aw / (iw * s)), Float(ah / (ih * s)), 0, 0))
+                enc.setVertexBytes(&verts, length: MemoryLayout<ViewVertexU>.stride * verts.count, index: 0)
+                enc.setFragmentBytes(&params, length: MemoryLayout<ViewParamsU>.stride, index: 2)
+                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
+            }
         }
         func drawItem(_ enc: MTLRenderCommandEncoder, _ it: CausticDrawList.Item) {
             var u = itemU(it, doors: it.doors)
@@ -442,6 +505,8 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         enc.setDepthStencilState(depthTest)
         drawLines(enc, l.lightLines, lineLight)
         drawText(enc, l.lightText, textLight)
+        // 6. Post-light cutouts (dark grooves through the light, before bloom).
+        drawLines(enc, l.cutLines, lineInk)
         enc.endEncoding()
 
         // Bloom pyramid.

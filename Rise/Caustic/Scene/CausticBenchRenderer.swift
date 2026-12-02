@@ -75,6 +75,7 @@ struct CausticBenchRenderer {
         iris(cfg, &d, a * away)
         plinth(cfg, &d, a * away)
         turret(&d, a)
+        optics(&d, a)
     }
 
     // MARK: Day-String bridge (curved brass) with the day letters above its crest
@@ -102,8 +103,9 @@ struct CausticBenchRenderer {
                          points: 9.5, color: on ? CausticLight.gold * 1.3 : CausticLight.brassLit * 0.55, alpha: a, weight: on ? 0.5 : 0.1)
         }
         if cfg.weekdays.isEmpty {
-            d.anamorphic("ONCE · NEXT OCCURRENCE", .engraved, at: at(0, y, 46), a: V3(1, 0, 0), b: V3(0, 0, -1), points: 6.5,
-                         color: CausticLight.brassLit * 0.8, alpha: a)
+            // Engraved on the stone inside the compass halo's front arc, clear of the day letters.
+            d.anamorphic("ONCE · NEXT OCCURRENCE", .engraved, at: at(0, 124, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 6.5,
+                         color: CausticLight.brassLit * 0.9, alpha: a)
         }
     }
 
@@ -162,7 +164,7 @@ struct CausticBenchRenderer {
             d.spark(at((front + rear) / 2, 0, 34), size: 2.5, fire: CausticLight.gold, intensity: 1, alpha: a)
         }
         d.anamorphic(CausticEcho.readout(for: cfg), .readout, at: at((front + rear) / 2, 58, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
-                     points: 10, color: off ? CausticLight.slate * 1.4 : CausticLight.gold * 1.5, alpha: a, weight: 0.6)
+                     points: 10, color: CausticEcho.notch(for: cfg) == 0 ? CausticLight.slate * 1.4 : CausticLight.gold * 1.5, alpha: a, weight: 0.6)
     }
 
     // MARK: Concentric Optical Micrometer
@@ -278,7 +280,8 @@ struct CausticBenchRenderer {
         let numerals = ["I", "II", "III", "IV"]
         for i in 0..<4 {
             let x = CausticBenchStation.socketDX[i]
-            let sa = a * (isolated == i ? 1 : away)
+            var sa = a * (isolated == i ? 1 : away)
+            if CausticScene.opticsSocket(scene.focus) == i { sa *= Float(1 - scene.closeT.value.clamped(0, 1)) }
             let r = Float(Self.socketR)
             d.mesh(frame(x, 0), .brass(polish: 0.3, brushed: 0.2, knurl: 60), alpha: sa) {
                 $0.lathe([(r - 4, 2.4), (r - 4, 0.4), (r, 0), (r, 2.4), (r - 0.8, 3.2), (r - 3.2, 3.2), (r - 4, 2.4)], segments: 48)
@@ -302,7 +305,9 @@ struct CausticBenchRenderer {
             }
             var closeLift = 0.0
             if case .closeUp(let s) = scene.focus, s == i { closeLift = scene.difficultyLift.value }
-            let sa = a * Float(alpha) * (isolated == i ? 1 : away)
+            var sa = a * Float(alpha) * (isolated == i ? 1 : away)
+            // The open obscura / slit *is* this crystal pushed into: it gives way to the instrument.
+            if CausticScene.opticsSocket(scene.focus) == i { sa *= Float(1 - scene.closeT.value.clamped(0, 1)) }
             crystal(step, cfg: cfg, index: i, at: x, lift: lift, closeLift: closeLift, &d, sa)
         }
     }
@@ -522,5 +527,166 @@ struct CausticBenchRenderer {
                 d.line([tip + V3(0, -40, 120), tip], width: 0.8, color: CausticLight.amber * 1.3, alpha: a * Float(0.7 * flash), soft: 1.5)
             }
         }
+    }
+
+    // MARK: In-scene optics: Camera Obscura and Diffraction Slit
+
+    /// A frame facing the eye in front of the isolated crystal: x right, y screen-down, z towards the eye.
+    struct OpticsFrame {
+        var centre: V3, right: V3, down: V3, normal: V3
+        func p(_ x: Double, _ y: Double, _ z: Double = 0) -> V3 { centre + right * x + down * y + normal * z }
+        var matrix: simd_float4x4 { CausticMatrix.frame(centre, right, down, normal) }
+        func matrix(at x: Double, _ y: Double, _ z: Double = 0) -> simd_float4x4 { CausticMatrix.frame(p(x, y, z), right, down, normal) }
+    }
+
+    static let obscuraR = 46.0
+    static let slitHalf = (w: 54.0, h: 18.0)
+    /// The instrument stands this high over the crystal so its lower bezel,
+    /// shutter ring and engravings clear the stone (the camera follows it up).
+    static let opticsLift = 120.0
+
+    func opticsFrame(_ i: Int) -> OpticsFrame {
+        let c0 = at(CausticBenchStation.socketDX[i], -14, Self.opticsLift)
+        let n = simd_normalize(cam.eye - c0)
+        let right = simd_normalize(V3(1, 0, 0) - n * simd_dot(V3(1, 0, 0), n))
+        let down = simd_cross(n, right)
+        return OpticsFrame(centre: c0 - down * 24, right: right, down: down, normal: n)
+    }
+
+    /// Obscura shutter ring and torch stud centres (hit-testing shares these).
+    func obscuraShutter(_ f: OpticsFrame) -> V3 { f.p(0, Self.obscuraR + 40, 2) }
+    func obscuraTorch(_ f: OpticsFrame) -> V3 { f.p((Self.obscuraR + 20) * 0.74, (Self.obscuraR + 20) * 0.74 - 6, 1) }
+    func slitTorch(_ f: OpticsFrame) -> V3 { f.p(Self.slitHalf.w - 2, Self.slitHalf.h + 34, 1) }
+
+    private func optics(_ d: inout CausticDrawList, _ a: Float) {
+        guard let i = CausticScene.opticsSocket(scene.focus), let rig = scene.cameraRig else { return }
+        let k = Float(scene.closeT.value.clamped(0, 1))
+        let oa = a * k
+        guard oa > 0.01 else { return }
+        let f = opticsFrame(i)
+        d.cameraImage = rig.frame
+        // A low candle rake from the upper left catches the brass and iron edges.
+        d.lights.append(.init(position: f.p(-90, -80, 70).f, radius: 220, color: CausticLight.candle * (0.6 * oa)))
+        let denied = rig.access == .denied
+        if case .obscura = scene.focus { obscura(f, rig, denied: denied, &d, oa) } else { slit(f, rig, denied: denied, &d, oa) }
+    }
+
+    private func torchStud(_ c: V3, _ f: OpticsFrame, on: Bool, _ d: inout CausticDrawList, _ a: Float) {
+        let m = CausticMatrix.frame(c, f.right, f.down, f.normal)
+        d.mesh(m, .brass(polish: 0.26, brushed: 0.2, knurl: 40), alpha: a) {
+            $0.lathe([(5.5, -3), (9, -3), (9, 1.6), (8.2, 2.4), (6.2, 2.4), (5.5, 1.6), (5.5, -3)], segments: 40)
+        }
+        d.add(.disc, m * CausticMatrix.translate(V3(0, 0, 0.6)) * CausticMatrix.scale(F3(5.5, -5.5, 1)),
+              on ? .light(CausticLight.candle * 1.3) : .obsidian, alpha: a)
+        if on { d.lights.append(.init(position: (c + f.normal * 8).f, radius: 40, color: CausticLight.candle * (0.25 * a))) }
+    }
+
+    private func obscura(_ f: OpticsFrame, _ rig: CausticCameraRig, denied: Bool, _ d: inout CausticDrawList, _ a: Float) {
+        let R = Float(Self.obscuraR)
+        let flash = scene.exposeFlash.map { Float(max(0, 0.7 - Date().timeIntervalSince($0) / 0.6 * 0.7)) } ?? 0
+        // Lathe-turned knurled brass barrel receding into the chamber, with a chamfered lip.
+        d.mesh(f.matrix, .brass(polish: 0.28, brushed: 0.15, knurl: 160), alpha: a) {
+            $0.lathe([(R + 4, -26), (R + 12, -26), (R + 12, -3), (R + 11, 0), (R + 5, 1.2), (R + 4, 0.4), (R + 4, -26)], segments: 128)
+        }
+        // Brushed inner bezel stepping down to the plate, engraved graduations on its face.
+        d.mesh(f.matrix, .brass(polish: 0.3, brushed: 0.9), alpha: a) {
+            $0.lathe([(R, -3.2), (R + 4, -3.2), (R + 4, 0.4), (R, -1.8), (R, -3.2)], segments: 128)
+        }
+        for t in 0..<48 {
+            let ang = Double(t) / 48 * 2 * .pi
+            let major = t % 4 == 0
+            let r0 = Double(R) + 0.6, r1 = Double(R) + (major ? 3.4 : 2.2)
+            d.line([f.p(cos(ang) * r0, sin(ang) * r0, -1.0), f.p(cos(ang) * r1, sin(ang) * r1, 0.1)], width: major ? 0.6 : 0.35,
+                   color: F3(0.004, 0.004, 0.005), alpha: a, ink: true, soft: 0.3)
+        }
+        // The recessed glass plate: the live image lands on it in candle amber.
+        d.viewports.append(.init(centre: f.p(0, 0, -3.0), u: f.right * Double(R), v: f.down * Double(R), circle: true,
+                                 lift: 0.5, flash: flash, alpha: a * (denied ? 0 : 1)))
+        d.add(.disc, f.matrix(at: 0, 0, -3.3) * CausticMatrix.scale(F3(R, -R, 1)), .obsidian, alpha: a)
+        d.add(.disc, f.matrix(at: 0, 0, -2.6) * CausticMatrix.scale(F3(R, R, 1)), .crystal(fire: CausticLight.amber, glow: 0.05, opacity: 0.12), alpha: a)
+        // Glass sheen arc across the plate.
+        let sheen = stride(from: 200.0, through: 250, by: 5).map { deg -> V3 in
+            let t = deg * .pi / 180; return f.p(cos(t) * Double(R) * 0.82, sin(t) * Double(R) * 0.82, -2.4)
+        }
+        d.line(sheen, width: 1.0, color: CausticLight.ivory * 0.22, alpha: a, soft: 2)
+        if denied {
+            d.anamorphic("CAMERA ACCESS IS OFF · SETTINGS › RISE › CAMERA", .engraved, at: f.p(0, 0, -2.4), a: f.right, b: f.down, points: 6.5,
+                         color: CausticLight.ember, alpha: a, maxWidth: Double(R) * 1.8)
+        }
+        // The machined brass shutter ring below the barrel.
+        let s = obscuraShutter(f)
+        let sm = CausticMatrix.frame(s, f.right, f.down, f.normal)
+        let pressed = flash > 0.05
+        d.mesh(sm * CausticMatrix.translate(V3(0, 0, pressed ? -1.2 : 0)), .brass(polish: 0.25, brushed: 0.2, knurl: 72), alpha: a) {
+            $0.lathe([(11, -4), (17, -4), (17, 1.8), (16.2, 2.8), (11.8, 2.8), (11, 1.8), (11, -4)], segments: 72)
+        }
+        d.add(.disc, sm * CausticMatrix.translate(V3(0, 0, -1)) * CausticMatrix.scale(F3(11, -11, 1)), .obsidian, alpha: a)
+        d.line((0...48).map { t -> V3 in let ang = Double(t) / 48 * 2 * .pi; return s + f.right * cos(ang) * 14 + f.down * sin(ang) * 14 + f.normal * 3 },
+               width: 0.6, color: CausticLight.brassLit * (pressed ? 1.4 : 0.6), alpha: a, soft: 0.8)
+        torchStud(obscuraTorch(f), f, on: rig.torch, &d, a)
+        d.anamorphic("EXPOSE YOUR SPOT", .engraved, at: f.p(0, -(Double(R) + 22), 0), a: f.right, b: f.down, points: 9,
+                     color: CausticLight.brassLit, alpha: a, weight: 0.4)
+        d.anamorphic("PRESS THE SHUTTER RING · PINCH TO CLOSE", .engraved, at: f.p(0, Double(R) + 72, 0), a: f.right, b: f.down, points: 6.5,
+                     color: CausticLight.brass * 1.3, alpha: a)
+    }
+
+    private func slit(_ f: OpticsFrame, _ rig: CausticCameraRig, denied: Bool, _ d: inout CausticDrawList, _ a: Float) {
+        let W = Self.slitHalf.w, H = Self.slitHalf.h
+        let locked = scene.slitLocked
+        // Stepped matte-black iron baffles: each ledge recedes towards the pane.
+        for step in 0..<3 {
+            let grow = Double(2 - step) * 6, depth = -Double(step) * 3.5
+            let iw = W + grow, ih = H + grow, bw = 6.0
+            d.mesh(f.matrix, .castIron, alpha: a) { b in
+                let z = Float(depth - 2), hz: Float = 2
+                b.box(F3(0, Float(-(ih + bw / 2)), z), F3(Float(iw + bw), Float(bw / 2), hz), chamfer: 0.8)
+                b.box(F3(0, Float(ih + bw / 2), z), F3(Float(iw + bw), Float(bw / 2), hz), chamfer: 0.8)
+                b.box(F3(Float(-(iw + bw / 2)), 0, z), F3(Float(bw / 2), Float(ih), hz), chamfer: 0.8)
+                b.box(F3(Float(iw + bw / 2), 0, z), F3(Float(bw / 2), Float(ih), hz), chamfer: 0.8)
+            }
+        }
+        // Back wall and live view behind the beveled crystal pane.
+        let back = -11.0
+        d.mesh(f.matrix, .obsidian, alpha: a) { $0.box(F3(0, 0, Float(back - 1)), F3(Float(W + 2), Float(H + 2), 1), chamfer: 0.2) }
+        d.viewports.append(.init(centre: f.p(0, 0, back + 0.2), u: f.right * W, v: f.down * H, circle: false, lift: 0.4,
+                                 flash: locked == nil ? 0 : 0.04, alpha: a * (denied ? 0 : 1)))
+        d.mesh(f.matrix, .crystal(fire: CausticLight.amber, glow: 0.08, opacity: 0.16), alpha: a) {
+            $0.box(F3(0, 0, Float(back + 3)), F3(Float(W), Float(H), 1.6), chamfer: 1.4)
+        }
+        if denied {
+            d.anamorphic("CAMERA ACCESS IS OFF · SETTINGS › RISE › CAMERA", .engraved, at: f.p(0, 0, back + 5), a: f.right, b: f.down, points: 6.5,
+                         color: CausticLight.ember, alpha: a)
+        }
+        // The amber laser hair sweeping the slit (parked on the code once locked).
+        let t = Date().timeIntervalSinceReferenceDate
+        let y = locked == nil ? sin(t * 2 * .pi / 3.2) * H * 0.64 : 0
+        d.line([f.p(-W, y, back + 5.2), f.p(W, y, back + 5.2)], width: 1.2, color: CausticLight.amber * 1.6, alpha: a, soft: 2.4)
+        d.point(f.p(-W - 2, y, back + 5.2), size: 4, color: CausticLight.amber, alpha: a)
+        // Vision's corner brackets, mapped through the same aspect-fill crop as the pane.
+        if let code = rig.code, let img = rig.frame {
+            let view = CGSize(width: 2 * W, height: 2 * H)
+            let pts = code.corners.map { CausticAspectFill.map($0, image: CGSize(width: img.width, height: img.height), in: view) }
+                .map { f.p(Double($0.x) - W, Double($0.y) - H, back + 5.4) }
+            for (j, c) in pts.enumerated() {
+                let n = pts[(j + 1) % 4], pr = pts[(j + 3) % 4]
+                d.line([c + (n - c) * 0.22, c, c + (pr - c) * 0.22], width: 1.6, color: CausticLight.gold * 1.5, alpha: a, soft: 1.4)
+            }
+        }
+        torchStud(slitTorch(f), f, on: rig.torch, &d, a)
+        d.anamorphic(locked == nil ? "BRING YOUR CODE UNDER THE LASER" : "ETCHED", .engraved, at: f.p(0, -(H + 34), 0), a: f.right, b: f.down,
+                     points: 9, color: locked == nil ? CausticLight.brassLit : CausticLight.gold * 1.4, alpha: a, weight: 0.4)
+        if let locked {
+            // The code's diffraction signature etched as golden bars beneath the slit.
+            let bytes = Array(locked.utf8)
+            let n = 48
+            for j in 0..<n where !bytes.isEmpty {
+                let b = bytes[j % bytes.count] ^ UInt8(truncatingIfNeeded: j * 37)
+                let x = -W * 0.8 + 2 * W * 0.8 * (Double(j) + 0.5) / Double(n)
+                d.line([f.p(x, H + 22, 0.5), f.p(x, H + 40, 0.5)], width: Float(0.4 + Double(b % 4) * 0.35),
+                       color: CausticLight.gold * Float(0.6 + Double(b % 5) * 0.18), alpha: a, soft: 1.2)
+            }
+        }
+        d.anamorphic("PINCH TO CLOSE", .engraved, at: f.p(-12, H + (locked == nil ? 34 : 56), 0), a: f.right, b: f.down, points: 6.5,
+                     color: CausticLight.brass * 1.3, alpha: a)
     }
 }
