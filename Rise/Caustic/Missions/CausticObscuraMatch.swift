@@ -129,9 +129,9 @@ struct CausticFocusBarrel: View, Animatable {
     private var turn: Double { -closeness * 150 }
 
     private var metal: (base: Color, tint: Color) {
-        if closeness < 0.4 { return (Color(hex: 0x3A3733), CausticMaterial.ironSpec) }
-        if closeness < 0.75 { return (CausticMaterial.brassBody, CausticMaterial.brassSpec) }
-        return (Color(hex: 0xA8874A), CausticMaterial.moltenGold)
+        if closeness < 0.4 { return (Color(hex: 0x3A3733), CausticSurfaceMaterial.ironSpec) }
+        if closeness < 0.75 { return (CausticSurfaceMaterial.brassBody, CausticSurfaceMaterial.brassSpec) }
+        return (Color(hex: 0xA8874A), CausticSurfaceMaterial.moltenGold)
     }
 
     var body: some View {
@@ -164,7 +164,7 @@ struct CausticFocusBarrel: View, Animatable {
             }
             .rotationEffect(.degrees(turn))
             // Fixed index: an engraved, amber-filled pointer on the stationary inner seat.
-            CausticPart(kind: .ring, shape: 0.94, bevel: 2, surface: .iron, base: CausticMaterial.castIron, tint: CausticMaterial.ironSpec, seed: 93)
+            CausticPart(kind: .ring, shape: 0.94, bevel: 2, surface: .iron, base: CausticSurfaceMaterial.castIron, tint: CausticSurfaceMaterial.ironSpec, seed: 93)
                 .padding(40)
             Triangle()
                 .fill(closeness > 0.75 ? CausticPalette.gold : CausticPalette.candle)

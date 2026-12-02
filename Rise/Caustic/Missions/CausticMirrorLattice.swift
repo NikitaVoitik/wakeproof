@@ -75,9 +75,9 @@ struct CausticMirrorLattice: View {
             .aspectRatio(1, contentMode: .fit)
             // The carved stone well the mirrors sit flush in.
             .padding(14)
-            .background(CausticPart(shape: 6, bevel: 9, recessed: true, base: CausticMaterial.wellStone, grain: 0.8, seed: 31, shadow: 10))
+            .background(CausticPart(shape: 6, bevel: 9, recessed: true, base: CausticSurfaceMaterial.wellStone, grain: 0.8, seed: 31, shadow: 10))
             .padding(10)
-            .background(CausticPart(shape: 12, bevel: 7, base: CausticMaterial.basalt, grain: 0.7, seed: 32, specular: 0.6))
+            .background(CausticPart(shape: 12, bevel: 7, base: CausticSurfaceMaterial.basalt, grain: 0.7, seed: 32, specular: 0.6))
             .shadow(color: .black.opacity(0.7), radius: 12, y: 8)
             // The fan of light the open slit throws down into the well.
             .overlay(alignment: .top) {
@@ -112,13 +112,13 @@ struct CausticMirrorLattice: View {
                 .opacity(up ? 0.9 : 0)
             // The beveled obsidian mirror.
             ZStack {
-                CausticPart(shape: 3, bevel: 6, surface: .glass, base: CausticMaterial.obsidian,
-                            tint: up ? CausticPalette.candle : CausticMaterial.glassSheen,
+                CausticPart(shape: 3, bevel: 6, surface: .glass, base: CausticSurfaceMaterial.obsidian,
+                            tint: up ? CausticPalette.candle : CausticSurfaceMaterial.glassSheen,
                             seed: Double(i), emission: up ? (picked.contains(i) ? 0.22 : 0.16) : 0, specular: up ? 1.8 : 0.9)
                 // Polished face catching the slit: a metallic amber sweep.
                 RoundedRectangle(cornerRadius: 3)
                     .fill(LinearGradient(stops: [.init(color: .clear, location: 0.15),
-                                                 .init(color: CausticMaterial.moltenGold.opacity(0.55), location: 0.42),
+                                                 .init(color: CausticSurfaceMaterial.moltenGold.opacity(0.55), location: 0.42),
                                                  .init(color: CausticPalette.candle.opacity(0.25), location: 0.55),
                                                  .init(color: .clear, location: 0.85)],
                                          startPoint: .topLeading, endPoint: .bottomTrailing))
@@ -205,10 +205,10 @@ struct CausticSlitShutter: View {
             let w = geo.size.width, h = geo.size.height
             let slotW = w - 40
             ZStack {
-                CausticPart(shape: 6, bevel: 4, surface: .brushed, base: CausticMaterial.brassBody, grain: 0.7, seed: 61, specular: 1.1)
+                CausticPart(shape: 6, bevel: 4, surface: .brushed, base: CausticSurfaceMaterial.brassBody, grain: 0.7, seed: 61, specular: 1.1)
                 // Mounting screws.
                 ForEach([-1.0, 1.0], id: \.self) { side in
-                    CausticPart(kind: .disc, bevel: 3, surface: .brass, base: CausticMaterial.brassDark, seed: 62 + side, specular: 1.3)
+                    CausticPart(kind: .disc, bevel: 3, surface: .brass, base: CausticSurfaceMaterial.brassDark, seed: 62 + side, specular: 1.3)
                         .frame(width: 9, height: 9)
                         .overlay(Rectangle().fill(.black.opacity(0.75)).frame(width: 7, height: 1.2).rotationEffect(.degrees(35 * side)))
                         .offset(x: side * (w / 2 - 11))
@@ -218,19 +218,19 @@ struct CausticSlitShutter: View {
                     CausticPart(shape: 2, bevel: 3, recessed: true, base: Color(hex: 0x0E0D0C), seed: 63, shadow: 3)
                     // The slit of light between the jaws.
                     Rectangle()
-                        .fill(LinearGradient(colors: [CausticPalette.candle, CausticMaterial.moltenGold, CausticPalette.candle], startPoint: .leading, endPoint: .trailing))
+                        .fill(LinearGradient(colors: [CausticPalette.candle, CausticSurfaceMaterial.moltenGold, CausticPalette.candle], startPoint: .leading, endPoint: .trailing))
                         .frame(height: 3)
                         .shadow(color: CausticPalette.candle, radius: 4)
                         .opacity(open ? 1 : 0)
                     // Two cast-iron jaws with beveled lips.
                     HStack(spacing: 0) {
-                        CausticPart(shape: 1.5, bevel: 4, surface: .iron, base: CausticMaterial.castIron, tint: CausticMaterial.ironSpec, seed: 64, specular: 1.4)
+                        CausticPart(shape: 1.5, bevel: 4, surface: .iron, base: CausticSurfaceMaterial.castIron, tint: CausticSurfaceMaterial.ironSpec, seed: 64, specular: 1.4)
                             .frame(width: slotW / 2)
                             .overlay(alignment: .trailing) {
                                 Rectangle().fill(CausticPalette.candle.opacity(open ? 0.85 : 0)).frame(width: 1.2).padding(.vertical, 3)
                             }
                             .offset(x: open ? -slotW * 0.44 : 0)
-                        CausticPart(shape: 1.5, bevel: 4, surface: .iron, base: CausticMaterial.castIron, tint: CausticMaterial.ironSpec, seed: 65, specular: 1.4)
+                        CausticPart(shape: 1.5, bevel: 4, surface: .iron, base: CausticSurfaceMaterial.castIron, tint: CausticSurfaceMaterial.ironSpec, seed: 65, specular: 1.4)
                             .frame(width: slotW / 2)
                             .overlay(alignment: .leading) {
                                 Rectangle().fill(CausticPalette.candle.opacity(open ? 0.85 : 0)).frame(width: 1.2).padding(.vertical, 3)

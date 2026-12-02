@@ -76,7 +76,7 @@ struct CausticFinale: View {
                         .allowsHitTesting(false)
                     // The ribbon of golden morning light punched across the bench.
                     Capsule()
-                        .fill(LinearGradient(colors: [CausticPalette.candle.opacity(0.0), CausticPalette.gold, CausticMaterial.moltenGold], startPoint: .leading, endPoint: .trailing))
+                        .fill(LinearGradient(colors: [CausticPalette.candle.opacity(0.0), CausticPalette.gold, CausticSurfaceMaterial.moltenGold], startPoint: .leading, endPoint: .trailing))
                         .frame(width: w * ribbon, height: 3 + 3 * ribbon)
                         .shadow(color: CausticPalette.gold, radius: 12)
                         .position(x: w * ribbon / 2, y: beamY)
@@ -239,7 +239,7 @@ struct CausticQuartzPlate: View {
         let plate = self.plate
         ZStack {
             // A slim slab of smoked quartz with ground, chamfered edges.
-            CausticPart(kind: .chamfer, shape: 6, bevel: 6, surface: .glass, base: Color(hex: 0x1A1816), tint: CausticMaterial.glassSheen,
+            CausticPart(kind: .chamfer, shape: 6, bevel: 6, surface: .glass, base: Color(hex: 0x1A1816), tint: CausticSurfaceMaterial.glassSheen,
                         seed: 151, specular: 1.3)
             Canvas { ctx, size in
                 let mid = size.height / 2
@@ -362,7 +362,7 @@ struct CausticRibbons: View {
 struct CausticDawnSweep: View {
     var body: some View {
         LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: CausticPalette.candle.opacity(0.18), location: 0.3),
-                               .init(color: CausticMaterial.moltenGold.opacity(0.55), location: 0.5),
+                               .init(color: CausticSurfaceMaterial.moltenGold.opacity(0.55), location: 0.5),
                                .init(color: CausticPalette.candle.opacity(0.18), location: 0.7), .init(color: .clear, location: 1)],
                        startPoint: .leading, endPoint: .trailing)
             .blendMode(.plusLighter)
@@ -395,7 +395,7 @@ struct CausticMist: View {
 struct CausticMiniIris: View {
     var body: some View {
         ZStack {
-            CausticPart(kind: .ring, shape: 0.7, bevel: 2.5, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .ring, shape: 0.7, bevel: 2.5, surface: .brass, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         knurl: 36, seed: 161, specular: 1.1)
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -408,7 +408,7 @@ struct CausticMiniIris: View {
                     blade.addLine(to: CGPoint(x: c.x + cos(a + 0.52) * r, y: c.y + sin(a + 0.52) * r))
                     blade.closeSubpath()
                     ctx.fill(blade, with: .color(Color(hex: i % 2 == 0 ? 0x2A2620 : 0x1E1B17)))
-                    ctx.stroke(blade, with: .color(CausticMaterial.brassSpec.opacity(0.25)), lineWidth: 0.4)
+                    ctx.stroke(blade, with: .color(CausticSurfaceMaterial.brassSpec.opacity(0.25)), lineWidth: 0.4)
                 }
                 ctx.fill(Path(ellipseIn: CGRect(x: c.x - pupil, y: c.y - pupil, width: pupil * 2, height: pupil * 2)), with: .color(CausticPalette.gold.opacity(0.8)))
             }

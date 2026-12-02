@@ -100,7 +100,7 @@ struct CausticWakeIris: View {
                     // Blued-dark brass blades, each lit by the key light across its face.
                     let n = SIMD3(cos(a + 0.6) * 0.35, sin(a + 0.6) * 0.35, 1.0)
                     ctx.fill(blade, with: .shader(CausticPart.face(normal: n, grain: 0.3, seed: Double(i) * 1.3, fog: 0, specular: 0.6,
-                                                                  base: Color(hex: 0x4A3D2B), tint: CausticMaterial.brassSpec)))
+                                                                  base: Color(hex: 0x4A3D2B), tint: CausticSurfaceMaterial.brassSpec)))
                     // A shadow cast by the blade above onto this one.
                     var shade = Path(); shade.move(to: e(a - 0.55, r * 1.02)); shade.addLine(to: e(a + reach - 0.95, R))
                     ctx.stroke(shade, with: .color(.black.opacity(0.55)), lineWidth: 3)
@@ -176,9 +176,9 @@ struct CausticIrisHousing: View {
 
     var body: some View {
         ZStack {
-            CausticPart(kind: .ring, shape: 0.90, bevel: 4, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .ring, shape: 0.90, bevel: 4, surface: .brass, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.6, knurl: 140, seed: 171, specular: 1.0)
-            CausticPart(kind: .ring, shape: 0.86, bevel: 4, surface: .brass, base: Color(hex: 0x6E5B3F), tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .ring, shape: 0.86, bevel: 4, surface: .brass, base: Color(hex: 0x6E5B3F), tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.5, seed: 172, specular: 0.9)
                 .scaleEffect(0.905)
             Canvas { ctx, size in
@@ -191,7 +191,7 @@ struct CausticIrisHousing: View {
                 var groove = Path()
                 groove.addArc(center: c, radius: rc, startAngle: .radians(a0 - 0.05), endAngle: .radians(a1 + 0.05), clockwise: false)
                 ctx.stroke(groove, with: .color(.black.opacity(0.9)), style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                ctx.stroke(groove.offsetBy(dx: 0.6, dy: 1.0), with: .color(CausticMaterial.brassSpec.opacity(0.18)), style: StrokeStyle(lineWidth: 0.8, lineCap: .round))
+                ctx.stroke(groove.offsetBy(dx: 0.6, dy: 1.0), with: .color(CausticSurfaceMaterial.brassSpec.opacity(0.18)), style: StrokeStyle(lineWidth: 0.8, lineCap: .round))
                 // Travelled part of the channel glows with the light the pin lets through.
                 var travelled = Path()
                 travelled.addArc(center: c, radius: rc, startAngle: .radians(a0), endAngle: .radians(a0 + twist * .pi / 180), clockwise: false)
@@ -203,13 +203,13 @@ struct CausticIrisHousing: View {
                     let passed = Double(k) * detent <= twist + 0.01
                     var t = Path(); t.move(to: e(a, rc - 9)); t.addLine(to: e(a, rc + 9))
                     ctx.stroke(t, with: .color(.black.opacity(0.9)), lineWidth: k == count ? 2.6 : 1.6)
-                    ctx.stroke(t.offsetBy(dx: 0.5, dy: 0.7), with: .color((passed ? CausticPalette.gold : CausticMaterial.brassSpec).opacity(passed ? 0.8 : 0.22)),
+                    ctx.stroke(t.offsetBy(dx: 0.5, dy: 0.7), with: .color((passed ? CausticPalette.gold : CausticSurfaceMaterial.brassSpec).opacity(passed ? 0.8 : 0.22)),
                                lineWidth: 0.6)
                 }
             }
             // The brass locking pin riding in the channel.
-            CausticPart(kind: .disc, bevel: 4, surface: .brass, base: open ? Color(hex: 0xA8874A) : CausticMaterial.brassBody,
-                        tint: open ? CausticMaterial.moltenGold : CausticMaterial.brassSpec, seed: 173, emission: open ? 0.25 : 0, specular: 1.4)
+            CausticPart(kind: .disc, bevel: 4, surface: .brass, base: open ? Color(hex: 0xA8874A) : CausticSurfaceMaterial.brassBody,
+                        tint: open ? CausticSurfaceMaterial.moltenGold : CausticSurfaceMaterial.brassSpec, seed: 173, emission: open ? 0.25 : 0, specular: 1.4)
                 .frame(width: 15, height: 15)
                 .shadow(color: .black.opacity(0.8), radius: 2, y: 2)
                 .shadow(color: open ? CausticPalette.gold : .clear, radius: 6)

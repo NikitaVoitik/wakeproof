@@ -110,7 +110,7 @@ struct CausticMathPrism: View {
         }
         // The honed stone bed the keys are sunk into.
         .padding(12)
-        .background(CausticPart(shape: 14, bevel: 7, base: CausticMaterial.basalt, grain: 0.75, seed: 71, specular: 0.6))
+        .background(CausticPart(shape: 14, bevel: 7, base: CausticSurfaceMaterial.basalt, grain: 0.75, seed: 71, specular: 0.6))
         .shadow(color: .black.opacity(0.7), radius: 10, y: 6)
     }
 
@@ -190,8 +190,8 @@ struct CausticPrismMonolith: View, Animatable {
     var body: some View {
         ZStack {
             // The crystal body: smoked quartz with ground, beveled edges.
-            CausticPart(kind: .chamfer, shape: 20, bevel: 12, surface: .glass, base: CausticMaterial.quartz,
-                        tint: CausticMaterial.glassSheen, seed: 81, emission: 0.05 * through, specular: 1.2)
+            CausticPart(kind: .chamfer, shape: 20, bevel: 12, surface: .glass, base: CausticSurfaceMaterial.quartz,
+                        tint: CausticSurfaceMaterial.glassSheen, seed: 81, emission: 0.05 * through, specular: 1.2)
             Canvas { ctx, size in draw(&ctx, size) }
                 .clipShape(CausticSlabShape(chamfer: 10))
                 .padding(12)
@@ -225,11 +225,11 @@ struct CausticPrismMonolith: View, Animatable {
             let tiltY = (j % 2 == 0 ? -0.12 : 0.1) * (1 - alignment(j))
             let n = SIMD3(sin(a), tiltY, cos(a))
             ctx.fill(facet, with: .shader(CausticPart.face(normal: n, grain: 0.35, seed: Double(j) * 2.3 + 1, fog: 0, specular: 0.9,
-                                                          base: Color(hex: 0x2B2620), tint: CausticMaterial.brassSpec)))
+                                                          base: Color(hex: 0x2B2620), tint: CausticSurfaceMaterial.brassSpec)))
             // A polished sheen sweeping across the facet, steered by its angle.
             let sx = cx + half * (a > 0 ? -0.4 : 0.4)
             ctx.fill(facet, with: .linearGradient(Gradient(stops: [.init(color: .clear, location: 0.3),
-                                                                  .init(color: CausticMaterial.brassSpec.opacity(0.07 + 0.08 * abs(sin(a))), location: 0.5),
+                                                                  .init(color: CausticSurfaceMaterial.brassSpec.opacity(0.07 + 0.08 * abs(sin(a))), location: 0.5),
                                                                   .init(color: .clear, location: 0.7)]),
                                                  startPoint: CGPoint(x: sx - 40, y: 0), endPoint: CGPoint(x: sx + 40, y: h)))
             // Aligned facets glow from inside.
@@ -242,7 +242,7 @@ struct CausticPrismMonolith: View, Animatable {
             var near = Path()
             let nearX = a > 0 ? pts[0] : pts[1], nearB = a > 0 ? pts[3] : pts[2]
             near.move(to: nearX); near.addLine(to: nearB)
-            ctx.stroke(near, with: .color(CausticMaterial.brassSpec.opacity(0.18 + 0.25 * abs(sin(a)))), lineWidth: 0.8)
+            ctx.stroke(near, with: .color(CausticSurfaceMaterial.brassSpec.opacity(0.18 + 0.25 * abs(sin(a)))), lineWidth: 0.8)
             var crown = Path(); crown.move(to: pts[0]); crown.addLine(to: pts[1])
             ctx.stroke(crown, with: .color(CausticPalette.ivory.opacity(0.10 + 0.12 * al)), lineWidth: 0.7)
             // A fissure into the dark where a skewed facet splits from its neighbour.
@@ -262,12 +262,12 @@ struct CausticPrismMonolith: View, Animatable {
         var glow = ctx
         glow.addFilter(.blur(radius: 6))
         glow.stroke(core, with: .color(CausticPalette.candle.opacity(0.35)), lineWidth: 10)
-        ctx.stroke(core, with: .linearGradient(Gradient(colors: [CausticMaterial.moltenGold.opacity(0.85), CausticPalette.candle.opacity(0.6)]),
+        ctx.stroke(core, with: .linearGradient(Gradient(colors: [CausticSurfaceMaterial.moltenGold.opacity(0.85), CausticPalette.candle.opacity(0.6)]),
                                                startPoint: .zero, endPoint: CGPoint(x: reach, y: 0)), lineWidth: 1.3)
         // Entry facet on the left rim.
         var entry = Path()
         entry.addLines([CGPoint(x: 0, y: beamY - 14), CGPoint(x: 7, y: beamY), CGPoint(x: 0, y: beamY + 14)])
-        ctx.fill(entry, with: .color(CausticMaterial.moltenGold.opacity(0.45)))
+        ctx.fill(entry, with: .color(CausticSurfaceMaterial.moltenGold.opacity(0.45)))
         // Where it hits a skewed facet, it splits into a dim refracted fan.
         if let s = scatterAt, s.x < w - 1 {
             for (i, ang) in [-0.42, -0.2, 0.16, 0.38].enumerated() {

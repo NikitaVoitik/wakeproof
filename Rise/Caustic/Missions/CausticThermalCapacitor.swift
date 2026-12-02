@@ -48,13 +48,13 @@ struct CausticThermalCapacitor: View {
                     let d = lens * (0.32 + 0.62 * CGFloat(i) / CGFloat(rings - 1))
                     ZStack {
                         Circle().stroke(.black.opacity(0.85), lineWidth: 1.4).offset(x: -0.4, y: -0.6)
-                        Circle().stroke(lit ? ringColor(i) : CausticMaterial.brassSpec.opacity(0.16), lineWidth: lit ? 1.3 : 0.6)
+                        Circle().stroke(lit ? ringColor(i) : CausticSurfaceMaterial.brassSpec.opacity(0.16), lineWidth: lit ? 1.3 : 0.6)
                             .shadow(color: lit ? CausticPalette.candle.opacity(0.6) : .clear, radius: 3)
                     }
                     .frame(width: d, height: d)
                 }
                 // The thick lens's ground bevel and polished face (only its light adds).
-                CausticPart(kind: .disc, bevel: 22, surface: .glass, base: CausticMaterial.obsidian, tint: CausticMaterial.glassSheen, seed: 121, specular: 1.5)
+                CausticPart(kind: .disc, bevel: 22, surface: .glass, base: CausticSurfaceMaterial.obsidian, tint: CausticSurfaceMaterial.glassSheen, seed: 121, specular: 1.5)
                     .blendMode(.plusLighter)
                 // Hard: the slowly orbiting amber focal point.
                 if spec.holdDrifts && !critical {
@@ -190,9 +190,9 @@ struct CausticLensHousing: View {
             // Mounting lugs, bolted to the bench beam.
             ForEach([-1.0, 1.0], id: \.self) { side in
                 ZStack {
-                    CausticPart(shape: 4, bevel: 4, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec, seed: 130 + side, specular: 1.1)
+                    CausticPart(shape: 4, bevel: 4, surface: .brushed, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec, seed: 130 + side, specular: 1.1)
                     ForEach([-1.0, 1.0], id: \.self) { v in
-                        CausticPart(kind: .disc, bevel: 3, surface: .brass, base: CausticMaterial.brassDark, seed: 132 + v, specular: 1.3)
+                        CausticPart(kind: .disc, bevel: 3, surface: .brass, base: CausticSurfaceMaterial.brassDark, seed: 132 + v, specular: 1.3)
                             .frame(width: 9, height: 9)
                             .overlay(Rectangle().fill(.black.opacity(0.75)).frame(width: 7, height: 1.2).rotationEffect(.degrees(30 * v * side)))
                             .offset(y: v * 11)
@@ -203,12 +203,12 @@ struct CausticLensHousing: View {
                 .offset(x: side * (d / 2 + 10))
             }
             // Outer machined ring with a beveled lip.
-            CausticPart(kind: .ring, shape: lens / d + 0.06, bevel: 6, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .ring, shape: lens / d + 0.06, bevel: 6, surface: .brass, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.6, seed: 135, specular: 1.1)
                 .frame(width: d, height: d)
             // Stepped seat ring, warmed by the lens's heat.
-            CausticPart(kind: .ring, shape: 0.9, bevel: 3, recessed: true, surface: .brass, base: CausticMaterial.brassDark,
-                        tint: charge > 0.6 ? CausticPalette.candle : CausticMaterial.brassSpec, seed: 136, shadow: 3, emission: 0.05 * charge, specular: 0.9)
+            CausticPart(kind: .ring, shape: 0.9, bevel: 3, recessed: true, surface: .brass, base: CausticSurfaceMaterial.brassDark,
+                        tint: charge > 0.6 ? CausticPalette.candle : CausticSurfaceMaterial.brassSpec, seed: 136, shadow: 3, emission: 0.05 * charge, specular: 0.9)
                 .frame(width: lens + 14, height: lens + 14)
             Circle().stroke(.black.opacity(0.9), lineWidth: 1.5).frame(width: lens + 1, height: lens + 1)
         }
@@ -222,7 +222,7 @@ struct CausticLensHousing: View {
 struct CausticBenchBeam: View {
     var body: some View {
         ZStack {
-            CausticPart(shape: 3, bevel: 5, surface: .iron, base: Color(hex: 0x1E1E20), tint: CausticMaterial.ironSpec, grain: 0.5, seed: 140, specular: 0.9)
+            CausticPart(shape: 3, bevel: 5, surface: .iron, base: Color(hex: 0x1E1E20), tint: CausticSurfaceMaterial.ironSpec, grain: 0.5, seed: 140, specular: 0.9)
             // A machined T-slot running the length of the beam.
             CausticPart(shape: 1, bevel: 2, recessed: true, surface: .iron, base: Color(hex: 0x0B0B0C), seed: 141, shadow: 2)
                 .frame(height: 8)

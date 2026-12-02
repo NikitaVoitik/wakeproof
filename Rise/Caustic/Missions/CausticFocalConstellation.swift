@@ -56,7 +56,7 @@ struct CausticFocalConstellation: View {
                     .blur(radius: 4)
                     .animation(.easeOut(duration: 0.25), value: next)
                 laser.trim(from: collapse ? 1 : 0, to: 1)
-                    .stroke(blaze ? CausticPalette.gold : CausticMaterial.moltenGold, style: StrokeStyle(lineWidth: blaze ? 2.2 : 1.1, lineCap: .round, lineJoin: .round))
+                    .stroke(blaze ? CausticPalette.gold : CausticSurfaceMaterial.moltenGold, style: StrokeStyle(lineWidth: blaze ? 2.2 : 1.1, lineCap: .round, lineJoin: .round))
                     .animation(.easeOut(duration: 0.25), value: next)
 
                 ForEach(lenses, id: \.n) { l in
@@ -137,11 +137,11 @@ struct CausticConcaveLens: View {
     var body: some View {
         ZStack {
             // Brass bezel ring.
-            CausticPart(kind: .ring, shape: 0.80, bevel: 3.5, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .ring, shape: 0.80, bevel: 3.5, surface: .brass, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.6, knurl: 0, seed: Double(n) + 20, specular: 1.1)
             // The concave glass dish.
-            CausticPart(kind: .disc, bevel: r * 0.6, recessed: true, surface: .glass, base: CausticMaterial.obsidian,
-                        tint: lit ? (blaze ? CausticPalette.gold : CausticPalette.candle) : CausticMaterial.glassSheen,
+            CausticPart(kind: .disc, bevel: r * 0.6, recessed: true, surface: .glass, base: CausticSurfaceMaterial.obsidian,
+                        tint: lit ? (blaze ? CausticPalette.gold : CausticPalette.candle) : CausticSurfaceMaterial.glassSheen,
                         seed: Double(n), emission: lit ? 0.16 : 0, specular: lit ? 1.6 : 1.0)
                 .padding(r * 0.2)
             // A thin inner seat where the glass meets the bezel.
@@ -149,7 +149,7 @@ struct CausticConcaveLens: View {
             Text("\(n)")
                 .font(CausticType.readout(r * 0.62, weight: .semibold))
                 .monospacedDigit()
-                .projectedLight(lit ? (blaze ? CausticPalette.gold : CausticMaterial.moltenGold) : CausticPalette.ivory.opacity(0.85), bloom: lit ? 5 : 2)
+                .projectedLight(lit ? (blaze ? CausticPalette.gold : CausticSurfaceMaterial.moltenGold) : CausticPalette.ivory.opacity(0.85), bloom: lit ? 5 : 2)
             if wrong {
                 Circle().fill(CausticPalette.ember.opacity(0.45)).padding(r * 0.2).blendMode(.plusLighter)
             }
@@ -166,7 +166,7 @@ struct CausticEntryPrism: View {
     var body: some View {
         ZStack {
             // Brass clamp.
-            CausticPart(shape: 3, bevel: 3, surface: .brushed, base: CausticMaterial.brassDark, tint: CausticMaterial.brassSpec, seed: 12, specular: 1.2)
+            CausticPart(shape: 3, bevel: 3, surface: .brushed, base: CausticSurfaceMaterial.brassDark, tint: CausticSurfaceMaterial.brassSpec, seed: 12, specular: 1.2)
                 .frame(width: 12, height: 58)
                 .offset(x: -11)
             // The prism, apex pointing into the field.

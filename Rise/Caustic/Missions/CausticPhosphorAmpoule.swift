@@ -117,7 +117,7 @@ struct CausticPhosphorAmpoule: View {
             .frame(width: glassW, height: glassH)
             .allowsHitTesting(false)
             // Thick blown-glass wall: fresnel-dark skin, two curved specular streaks.
-            Capsule().fill(ShaderLibrary.cmGlassCylinder(.boundingRect, .float4(wall, 1.0, 1.0, 1), .color(CausticMaterial.glassSheen)))
+            Capsule().fill(ShaderLibrary.cmGlassCylinder(.boundingRect, .float4(wall, 1.0, 1.0, 1), .color(CausticSurfaceMaterial.glassSheen)))
                 .frame(width: glassW, height: glassH)
                 .allowsHitTesting(false)
             // Machined brass end caps clamping the domes, mounted across the beam.
@@ -136,13 +136,13 @@ struct CausticPhosphorAmpoule: View {
     private func endCap(top: Bool) -> some View {
         VStack(spacing: 0) {
             if !top { ferrule(top: false) }
-            CausticPart(kind: .box, shape: 5, bevel: 5, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .box, shape: 5, bevel: 5, surface: .brushed, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.7, knurl: 46, seed: top ? 3 : 4, specular: 1.1)
                 .frame(width: glassW + 22, height: 18)
-            CausticPart(kind: .box, shape: 2, bevel: 2, recessed: true, surface: .brushed, base: CausticMaterial.brassDark, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .box, shape: 2, bevel: 2, recessed: true, surface: .brushed, base: CausticSurfaceMaterial.brassDark, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.5, seed: 6, shadow: 2, specular: 0.6)
                 .frame(width: glassW + 12, height: 5)
-            CausticPart(kind: .box, shape: 3, bevel: 4, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .box, shape: 3, bevel: 4, surface: .brushed, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.6, seed: top ? 8 : 9, specular: 1.2)
                 .frame(width: glassW + 22, height: 12)
             if top { ferrule(top: true) }
@@ -153,7 +153,7 @@ struct CausticPhosphorAmpoule: View {
 
     /// The seating cup the glass dome sits in: wide enough to swallow the dome tip.
     private func ferrule(top: Bool) -> some View {
-        CausticPart(kind: .box, shape: 9, bevel: 9, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+        CausticPart(kind: .box, shape: 9, bevel: 9, surface: .brass, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                     grain: 0.6, seed: top ? 11 : 12, specular: 1.0)
             .frame(width: glassW * 0.86, height: 22)
             .clipShape(UnevenRoundedRectangle(topLeadingRadius: top ? 2 : 11, bottomLeadingRadius: top ? 11 : 2,
@@ -167,7 +167,7 @@ struct CausticPhosphorAmpoule: View {
                 .monospacedDigit()
                 .projectedLight(CausticPalette.candle, bloom: 4)
                 .contentTransition(.numericText())
-            Rectangle().fill(CausticMaterial.brassBody).frame(width: 34, height: 1)
+            Rectangle().fill(CausticSurfaceMaterial.brassBody).frame(width: 34, height: 1)
             Text("\(target)")
                 .font(CausticType.readout(16, weight: .semibold))
                 .monospacedDigit()

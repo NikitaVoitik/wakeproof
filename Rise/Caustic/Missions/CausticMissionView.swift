@@ -36,8 +36,11 @@ struct CausticMissionView: View {
 
     var body: some View {
         ZStack {
-            // Dark-adapted veil over the chamber: the beam owns the light.
-            Color.black.opacity(0.62)
+            // No veil: the chamber itself has already gone to zero-nit obsidian
+            // behind an active morning (missionT → 1 blacks the floor and fades
+            // every prism, string, Now-Line and graduation to opacity 0; only the
+            // bevel walls remain). This layer just keeps touches off the chamber.
+            Color.clear.contentShape(Rectangle())
             if let finale {
                 CausticFinale(outcome: finale) { close() }
                     .transition(.opacity)
@@ -281,7 +284,7 @@ struct CausticDawnGate: View {
             let gateX = slot.minX + offset
             ZStack(alignment: .topLeading) {
                 // Honed basalt bed across the beam.
-                CausticPart(kind: .box, shape: 10, bevel: 8, surface: .stone, base: CausticMaterial.basalt, grain: 0.7, seed: 41)
+                CausticPart(kind: .box, shape: 10, bevel: 8, surface: .stone, base: CausticSurfaceMaterial.basalt, grain: 0.7, seed: 41)
                     .frame(width: w, height: bedH)
                 // Refracted dawn light fanning out of the uncovered slit onto the stone.
                 Canvas { ctx, size in
@@ -312,20 +315,20 @@ struct CausticDawnGate: View {
                 ZStack(alignment: .leading) {
                     LinearGradient(colors: [CausticPalette.candle.opacity(0.55), CausticPalette.gold.opacity(0.9), CausticPalette.candle.opacity(0.55)],
                                    startPoint: .top, endPoint: .bottom)
-                    Rectangle().fill(CausticMaterial.moltenGold).frame(height: 3).blur(radius: 1)
+                    Rectangle().fill(CausticSurfaceMaterial.moltenGold).frame(height: 3).blur(radius: 1)
                 }
                 .frame(width: max(0, gateX - slot.minX + 4), height: slot.height - 6)
                 .opacity(0.25 + 0.75 * min(1, f * 3))
                 .position(x: slot.minX + (gateX - slot.minX + 4) / 2, y: slot.midY)
                 // Recessed brass track rails above and below the slit.
                 ForEach([slot.minY - 9, slot.maxY + 9], id: \.self) { y in
-                    CausticPart(kind: .box, shape: 2, bevel: 2.5, recessed: true, surface: .brushed, base: CausticMaterial.brassDark,
-                                tint: CausticMaterial.brassSpec, grain: 0.6, seed: y, shadow: 2, specular: 0.8)
+                    CausticPart(kind: .box, shape: 2, bevel: 2.5, recessed: true, surface: .brushed, base: CausticSurfaceMaterial.brassDark,
+                                tint: CausticSurfaceMaterial.brassSpec, grain: 0.6, seed: y, shadow: 2, specular: 0.8)
                         .frame(width: slot.width + 26, height: 8)
                         .position(x: slot.midX + 10, y: y)
                 }
                 // The obsidian shutter blade, retracting into its brass housing on the right.
-                CausticPart(kind: .box, shape: 2, bevel: 4, surface: .glass, base: CausticMaterial.obsidian, tint: CausticMaterial.glassSheen, seed: 43, specular: 0.9)
+                CausticPart(kind: .box, shape: 2, bevel: 4, surface: .glass, base: CausticSurfaceMaterial.obsidian, tint: CausticSurfaceMaterial.glassSheen, seed: 43, specular: 0.9)
                     .frame(width: max(0, slot.maxX - gateX), height: slot.height - 2)
                     .position(x: gateX + (slot.maxX - gateX) / 2, y: slot.midY)
                 housing(slot: slot, w: w)
@@ -371,7 +374,7 @@ struct CausticDawnGate: View {
 
     /// The brass housing the shutter blade retracts into.
     private func housing(slot: CGRect, w: CGFloat) -> some View {
-        CausticPart(kind: .box, shape: 5, bevel: 6, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+        CausticPart(kind: .box, shape: 5, bevel: 6, surface: .brushed, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                     grain: 0.6, knurl: 0, seed: 44, specular: 1.0)
             .frame(width: 34, height: slot.height + 34)
             .position(x: slot.maxX + 14, y: slot.midY)
@@ -382,7 +385,7 @@ struct CausticDawnGate: View {
     /// catches more of the beam the further the gate is opened.
     private func gatePrism(lit: Double) -> some View {
         ZStack {
-            CausticPart(kind: .box, shape: 4, bevel: 5, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .box, shape: 4, bevel: 5, surface: .brushed, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.7, knurl: 7, seed: 45, specular: 1.1)
                 .frame(width: prismW + 10, height: slotH + 40)
             CausticFacetCrystal(lit: 0.25 + 0.75 * lit, gold: lit > 0.85)

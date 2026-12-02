@@ -48,7 +48,7 @@ struct CausticDiffractionScan: View {
             // The diffraction crystal: one faceted dark-quartz bar per code, etched in order,
             // seated on a brushed brass rail.
             ZStack(alignment: .bottom) {
-                CausticPart(shape: 2, bevel: 2, surface: .brushed, base: CausticMaterial.brassDark, tint: CausticMaterial.brassSpec, seed: 111, specular: 1.0)
+                CausticPart(shape: 2, bevel: 2, surface: .brushed, base: CausticSurfaceMaterial.brassDark, tint: CausticSurfaceMaterial.brassSpec, seed: 111, specular: 1.0)
                     .frame(height: 7)
                     .offset(y: 5)
                 HStack(spacing: 10) {
@@ -140,8 +140,8 @@ struct CausticQuartzBar<Content: View>: View {
 
     var body: some View {
         ZStack {
-            CausticPart(kind: .chamfer, shape: 10, bevel: 9, surface: .glass, base: CausticMaterial.quartz,
-                        tint: clear ? CausticPalette.gold : current ? CausticPalette.candle : CausticMaterial.glassSheen,
+            CausticPart(kind: .chamfer, shape: 10, bevel: 9, surface: .glass, base: CausticSurfaceMaterial.quartz,
+                        tint: clear ? CausticPalette.gold : current ? CausticPalette.candle : CausticSurfaceMaterial.glassSheen,
                         seed: 112, emission: clear ? 0.16 : 0, specular: current || clear ? 1.6 : 1.0)
             // Facet lines: table and crown edges.
             Canvas { ctx, size in
@@ -151,11 +151,11 @@ struct CausticQuartzBar<Content: View>: View {
                                 CGPoint(x: w - t, y: h - c - t * 0.4), CGPoint(x: w - c - t * 0.6, y: h - t), CGPoint(x: c + t * 0.6, y: h - t),
                                 CGPoint(x: t, y: h - c - t * 0.4), CGPoint(x: t, y: c + t * 0.4)])
                 table.closeSubpath()
-                ctx.stroke(table, with: .color(CausticMaterial.brassSpec.opacity(0.22)), lineWidth: 0.6)
+                ctx.stroke(table, with: .color(CausticSurfaceMaterial.brassSpec.opacity(0.22)), lineWidth: 0.6)
                 for (a, b) in [(CGPoint(x: c, y: 0), CGPoint(x: c + t * 0.6, y: t)), (CGPoint(x: w - c, y: 0), CGPoint(x: w - c - t * 0.6, y: t)),
                                (CGPoint(x: c, y: h), CGPoint(x: c + t * 0.6, y: h - t)), (CGPoint(x: w - c, y: h), CGPoint(x: w - c - t * 0.6, y: h - t))] {
                     var e = Path(); e.move(to: a); e.addLine(to: b)
-                    ctx.stroke(e, with: .color(CausticMaterial.brassSpec.opacity(0.18)), lineWidth: 0.5)
+                    ctx.stroke(e, with: .color(CausticSurfaceMaterial.brassSpec.opacity(0.18)), lineWidth: 0.5)
                 }
             }
             content.padding(.horizontal, 14).padding(.vertical, 11)

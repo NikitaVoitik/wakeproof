@@ -3,7 +3,7 @@ import SwiftUI
 /// Mission-instrument materials (§3 Materials). The base palette lives in
 /// `CausticPalette`; these are the extra albedos the machined parts need.
 /// Every one stays inside the dark-adapted 6 a.m. range: no white, no blue.
-enum CausticMaterial {
+enum CausticSurfaceMaterial {
     /// Honed basalt / slate albedos.
     static let basalt = Color(hex: 0x24221F)
     static let slate = Color(hex: 0x2A2B2C)
@@ -33,14 +33,14 @@ enum CausticMaterial {
 /// (raised, or a recessed well that casts the key light's shadow), a material,
 /// optional knurling, and an internal emission.
 struct CausticPart: View {
-    var kind: CausticMaterial.Kind = .box
+    var kind: CausticSurfaceMaterial.Kind = .box
     /// Corner radius (box), inner-radius fraction (ring) or chamfer (chamfer).
     var shape: CGFloat = 4
     var bevel: CGFloat = 3
     var recessed = false
-    var surface: CausticMaterial.Surface = .stone
-    var base: Color = CausticMaterial.basalt
-    var tint: Color = CausticMaterial.brassSpec
+    var surface: CausticSurfaceMaterial.Surface = .stone
+    var base: Color = CausticSurfaceMaterial.basalt
+    var tint: Color = CausticSurfaceMaterial.brassSpec
     var grain: CGFloat = 0.6
     var knurl: CGFloat = 0
     var knurlPhase: CGFloat = 0
@@ -58,8 +58,8 @@ struct CausticPart: View {
     }
 
     /// The shader itself (for Canvas use pass `rect`; for a shape fill pass nil = bounding rect).
-    static func shader(kind: CausticMaterial.Kind = .box, shape: CGFloat = 4, bevel: CGFloat = 3, recessed: Bool = false,
-                       surface: CausticMaterial.Surface = .stone, base: Color = CausticMaterial.basalt, tint: Color = CausticMaterial.brassSpec,
+    static func shader(kind: CausticSurfaceMaterial.Kind = .box, shape: CGFloat = 4, bevel: CGFloat = 3, recessed: Bool = false,
+                       surface: CausticSurfaceMaterial.Surface = .stone, base: Color = CausticSurfaceMaterial.basalt, tint: Color = CausticSurfaceMaterial.brassSpec,
                        grain: CGFloat = 0.6, knurl: CGFloat = 0, knurlPhase: CGFloat = 0, seed: CGFloat = 1, shadow: CGFloat = 0,
                        emission: CGFloat = 0, specular: CGFloat = 1, rect: CGRect?) -> Shader {
         let r: Shader.Argument = rect.map { .float4($0.minX, $0.minY, $0.width, $0.height) } ?? .boundingRect
@@ -72,7 +72,7 @@ struct CausticPart: View {
 
     /// A flat face of a perspective solid, lit by the same key light.
     static func face(normal: SIMD3<Double>, grain: Double = 0.6, seed: Double = 1, fog: Double = 0, specular: Double = 0.2,
-                     base: Color, tint: Color = CausticMaterial.brassSpec) -> Shader {
+                     base: Color, tint: Color = CausticSurfaceMaterial.brassSpec) -> Shader {
         ShaderLibrary.cmFace(.float4(normal.x, normal.y, normal.z, grain), .float4(seed, fog, specular, 0), .color(base), .color(tint))
     }
 
@@ -109,7 +109,7 @@ struct CausticEtched: ViewModifier {
         content
             .foregroundStyle(fill)
             .shadow(color: .black.opacity(0.95), radius: 0, x: -depth * 0.5, y: -depth)
-            .shadow(color: CausticMaterial.brassSpec.opacity(0.28), radius: 0, x: depth * 0.3, y: depth * 0.7)
+            .shadow(color: CausticSurfaceMaterial.brassSpec.opacity(0.28), radius: 0, x: depth * 0.3, y: depth * 0.7)
             .shadow(color: fill.opacity(glow > 0 ? 0.5 : 0), radius: glow)
     }
 }
@@ -145,7 +145,7 @@ struct CausticFacetCrystal: View {
                 ctx.fill(p, with: .color(hot.opacity(lit * (0.35 + 0.6 * light))))
             }
             var outline = Path(); outline.addLines([top, tr, r, bottom, l, tl]); outline.closeSubpath()
-            ctx.stroke(outline, with: .color(CausticMaterial.brassSpec.opacity(0.35 + 0.4 * lit)), lineWidth: 0.8)
+            ctx.stroke(outline, with: .color(CausticSurfaceMaterial.brassSpec.opacity(0.35 + 0.4 * lit)), lineWidth: 0.8)
             var girdle = Path(); girdle.move(to: l); girdle.addLine(to: r)
             ctx.stroke(girdle, with: .color(CausticPalette.ivory.opacity(0.25 + 0.45 * lit)), lineWidth: 0.6)
             var table = Path(); table.move(to: tl); table.addLine(to: tr)

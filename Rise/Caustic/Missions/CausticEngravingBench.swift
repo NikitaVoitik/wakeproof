@@ -71,12 +71,12 @@ struct CausticEngravingBench: View {
         .background {
             ZStack(alignment: .top) {
                 // Honed slate with mineral grain and a bevelled edge.
-                CausticPart(kind: .box, shape: 6, bevel: 9, surface: .stone, base: CausticMaterial.slate, grain: 0.9, seed: 17)
+                CausticPart(kind: .box, shape: 6, bevel: 9, surface: .stone, base: CausticSurfaceMaterial.slate, grain: 0.9, seed: 17)
                 // A shallow sunken field the inscription is cut into.
                 CausticPart(kind: .box, shape: 3, bevel: 4, recessed: true, surface: .stone, base: Color(hex: 0x232425), grain: 0.8, seed: 18, shadow: 3)
                     .padding(.horizontal, 14).padding(.top, 40).padding(.bottom, 14)
                 // The carriage rail across the top of the slab.
-                CausticPart(kind: .box, shape: 2, bevel: 2, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec, grain: 0.6, seed: 19)
+                CausticPart(kind: .box, shape: 2, bevel: 2, surface: .brushed, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec, grain: 0.6, seed: 19)
                     .frame(height: 5)
                     .padding(.horizontal, 12)
                     .padding(.top, 22)
@@ -210,12 +210,12 @@ struct CausticEngraver: TextRenderer {
                     glow.opacity = 0.55 + 0.35 * flare
                     glow.draw(run)
                     var body = ctx
-                    body.addFilter(.colorMultiply(flare > 0.5 ? CausticMaterial.moltenGold : CausticPalette.gold))
+                    body.addFilter(.colorMultiply(flare > 0.5 ? CausticSurfaceMaterial.moltenGold : CausticPalette.gold))
                     body.draw(run)
                     var rim = ctx
                     rim.clip(to: Path(run.typographicBounds.rect.insetBy(dx: -2, dy: 0).divided(atDistance: run.typographicBounds.rect.height * 0.42, from: .minYEdge).slice))
                     rim.translateBy(x: -0.35, y: -0.45)
-                    rim.addFilter(.colorMultiply(CausticMaterial.moltenGold))
+                    rim.addFilter(.colorMultiply(CausticSurfaceMaterial.moltenGold))
                     rim.opacity = 0.7
                     rim.draw(run)
                 } else {
@@ -227,7 +227,7 @@ struct CausticEngraver: TextRenderer {
                     cut.draw(run)
                     var lip = ctx
                     lip.translateBy(x: 0.3, y: 0.6)
-                    lip.addFilter(.colorMultiply(CausticMaterial.brassSpec))
+                    lip.addFilter(.colorMultiply(CausticSurfaceMaterial.brassSpec))
                     lip.opacity = 0.16
                     lip.draw(run)
                     var fill = ctx
@@ -246,11 +246,11 @@ struct CausticEngraver: TextRenderer {
         // Rail shoe + carriage body.
         let body = CGRect(x: carriageX - 9, y: railY - 7, width: 18, height: 10)
         ctx.fill(Path(roundedRect: body, cornerRadius: 2), with: .linearGradient(
-            Gradient(colors: [CausticMaterial.brassSpec, CausticMaterial.brassBody, CausticMaterial.brassDark]),
+            Gradient(colors: [CausticSurfaceMaterial.brassSpec, CausticSurfaceMaterial.brassBody, CausticSurfaceMaterial.brassDark]),
             startPoint: CGPoint(x: body.minX, y: body.minY), endPoint: CGPoint(x: body.minX, y: body.maxY)))
         ctx.stroke(Path(roundedRect: body, cornerRadius: 2), with: .color(.black.opacity(0.6)), lineWidth: 0.6)
         let nozzle = CGRect(x: carriageX - 2.5, y: body.maxY, width: 5, height: 5)
-        ctx.fill(Path(nozzle), with: .color(CausticMaterial.brassDark))
+        ctx.fill(Path(nozzle), with: .color(CausticSurfaceMaterial.brassDark))
 
         guard burned < rects.count || spark < 1 else { return }
         // The pinpoint amber laser straight down onto the glyph.
@@ -268,7 +268,7 @@ struct CausticEngraver: TextRenderer {
         var dg = ctx
         dg.addFilter(.blur(radius: 3))
         dg.fill(Path(ellipseIn: dot.insetBy(dx: -3, dy: -3)), with: .color(beamColor.opacity(firing ? 0.9 : 0.4)))
-        ctx.fill(Path(ellipseIn: dot), with: .color((firing ? CausticMaterial.moltenGold : beamColor).opacity(0.9)))
+        ctx.fill(Path(ellipseIn: dot), with: .color((firing ? CausticSurfaceMaterial.moltenGold : beamColor).opacity(0.9)))
 
         // Micro-sparks thrown off the freshly melted glyph.
         if firing, burned > 0, let hit = rects[burned - 1] {
@@ -281,7 +281,7 @@ struct CausticEngraver: TextRenderer {
                 let p = CGPoint(x: origin.x + cos(a) * v * t, y: origin.y + sin(a) * v * t + 26 * t * t)
                 let r = 0.7 + rng.unit() * 0.8
                 ctx.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
-                         with: .color(CausticMaterial.moltenGold.opacity((1 - t) * 0.95)))
+                         with: .color(CausticSurfaceMaterial.moltenGold.opacity((1 - t) * 0.95)))
             }
         }
     }

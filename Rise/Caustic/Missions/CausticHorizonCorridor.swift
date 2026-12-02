@@ -183,7 +183,7 @@ struct CausticCorridorScene: View, Animatable {
             var p = Path(); p.addLines(vs.map(project)); p.closeSubpath(); return p
         }
         func fog(_ z: Double) -> Double { 1 - exp(-max(z - zc, 0) * 0.16) }
-        func stone(_ n: SIMD3<Double>, z: Double, seed: Double, base: Color = CausticMaterial.basalt, spec: Double = 0.15) -> GraphicsContext.Shading {
+        func stone(_ n: SIMD3<Double>, z: Double, seed: Double, base: Color = CausticSurfaceMaterial.basalt, spec: Double = 0.15) -> GraphicsContext.Shading {
             .shader(CausticPart.face(normal: n, grain: 0.7, seed: seed, fog: fog(z), specular: spec, base: base))
         }
         func vault(_ r: Double, from a0: Double, to a1: Double) -> [(Double, Double)] {
@@ -245,7 +245,7 @@ struct CausticCorridorScene: View, Animatable {
                         var glow = ctx
                         glow.addFilter(.blur(radius: 4))
                         glow.fill(slit, with: .color(CausticPalette.candle.opacity(0.9 * light)))
-                        ctx.fill(slit, with: .color(CausticMaterial.moltenGold.opacity(0.85 * light)))
+                        ctx.fill(slit, with: .color(CausticSurfaceMaterial.moltenGold.opacity(0.85 * light)))
                         // Light shaft falling to the floor.
                         var shaft = Path()
                         shaft.addLines([project(V(x: -0.45, y: spring + wall * 0.85, z: sz)), project(V(x: 0.45, y: spring + wall * 0.85, z: sz)),
@@ -290,7 +290,7 @@ struct CausticCorridorScene: View, Animatable {
             ctx.fill(face, with: stone(SIMD3(0, 0, 1), z: za, seed: seed + 4, base: Color(hex: 0x2A2724), spec: 0.1), style: FillStyle(eoFill: true))
             // Grazing rim light on the arch's inner edge.
             var rim = Path(); rim.addLines(Array(hole.dropFirst().dropLast()))
-            ctx.stroke(rim, with: .color(CausticMaterial.brassSpec.opacity(0.22 * (1 - fog(za)))), lineWidth: 0.8)
+            ctx.stroke(rim, with: .color(CausticSurfaceMaterial.brassSpec.opacity(0.22 * (1 - fog(za)))), lineWidth: 0.8)
             // Voussoir joints across the arch ring.
             for i in stride(from: 1, to: inner.count - 1, by: 2) {
                 let a = Double(i) / Double(inner.count - 1) * .pi
@@ -314,9 +314,9 @@ struct CausticPedometerReticle: View {
 
     var body: some View {
         ZStack {
-            CausticPart(kind: .ring, shape: 0.88, bevel: 6, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .ring, shape: 0.88, bevel: 6, surface: .brass, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.6, knurl: 120, seed: 51, specular: 1.0)
-            CausticPart(kind: .ring, shape: 0.90, bevel: 4, surface: .brass, base: CausticMaterial.brassDark, tint: CausticMaterial.brassSpec,
+            CausticPart(kind: .ring, shape: 0.90, bevel: 4, surface: .brass, base: CausticSurfaceMaterial.brassDark, tint: CausticSurfaceMaterial.brassSpec,
                         grain: 0.5, seed: 52, specular: 0.8)
                 .padding(19)
             // Engraved channel the progress light runs in.
@@ -337,7 +337,7 @@ struct CausticPedometerReticle: View {
                     var t = Path(); t.move(to: p0); t.addLine(to: p1)
                     let lit = Double(i) / 60 < progress
                     ctx.stroke(t, with: .color(.black.opacity(0.9)), lineWidth: major ? 1.4 : 0.8)
-                    ctx.stroke(t.offsetBy(dx: 0.4, dy: 0.6), with: .color((lit ? CausticPalette.candle : CausticMaterial.brassSpec).opacity(lit ? 0.8 : 0.25)), lineWidth: 0.5)
+                    ctx.stroke(t.offsetBy(dx: 0.4, dy: 0.6), with: .color((lit ? CausticPalette.candle : CausticSurfaceMaterial.brassSpec).opacity(lit ? 0.8 : 0.25)), lineWidth: 0.5)
                 }
             }
             .padding(10)

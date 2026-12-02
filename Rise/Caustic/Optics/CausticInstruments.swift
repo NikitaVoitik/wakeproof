@@ -205,10 +205,10 @@ struct CausticSlitAperture: View {
             let image = rig.frame.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
             ZStack {
                 // Stepped matte-black optical baffles, each step a recessed, shadowed ledge.
-                CausticPart(shape: 9, bevel: 5, surface: .iron, base: Color(hex: 0x19191A), tint: CausticMaterial.ironSpec, grain: 0.4, seed: 101, specular: 0.7)
-                CausticPart(shape: 7, bevel: 4, recessed: true, surface: .iron, base: Color(hex: 0x111112), tint: CausticMaterial.ironSpec, grain: 0.3, seed: 102, shadow: 4, specular: 0.4)
+                CausticPart(shape: 9, bevel: 5, surface: .iron, base: Color(hex: 0x19191A), tint: CausticSurfaceMaterial.ironSpec, grain: 0.4, seed: 101, specular: 0.7)
+                CausticPart(shape: 7, bevel: 4, recessed: true, surface: .iron, base: Color(hex: 0x111112), tint: CausticSurfaceMaterial.ironSpec, grain: 0.3, seed: 102, shadow: 4, specular: 0.4)
                     .padding(8)
-                CausticPart(shape: 5, bevel: 3, recessed: true, surface: .iron, base: Color(hex: 0x0A0A0B), tint: CausticMaterial.ironSpec, grain: 0.2, seed: 103, shadow: 3, specular: 0.3)
+                CausticPart(shape: 5, bevel: 3, recessed: true, surface: .iron, base: Color(hex: 0x0A0A0B), tint: CausticSurfaceMaterial.ironSpec, grain: 0.2, seed: 103, shadow: 3, specular: 0.3)
                     .padding(15)
                 // The slit window: live view, laser hair and Vision brackets.
                 ZStack {
@@ -242,9 +242,9 @@ struct CausticSlitAperture: View {
                         .shadow(color: mismatch ? CausticPalette.ember : CausticPalette.candle, radius: 3)
                     }
                     // The beveled crystal pane set in the slit: only its ground edges and sheen read.
-                    CausticPart(shape: 2, bevel: 7, surface: .glass, base: CausticMaterial.obsidian, tint: CausticMaterial.glassSheen, seed: 104, specular: 1.4)
+                    CausticPart(shape: 2, bevel: 7, surface: .glass, base: CausticSurfaceMaterial.obsidian, tint: CausticSurfaceMaterial.glassSheen, seed: 104, specular: 1.4)
                         .blendMode(.plusLighter)
-                    LinearGradient(stops: [.init(color: .clear, location: 0.25), .init(color: CausticMaterial.brassSpec.opacity(0.06), location: 0.4), .init(color: .clear, location: 0.5)],
+                    LinearGradient(stops: [.init(color: .clear, location: 0.25), .init(color: CausticSurfaceMaterial.brassSpec.opacity(0.06), location: 0.4), .init(color: .clear, location: 0.5)],
                                    startPoint: .topLeading, endPoint: .bottomTrailing)
                         .blendMode(.plusLighter)
                         .allowsHitTesting(false)
@@ -304,11 +304,11 @@ struct CausticTorchToggle: View {
     var body: some View {
         ZStack {
             // Machined brass bezel around a recessed lamp lens.
-            CausticPart(kind: .ring, shape: 0.62, bevel: 3, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec, seed: 7, specular: 1.1)
-            CausticPart(kind: .disc, bevel: 6, recessed: true, surface: .glass, base: CausticMaterial.obsidian,
-                        tint: on ? CausticPalette.candle : CausticMaterial.glassSheen, seed: 8, emission: on ? 0.35 : 0, specular: 1.2)
+            CausticPart(kind: .ring, shape: 0.62, bevel: 3, surface: .brass, base: CausticSurfaceMaterial.brassBody, tint: CausticSurfaceMaterial.brassSpec, seed: 7, specular: 1.1)
+            CausticPart(kind: .disc, bevel: 6, recessed: true, surface: .glass, base: CausticSurfaceMaterial.obsidian,
+                        tint: on ? CausticPalette.candle : CausticSurfaceMaterial.glassSheen, seed: 8, emission: on ? 0.35 : 0, specular: 1.2)
                 .padding(7)
-            Circle().fill(on ? CausticMaterial.moltenGold : CausticPalette.brass.opacity(0.3)).frame(width: 6, height: 6)
+            Circle().fill(on ? CausticSurfaceMaterial.moltenGold : CausticPalette.brass.opacity(0.3)).frame(width: 6, height: 6)
                 .shadow(color: on ? CausticPalette.candle : .clear, radius: 6)
         }
         .frame(width: 40, height: 40)

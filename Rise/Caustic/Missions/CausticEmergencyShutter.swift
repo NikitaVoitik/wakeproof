@@ -172,8 +172,8 @@ struct CausticBlastLouvers: View {
     }
 
     private func iron(_ rect: CGRect, bevel: CGFloat, corner: CGFloat, seed: CGFloat, spec: CGFloat = 1) -> GraphicsContext.Shading {
-        .shader(CausticPart.shader(kind: .box, shape: corner, bevel: bevel, surface: .iron, base: CausticMaterial.castIron,
-                                   tint: CausticMaterial.ironSpec, grain: 0.8, seed: seed, specular: spec, rect: rect))
+        .shader(CausticPart.shader(kind: .box, shape: corner, bevel: bevel, surface: .iron, base: CausticSurfaceMaterial.castIron,
+                                   tint: CausticSurfaceMaterial.ironSpec, grain: 0.8, seed: seed, specular: spec, rect: rect))
     }
 
     private func draw(_ ctx: inout GraphicsContext, size: CGSize, travel t: CGFloat) {
@@ -237,7 +237,7 @@ struct CausticBlastLouvers: View {
         for x in [CGFloat(0), w - 9] {
             let r = CGRect(x: x, y: 0, width: 9, height: h)
             ctx.fill(Path(r), with: .shader(CausticPart.shader(kind: .box, shape: 0, bevel: 3, recessed: true, surface: .iron,
-                                                                base: Color(hex: 0x1A1A1C), tint: CausticMaterial.ironSpec, seed: x, shadow: 3, rect: r)))
+                                                                base: Color(hex: 0x1A1A1C), tint: CausticSurfaceMaterial.ironSpec, seed: x, shadow: 3, rect: r)))
         }
     }
 }
@@ -292,15 +292,15 @@ struct CausticShutterSeal: View {
         ZStack {
             // Matte thumb indentation: a shallow spherical dish in the titanium.
             // Bead-blasted (stone-like matte) so it reads as a satin dish, not a glossy eye.
-            CausticPart(kind: .disc, bevel: 13, recessed: true, surface: .stone, base: Color(hex: 0x45464A), tint: CausticMaterial.ironSpec,
+            CausticPart(kind: .disc, bevel: 13, recessed: true, surface: .stone, base: Color(hex: 0x45464A), tint: CausticSurfaceMaterial.ironSpec,
                         grain: 0.25, seed: 5, shadow: held ? 6 : 3)
             // Key light landing on the dish's far (lower-right) wall.
             Circle()
-                .fill(RadialGradient(colors: [CausticMaterial.ironSpec.opacity(0.16), .clear], center: UnitPoint(x: 0.72, y: 0.74), startRadius: 0, endRadius: 22))
+                .fill(RadialGradient(colors: [CausticSurfaceMaterial.ironSpec.opacity(0.16), .clear], center: UnitPoint(x: 0.72, y: 0.74), startRadius: 0, endRadius: 22))
                 .blendMode(.plusLighter)
             // A fine etched ring around the indentation.
             Circle().strokeBorder(Color.black.opacity(0.85), lineWidth: 1).padding(-2)
-            Circle().strokeBorder(CausticMaterial.ironSpec.opacity(0.22), lineWidth: 0.6).padding(-3.2)
+            Circle().strokeBorder(CausticSurfaceMaterial.ironSpec.opacity(0.22), lineWidth: 0.6).padding(-3.2)
         }
         .frame(width: Self.dimple, height: Self.dimple)
         .scaleEffect(held ? 0.96 : 1)
@@ -318,10 +318,10 @@ struct CausticShutterSeal: View {
     /// Titanium rim across the top of the keyboard with a raised boss holding the seal.
     private var rim: some View {
         ZStack(alignment: .topLeading) {
-            CausticPart(kind: .box, shape: 0, bevel: 3, surface: .brushed, base: CausticMaterial.titanium, tint: CausticMaterial.ironSpec, grain: 0.5, seed: 14, specular: 0.5)
+            CausticPart(kind: .box, shape: 0, bevel: 3, surface: .brushed, base: CausticSurfaceMaterial.titanium, tint: CausticSurfaceMaterial.ironSpec, grain: 0.5, seed: 14, specular: 0.5)
                 .frame(width: width, height: 8)
                 .position(x: width / 2, y: bottom - 4)
-            CausticPart(kind: .box, shape: 18, bevel: 4, surface: .brushed, base: CausticMaterial.titanium, tint: CausticMaterial.ironSpec, grain: 0.5, seed: 15, specular: 0.5)
+            CausticPart(kind: .box, shape: 18, bevel: 4, surface: .brushed, base: CausticSurfaceMaterial.titanium, tint: CausticSurfaceMaterial.ironSpec, grain: 0.5, seed: 15, specular: 0.5)
                 .frame(width: 176, height: 62)
                 .position(x: width - 88, y: bottom - 31)
         }
@@ -344,15 +344,15 @@ struct CausticShutterSeal: View {
         shadow.addFilter(.blur(radius: 8))
         shadow.stroke(inner, with: .color(.black.opacity(0.9)), lineWidth: 8)
         let rect = CGRect(origin: .zero, size: size)
-        ctx.fill(plate, with: .shader(CausticPart.shader(kind: .box, shape: 0, bevel: 0.5, surface: .brushed, base: CausticMaterial.titanium,
-                                                          tint: CausticMaterial.ironSpec, grain: 0.6, seed: 13, specular: 0.45, rect: rect)))
+        ctx.fill(plate, with: .shader(CausticPart.shader(kind: .box, shape: 0, bevel: 0.5, surface: .brushed, base: CausticSurfaceMaterial.titanium,
+                                                          tint: CausticSurfaceMaterial.ironSpec, grain: 0.6, seed: 13, specular: 0.45, rect: rect)))
         // Chamfered inner edge: lit lip, then the dark fall-off.
-        ctx.stroke(inner, with: .color(CausticMaterial.ironSpec.opacity(0.35)), lineWidth: 1)
+        ctx.stroke(inner, with: .color(CausticSurfaceMaterial.ironSpec.opacity(0.35)), lineWidth: 1)
         ctx.stroke(inner.offsetBy(dx: 1.2, dy: 1.2), with: .color(.black.opacity(0.6)), lineWidth: 1)
         // The etched recess line following the plate's curve.
         let groove = Self.ellipse(w: w, h: h, inset: 12)
         ctx.stroke(groove, with: .color(.black.opacity(0.75)), lineWidth: 1.1)
-        ctx.stroke(groove.offsetBy(dx: 0.6, dy: 0.8), with: .color(CausticMaterial.ironSpec.opacity(0.18)), lineWidth: 0.6)
+        ctx.stroke(groove.offsetBy(dx: 0.6, dy: 0.8), with: .color(CausticSurfaceMaterial.ironSpec.opacity(0.18)), lineWidth: 0.6)
     }
 
     /// Quarter ellipse centred on the corner from (0, h) up to (w, 0), inset inward.
