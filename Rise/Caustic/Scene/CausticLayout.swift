@@ -87,8 +87,8 @@ struct CausticLayout {
         let zen = CausticPose.zenith(size: size, depth: depth)
         var pose = zen
         if bench > 0.0001 {
-            let benchPose = CausticPose(pitch: 28, focus: benchOrigin + V3(pan, -30, 0), eyeDistance: 560,
-                                        planeDistance: 30, zoom: 1.0)
+            let benchPose = CausticPose(pitch: 34, focus: benchOrigin + V3(pan, -24, 0), eyeDistance: 560,
+                                        planeDistance: 30, zoom: 1.85)
             pose = CausticPose.mix(zen, benchPose, bench)
         }
         if scene.dipT.value > 0.0001 {

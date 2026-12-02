@@ -150,7 +150,7 @@ struct CausticFinale: View {
             withAnimation(.easeOut(duration: 1.0)) { plate = 1 }
             try? await Task.sleep(for: .milliseconds(1200))
             finished = true
-            try? await Task.sleep(for: .milliseconds(3200))
+            try? await Task.sleep(for: .milliseconds(DebugScene.active ? 60_000 : 3_200))
             onDone()
             return
         }
@@ -165,6 +165,14 @@ struct CausticFinale: View {
         try? await Task.sleep(for: .milliseconds(500))
         withAnimation(.easeOut(duration: 0.8)) { plate = 1 }
         try? await Task.sleep(for: .milliseconds(1300))
+        #if DEBUG
+        // Design eval: hold the freshly forged plate in view (RiseHoldSolved).
+        if UserDefaults.standard.bool(forKey: "RiseHoldSolved") {
+            if outcome.check != nil { withAnimation(.easeInOut(duration: 2.4)) { spark = 0.7 } }
+            finished = true
+            return
+        }
+        #endif
         if outcome.check != nil { withAnimation(.easeInOut(duration: 2.4)) { spark = 1 } }
         withAnimation(.easeIn(duration: 1.3)) { sink = 1 }
         try? await Task.sleep(for: .milliseconds(1200))
@@ -184,7 +192,7 @@ struct CausticFinale: View {
                 .projectedLight(CausticPalette.slate, bloom: 2)
                 .opacity(plate)
         }
-        .position(x: w / 2, y: h * 0.5)
+        .position(x: w / 2, y: h * 0.64)
     }
 }
 

@@ -79,7 +79,14 @@ struct CausticObscuraMatch: View {
         while !Task.isCancelled, !locked {
             try? await Task.sleep(for: .milliseconds(200))
             guard let photoID, let still = rig.still() else { continue }
-            if let d = await PhotoStore.distance(from: photoID, to: still) {
+            var distance = await PhotoStore.distance(from: photoID, to: still)
+            #if DEBUG
+            // Simulator: no stored feature print; pretend a match score (RisePhotoMatch 0…1).
+            if distance == nil, rig.fake, let m = UserDefaults.standard.object(forKey: "RisePhotoMatch").flatMap({ Double("\($0)") }) {
+                distance = Float((1 - m) * 1.2)
+            }
+            #endif
+            if let d = distance {
                 closeness = Double(max(0, min(1, 1 - d / 1.2)))
                 if d <= spec.photoThreshold {
                     lock()

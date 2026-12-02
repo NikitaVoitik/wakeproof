@@ -166,7 +166,7 @@ extension CausticScene {
             if prism.span != nil {
                 for k in 0..<7 {
                     let sp = layout.camera.point(layout.floor(x: layout.stringX[k], linear: prism.linear, lift: 14))
-                    if abs(sp.x - p.x) < 10, layout.stringX[k] >= prism.x0, layout.stringX[k] <= prism.x1 { string = k }
+                    if abs(sp.x - p.x) < 7, layout.stringX[k] >= prism.x0, layout.stringX[k] <= prism.x1 { string = k }
                 }
             }
             return .prism(id, string: string)
@@ -431,7 +431,7 @@ extension CausticScene {
             ignitionFlash.value = 1; ignitionFlash.target = 0
             AlarmScheduler.beginMission(configID: id)
         case .ember:
-            if let e = ember { store.upsert(e.config); tip[e.config.id] = CausticSpring(e.config.enabled ? 0 : 1, omega: 13); ember = nil; CausticHaptics.shared.recondense(); scheduleSync() }
+            if let e = ember { store.upsert(e.config); CausticExtras.note(e.config); tip[e.config.id] = CausticSpring(e.config.enabled ? 0 : 1, omega: 13); ember = nil; CausticHaptics.shared.recondense(); scheduleSync() }
         case .floor:
             if gesture.longPressed, let e = embryo {
                 commitEmbryo(e)
@@ -667,6 +667,7 @@ extension CausticScene {
         if let m = draft[c.id] { c.hour = m / 60; c.minute = m % 60; draft[c.id] = nil }
         embryo = nil
         store.upsert(c)
+        CausticExtras.note(c)
         CausticHaptics.shared.uprightClick()
         heat.target = 0
         scheduleSync(requestAuthorization: true)

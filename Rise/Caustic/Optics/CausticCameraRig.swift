@@ -187,19 +187,21 @@ struct CausticViewfinder: View {
     var lift: Double = 0.3
 
     var body: some View {
-        ZStack {
-            Color.black
-            if let frame = rig.frame {
-                Image(decorative: frame, scale: 1)
-                    .resizable()
-                    .scaledToFill()
-                    .colorEffect(ShaderLibrary.causticNocturnal(.float(lift)))
-            } else if rig.access == .denied {
-                Text("CAMERA ACCESS IS OFF\nSETTINGS › RISE › CAMERA")
-                    .font(CausticType.engraved(8))
-                    .multilineTextAlignment(.center)
-                    .projectedLight(CausticPalette.ember, bloom: 3)
+        // The video fills whatever aperture it sits in, but never sizes it.
+        Color.black
+            .overlay {
+                if let frame = rig.frame {
+                    Image(decorative: frame, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                        .colorEffect(ShaderLibrary.causticNocturnal(.float(lift)))
+                } else if rig.access == .denied {
+                    Text("CAMERA ACCESS IS OFF\nSETTINGS › RISE › CAMERA")
+                        .font(CausticType.engraved(8))
+                        .multilineTextAlignment(.center)
+                        .projectedLight(CausticPalette.ember, bloom: 3)
+                }
             }
-        }
+            .clipped()
     }
 }

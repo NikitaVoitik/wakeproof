@@ -13,7 +13,9 @@ struct CausticWakeIris: View {
     @State private var twist = 0.0            // degrees, clockwise positive
     @State private var lastAngle: Double?
     @State private var lastDetent = 0
-    @State private var rotationBase = 0.0
+    /// Last two-finger rotation seen; while set, the rotate gesture owns the twist.
+    @State private var lastRotation: Double?
+    @State private var dragging = false
     @State private var open = false
     @State private var flood = 0.0
     @State private var side: CGFloat = 340
@@ -42,9 +44,15 @@ struct CausticWakeIris: View {
                 .frame(width: side, height: side)
                 .contentShape(Circle())
                 .gesture(twistGesture, including: open ? .none : .all)
-                .simultaneousGesture(RotateGesture().onChanged { v in
-                    apply(rotationBase + v.rotation.degrees, absolute: true)
-                }.onEnded { _ in release() })
+                .simultaneousGesture(RotateGesture(minimumAngleDelta: .degrees(1)).onChanged { v in
+                    // Two fingers: the rotation's own deltas drive the blades.
+                    let r = v.rotation.degrees
+                    apply(twist + (r - (lastRotation ?? r)))
+                    lastRotation = r
+                }.onEnded { _ in
+                    lastRotation = nil
+                    if !dragging { release() }
+                })
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Brass iris")
                 .accessibilityHint("Twist clockwise to confirm you're awake")
@@ -55,11 +63,14 @@ struct CausticWakeIris: View {
                     .projectedLight(open ? CausticPalette.gold : CausticPalette.brassLit, bloom: 2)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            // Dawn floods the chamber.
+            // Dawn floods the whole chamber from the aperture outward.
             RadialGradient(colors: [CausticPalette.gold.opacity(0.55 * flood), CausticPalette.candle.opacity(0.25 * flood), .clear],
                            center: .center, startRadius: 0, endRadius: 520)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
         }
         .onAppear {
             if let session, session.phase == .check { deadline = session.backupsStart }
@@ -124,6 +135,7 @@ struct CausticWakeIris: View {
     private var twistGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { v in
+                dragging = true
                 let c = CGPoint(x: side / 2, y: side / 2)
                 let angle = atan2(v.location.y - c.y, v.location.x - c.x) * 180 / .pi
                 if lastAngle == nil {
@@ -137,12 +149,16 @@ struct CausticWakeIris: View {
                 if d > 180 { d -= 360 }
                 if d < -180 { d += 360 }
                 lastAngle = angle
-                apply(twist + d, absolute: true)
+                // One finger turns the ring; a second finger hands it to the rotation.
+                if lastRotation == nil { apply(twist + d) }
             }
-            .onEnded { _ in release() }
+            .onEnded { _ in
+                dragging = false
+                if lastRotation == nil { release() }
+            }
     }
 
-    private func apply(_ value: Double, absolute: Bool) {
+    private func apply(_ value: Double) {
         guard !open else { return }
         // Weighted: progress resists more the further you turn.
         twist = max(0, min(target, value))
@@ -156,11 +172,9 @@ struct CausticWakeIris: View {
 
     private func release() {
         lastAngle = nil
-        rotationBase = twist
         guard !open else { return }
         // The spring pulls the blades back unless the pin locked.
         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { twist = 0 }
-        rotationBase = 0
         lastDetent = 0
     }
 

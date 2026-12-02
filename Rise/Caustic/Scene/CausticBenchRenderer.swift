@@ -226,18 +226,18 @@ struct CausticBenchRenderer {
         // The circular amber spark fuse around the prism base.
         if let end = scene.fuseEnd {
             let left = max(0, end.timeIntervalSince(now))
-            let frac = left / 10
+            let frac = min(1, left / 10)
             let centre = at(0, 0, 0.6)
-            let arc = p.polyline(p.ring(center: centre, radius: 100, segments: 72, from: -.pi / 2, to: -.pi / 2 + 2 * .pi * frac))
+            let arc = p.polyline(p.ring(center: centre, radius: 66, segments: 72, from: -.pi / 2, to: -.pi / 2 + 2 * .pi * frac))
             c.glowStroke(arc, CausticPalette.amber, width: 3, radius: 5, opacity: 0.8)
             c.stroke(arc, with: .color(CausticPalette.gold), lineWidth: 1.4)
             let headA = -.pi / 2 + 2 * .pi * frac
-            let head = cam.point(centre + V3(cos(headA) * 100, sin(headA) * 100, 0))
+            let head = cam.point(centre + V3(cos(headA) * 66, sin(headA) * 66, 0))
             c.glow(Path(ellipseIn: CGRect(x: head.x - 5, y: head.y - 5, width: 10, height: 10)), CausticPalette.ivory, radius: 4)
             l.drawProjected(Text("\(Int(left.rounded(.up)))").font(CausticType.readout(18, weight: .bold)).foregroundColor(CausticPalette.gold),
-                            at: at(0, 112, 0), camera: cam)
+                            at: at(0, -92, 0), camera: cam)
             l.drawProjected(Text("LOCK THE PHONE · TAP RING TO ABORT").font(CausticType.engraved(6)).foregroundColor(CausticPalette.brassLit),
-                            at: at(0, 126, 0), camera: cam)
+                            at: at(0, -110, 0), camera: cam)
         }
     }
 

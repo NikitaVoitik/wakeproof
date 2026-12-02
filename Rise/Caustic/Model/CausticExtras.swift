@@ -8,6 +8,10 @@ struct CausticExtra: Codable, Equatable {
     var phrase: String?
     /// Scan Crystal (Hard): further saved codes after `AlarmConfig.scanPayload`, in order.
     var extraCodes: [String] = []
+    /// No mission crystals: the morning is a single Dawn Gate slide. The shared
+    /// `AlarmConfig` decoder turns an empty chain back into its default `[Math]`,
+    /// so the chamber remembers the empty chain here and restores it on load.
+    var dawnGate: Bool?
 }
 
 @MainActor
@@ -33,6 +37,26 @@ enum CausticExtras {
         var v = get(id)
         body(&v)
         set(id, v)
+    }
+
+    /// Record whether an alarm's chain is empty after the chamber writes it.
+    static func note(_ config: AlarmConfig) {
+        let empty = config.missions.isEmpty
+        if (get(config.id).dawnGate ?? false) != empty { update(config.id) { $0.dawnGate = empty ? true : nil } }
+    }
+
+    /// Restore empty chains the shared decoder filled with its default.
+    static func restoreDawnGates(in store: AlarmStore) {
+        for c in store.configs where get(c.id).dawnGate == true {
+            if c.missions == AlarmConfig().missions {
+                var e = c
+                e.missions = []
+                store.upsert(e)
+            } else if !c.missions.isEmpty {
+                // Changed elsewhere (another UI): its chain wins.
+                update(c.id) { $0.dawnGate = nil }
+            }
+        }
     }
 
     /// Codes to scan in order for a scan step of this alarm.

@@ -35,6 +35,15 @@ struct CausticLightRenderer {
             let color = p.ringing ? CausticPalette.ember : armed ? CausticPalette.gold : CausticPalette.slate
             let lift = scene.dragLift[p.config.id] ?? 0
             let at = layout.floor(x: 36, linear: p.linear + lift - 1)
+            // Engravings past the floor's edge sit behind the titanium walls.
+            if layout.bench < 0.5 {
+                // The rim where the drum meets the walls (as drawn by the zenith renderer).
+                let H = layout.size.height
+                let rimZ = layout.floor(x: 0, linear: -CausticScene.drumRadius * asin(min(1, H / 2 / CausticScene.drumRadius))).z
+                let top = cam.point(V3(0, 0, rimZ)).y, bottom = cam.point(V3(0, H, rimZ)).y
+                let y = cam.point(at).y
+                if y < top + 2 || y > bottom - 6 { continue }
+            }
             let dialling = scene.draft[p.config.id] != nil
             let size: CGFloat = dialling ? 17 : 12.5
             c.drawProjected(Text(text).font(CausticType.readout(size, weight: armed ? .semibold : .regular)).foregroundColor(color),
@@ -84,7 +93,7 @@ struct CausticLightRenderer {
             let main = d == 0
             cc.drawProjected(Text(t).font(CausticType.readout(main ? 11 : 8.5, weight: main ? .bold : .regular))
                                 .foregroundColor(main ? CausticPalette.gold : CausticPalette.brassLit.opacity(0.8)),
-                             at: layout.floor(x: 78, linear: l), camera: cam, anchor: .leading)
+                             at: layout.floor(x: layout.size.width - 22, linear: l), camera: cam, anchor: .trailing)
         }
     }
 

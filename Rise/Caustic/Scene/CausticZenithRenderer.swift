@@ -185,7 +185,8 @@ struct CausticZenithRenderer {
             let n = simd_cross(f[1] - f[0], f[2] - f[0])
             let l = painter.lambert(simd_dot(n, V3(0, 0, 1)) < 0 ? -n : n)
             let glass = armed
-                ? fire.opacity(0.18 + 0.5 * glowAmount * (0.5 + l * 0.5))
+                // Up close on the bench the crystal thins so the micrometer reads through it.
+                ? fire.opacity((0.18 + 0.5 * glowAmount * (0.5 + l * 0.5)) * (1 - 0.62 * layout.bench))
                 : CausticPalette.slate.opacity(0.10 + 0.22 * l)
             c.fill(path, with: .color(glass))
             c.stroke(path, with: .color((armed ? CausticPalette.gold : CausticPalette.slate).opacity(0.35 + 0.4 * l)), lineWidth: 0.6)
@@ -193,7 +194,7 @@ struct CausticZenithRenderer {
         // Trapped internal light.
         if glowAmount > 0.01 {
             let whole = painter.path(mesh.faces[1]) .union(painter.path(mesh.faces[2]))
-            c.glow(whole, fire, radius: 6, opacity: 0.45 * glowAmount)
+            c.glow(whole, fire, radius: 6, opacity: 0.45 * glowAmount * (1 - 0.5 * layout.bench))
             let (r0, r1) = mesh.ridge
             c.stroke(painter.line(r0, r1), with: .color(CausticPalette.gold.opacity(0.9 * glowAmount)), lineWidth: 1)
         }
@@ -352,7 +353,7 @@ struct CausticZenithRenderer {
             }
         }
         if let e = scene.ember {
-            let left = e.until.timeIntervalSince(now) / 3
+            let left = max(0, min(1, e.until.timeIntervalSince(now) / 3))
             let r = 4.0 + 2 * left
             let path = Path(ellipseIn: CGRect(x: e.point.x - r, y: e.point.y - r, width: r * 2, height: r * 2))
             ctx.glow(path, CausticPalette.ember, radius: 6, opacity: 0.8 * left)

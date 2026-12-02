@@ -133,7 +133,7 @@ struct CausticSlit: View {
             Text(locked == nil ? "BRING YOUR CODE UNDER THE LASER" : "ETCHED").font(CausticType.engraved(9))
                 .projectedLight(locked == nil ? CausticPalette.brassLit : CausticPalette.gold, bloom: 3)
             CausticSlitAperture(rig: rig, locked: locked != nil, mismatch: false)
-                .frame(height: 220)
+                .frame(height: 150)
                 .padding(.horizontal, 24)
             if let locked {
                 CausticDiffractionBars(payload: locked).frame(height: 40).padding(.horizontal, 60)
@@ -198,6 +198,7 @@ struct CausticSlitAperture: View {
                     LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: geo.size.height * 0.22)
                 }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(CausticPalette.ironEdge, lineWidth: 6))
             .overlay(alignment: .trailing) {

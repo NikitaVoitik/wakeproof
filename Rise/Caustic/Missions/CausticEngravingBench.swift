@@ -51,7 +51,7 @@ struct CausticEngravingBench: View {
                     .accessibilityLabel(phrase)
                     .accessibilityValue("\(burned) of \(chars.count) letters")
             }
-            .frame(minHeight: 150)
+            .frame(minHeight: 150, maxHeight: 190)
             .padding(.horizontal, 18)
             .scaleEffect(lowered ? 0.9 : 1)
             .offset(y: lowered ? 40 : 0)

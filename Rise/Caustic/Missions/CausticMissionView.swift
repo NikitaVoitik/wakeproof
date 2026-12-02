@@ -54,8 +54,9 @@ struct CausticMissionView: View {
         .onAppear {
             if DebugScene.is("finale") || DebugScene.is("caustic-finale") { solved(escaped: false) }
             if DebugScene.is("caustic-finale-check") { solved(escaped: false) }
+            if DebugScene.is("finale-escaped") { solved(escaped: true) }
         }
-        .gesture(MagnifyGesture().onEnded { v in
+        .simultaneousGesture(MagnifyGesture().onEnded { v in
             // Pinch out of the beam: back to the chamber (backups keep coming;
             // the ringing prism waits in Ignition Override).
             if v.magnification < 0.7, finale == nil, !shutterHeld { store.pendingMission = nil }

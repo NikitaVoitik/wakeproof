@@ -30,6 +30,11 @@ struct CausticChamberView: View {
             let layout = CausticLayout(scene: scene, tilt: motion.tilt, now: now)
             ZStack {
                 Color.black
+                    // Measured inside the full-bleed stack: the chamber spans the whole glass.
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                        scene.size = size
+                        scene.animate()
+                    }
                 if scene.archiveT.value > 0.001 { archiveWell(layout, now: now) }
                 doors(layout, now: now)
                 instruments(layout)
@@ -45,10 +50,6 @@ struct CausticChamberView: View {
         .preferredColorScheme(.dark)
         .statusBarHidden(store.pendingMission != nil)
         .persistentSystemOverlays(store.pendingMission != nil ? .hidden : .automatic)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-            scene.size = size
-            scene.animate()
-        }
         .onAppear(perform: appear)
         .onDisappear { motion.stop() }
         .onChange(of: store.pendingMission?.id) { _, id in

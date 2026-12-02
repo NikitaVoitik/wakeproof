@@ -193,4 +193,34 @@ final class CausticModelTests: XCTestCase {
         open.count = nil
         XCTAssertTrue(CausticFuse.readout(session: open, now: now)?.hasSuffix("· ∞") ?? false)
     }
+
+    // MARK: Dawn gate (zero-mission prisms)
+
+    @MainActor
+    func testEmptyChainSurvivesTheDecoderDefault() throws {
+        let suite = "caustic.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlarmStore(defaults: defaults)
+        var c = AlarmConfig()
+        c.missions = []
+        store.upsert(c)
+        CausticExtras.note(c)
+        defer { CausticExtras.set(c.id, CausticExtra()) }
+        XCTAssertEqual(CausticExtras.get(c.id).dawnGate, true)
+
+        // The shared decoder turns an empty chain into the default on reload.
+        let reloaded = AlarmStore(defaults: defaults)
+        XCTAssertEqual(reloaded.config(id: c.id)?.missions, AlarmConfig().missions)
+        CausticExtras.restoreDawnGates(in: reloaded)
+        XCTAssertEqual(reloaded.config(id: c.id)?.missions, [])
+
+        // A chain set elsewhere wins and clears the flag.
+        var other = c
+        other.missions = [MissionStep(kind: .shake, difficulty: .hard)]
+        reloaded.upsert(other)
+        CausticExtras.restoreDawnGates(in: reloaded)
+        XCTAssertEqual(reloaded.config(id: c.id)?.missions.count, 1)
+        XCTAssertNil(CausticExtras.get(c.id).dawnGate)
+    }
 }

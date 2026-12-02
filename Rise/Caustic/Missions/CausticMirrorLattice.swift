@@ -36,6 +36,7 @@ struct CausticMirrorLattice: View {
                 let gap = 7.0
                 let cell = (side - gap * Double(m.side - 1)) / Double(m.side)
                 ZStack(alignment: .topLeading) {
+                    Color.clear.frame(width: side, height: side)
                     ForEach(0..<(m.side * m.side), id: \.self) { i in
                         tile(i, cell: cell)
                             .frame(width: cell, height: cell)
@@ -105,6 +106,9 @@ struct CausticMirrorLattice: View {
             try? await Task.sleep(for: .milliseconds(250))
             if Task.isCancelled { return }
         }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "RiseHoldSolved") { return }   // design eval: keep the pattern up
+        #endif
         shutterOpen = false
         showing = false
     }

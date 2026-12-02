@@ -40,7 +40,7 @@ final class CausticMotion {
     func start() {
         guard !running, manager.isDeviceMotionAvailable else { return }
         #if DEBUG
-        if UserDefaults.standard.string(forKey: "RiseCausticTilt") != nil { return }
+        if !(UserDefaults.standard.string(forKey: "RiseCausticTilt") ?? "").isEmpty { return }
         #endif
         running = true
         manager.deviceMotionUpdateInterval = 1.0 / 60

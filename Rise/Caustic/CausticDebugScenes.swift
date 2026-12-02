@@ -7,7 +7,7 @@ enum CausticDebugScenes {
     static let names = [
         "home", "home-empty", "bench", "bench-echo", "bench-sockets", "bench-iris", "turret", "closeup",
         "inscribe", "etch", "obscura", "slit", "loupe", "nap", "create", "delete", "ember", "fuse",
-        "archive", "archive-pop", "mission", "mission-preview", "finale", "emergency", "check",
+        "archive", "archive-pop", "mission", "mission-preview", "finale", "caustic-finale-check", "finale-escaped", "emergency", "check",
     ]
 
     static func apply(scene: CausticScene, store: AlarmStore) {
@@ -19,7 +19,7 @@ enum CausticDebugScenes {
 
         // Missions present on frame 0 (same contract as the shared ContentView).
         switch name {
-        case "mission", "finale", "emergency", "caustic-finale", "caustic-finale-check":
+        case "mission", "finale", "emergency", "caustic-finale", "caustic-finale-check", "finale-escaped":
             if let live { store.pendingMission = PendingMission(configID: live.id, steps: live.missionSteps, startAt: DebugScene.chainStep) }
             else if let target { store.pendingMission = PendingMission(configID: target.id, steps: target.missionSteps, startAt: DebugScene.chainStep, preview: true) }
             scene.missionT.value = 1; scene.missionT.target = 1
@@ -82,7 +82,7 @@ enum CausticDebugScenes {
             case "create":
                 // Long press on empty obsidian: the meniscus rising out of the floor.
                 var c = AlarmConfig()
-                let m = (Int(minute) + 150) % 1440 / 5 * 5
+                let m = (Int(minute) + 210) % 1440 / 5 * 5
                 c.hour = m / 60; c.minute = m % 60; c.weekdays = []; c.missions = []; c.enabled = true
                 scene.embryo = c
                 scene.rise[c.id] = { var s = CausticSpring(0, omega: 9); s.target = 0.7; return s }()

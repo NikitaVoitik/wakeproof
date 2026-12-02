@@ -42,7 +42,7 @@ struct CausticDiffractionScan: View {
                         .allowsHitTesting(false)
                 }
             }
-            .frame(height: 210)
+            .frame(height: 150)
             .padding(.horizontal, 22)
 
             // The diffraction crystal: one glass bar per code, etched in order.
@@ -71,10 +71,13 @@ struct CausticDiffractionScan: View {
             rig.onCode = { payload in receive(payload) }
             await rig.start(scanCodes: true)
             #if DEBUG
-            if let fake = UserDefaults.standard.string(forKey: "RiseFakeScan") {
+            if let fake = UserDefaults.standard.string(forKey: "RiseFakeScan"), !fake.isEmpty {
                 // Simulator: a wrong code first (when one is expected), then the right ones.
                 try? await Task.sleep(for: .milliseconds(900))
-                if !codes.isEmpty { rig.simulate(payload: "WRONG-" + fake); try? await Task.sleep(for: .milliseconds(1400)) }
+                if !codes.isEmpty, !UserDefaults.standard.bool(forKey: "RiseHoldSolved") {
+                    // Plain scene: a different code keeps arriving (the crimson state).
+                    while !Task.isCancelled { rig.simulate(payload: "WRONG-" + fake); try? await Task.sleep(for: .milliseconds(950)) }
+                }
                 for c in (codes.isEmpty ? [fake] : codes) {
                     rig.simulate(payload: c)
                     try? await Task.sleep(for: .milliseconds(1500))
@@ -115,6 +118,9 @@ struct CausticDiffractionScan: View {
                 withAnimation(.easeOut(duration: 0.35)) { clear = true }
                 rig.stop()
                 try? await Task.sleep(for: .milliseconds(650))
+                #if DEBUG
+                if UserDefaults.standard.bool(forKey: "RiseHoldSolved") { return }
+                #endif
                 onComplete()
             }
         }
