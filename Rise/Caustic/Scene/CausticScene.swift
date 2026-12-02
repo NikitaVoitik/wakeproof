@@ -134,7 +134,6 @@ final class CausticScene {
 
     init(store: AlarmStore) {
         self.store = store
-        CausticExtras.restoreDawnGates(in: store)
         let now = Date()
         let parts = Calendar.current.dateComponents([.hour, .minute], from: now)
         let nowMinute = Double((parts.hour ?? 0) * 60 + (parts.minute ?? 0))
@@ -230,7 +229,6 @@ final class CausticScene {
         guard var c = store.config(id: id) else { return }
         body(&c)
         store.upsert(c)
-        CausticExtras.note(c)
         scheduleSync()
     }
 

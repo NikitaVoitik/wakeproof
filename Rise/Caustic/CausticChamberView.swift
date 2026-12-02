@@ -94,7 +94,14 @@ struct CausticChamberView: View {
         d.floorX = Float(inset - reach * 760)...Float(W - inset + reach * 1000)
         d.drumCentre = F2(Float(H / 2), Float(-layout.depth - R))
         d.drumRadius = Float(R)
-        let lim = Float(layout.arcLimit + 24)
+        // On the bench the stone runs on past the walls and dissolves into black
+        // with distance (no horizon line); the overview keeps the drum's arc.
+        let reachArc = layout.bench * (1 - scene.missionT.value)
+        let lim = Float(max(layout.arcLimit + 24, reachArc * 760))
+        if reachArc > 0.01 {
+            let c = layout.benchOrigin
+            d.fog = F4(Float(c.x + layout.pan), Float(c.y - 20), Float(230 + (1 - reachArc) * 2400), 230)
+        }
         d.floorArc = -lim...lim
         // Minute of day along the arc (the circadian wash follows the manifold).
         let base = layout.manifold.position(layout.scroll)
@@ -157,14 +164,14 @@ struct CausticChamberView: View {
                         scene.animate()
                     }, onReturn: {
                         let phrase = scene.etchDraft.trimmingCharacters(in: .whitespaces)
-                        CausticExtras.update(id) { $0.phrase = phrase.isEmpty ? nil : phrase }
+                        scene.edit(id) { $0.typingPhrase = phrase.isEmpty ? nil : phrase }
                         CausticHaptics.shared.crystalSwell(steps: 2)
                         scene.setFocus(.closeUp(i))
                     })
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
                 }
-                .onAppear { scene.etchDraft = CausticExtras.get(id).phrase ?? "" }
+                .onAppear { scene.etchDraft = store.config(id: id)?.typingPhrase ?? "" }
             case .obscura(let i):
                 CausticObscura(onPlate: { image in
                     Task {
@@ -182,9 +189,7 @@ struct CausticChamberView: View {
                     guard let c = store.config(id: id) else { return }
                     if c.missions.indices.contains(i), c.missions[i].difficulty == .hard, let first = c.scanPayload, first != payload {
                         // Hard: further codes join the sequence (up to 3).
-                        CausticExtras.update(id) { e in
-                            if !e.extraCodes.contains(payload) { e.extraCodes = Array((e.extraCodes + [payload]).suffix(2)) }
-                        }
+                        scene.edit(id) { $0.addScanCode(payload) }
                     } else {
                         scene.edit(id) { $0.scanPayload = payload; if $0.missions[i].difficulty == .easy { $0.missions[i].difficulty = .normal } }
                     }

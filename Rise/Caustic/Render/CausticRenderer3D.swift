@@ -16,6 +16,7 @@ private struct FrameU {
     var post: F4
     var loupe: F4
     var arc: F4
+    var fog: F4
 }
 
 private struct ItemU {
@@ -66,6 +67,11 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
     private let queue: MTLCommandQueue
     private var meshOpaque: MTLRenderPipelineState!
     private var meshGlass: MTLRenderPipelineState!
+    // Single-sample twins for the half-resolution "behind the glass" pre-pass.
+    private var floorPipe1: MTLRenderPipelineState!
+    private var meshOpaque1: MTLRenderPipelineState!
+    private var lineInk1: MTLRenderPipelineState!
+    private var textInk1: MTLRenderPipelineState!
     private var floorPipe: MTLRenderPipelineState!
     private var lineLight: MTLRenderPipelineState!
     private var lineInk: MTLRenderPipelineState!
@@ -85,6 +91,11 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
     private var msaa: MTLTexture?
     private var depth: MTLTexture?
     private var hdr: MTLTexture?
+    /// The opaque scene (floor, metal, stone, engraving) at half resolution:
+    /// what refracting crystal sees behind itself.
+    private var behind: MTLTexture?
+    private var behindDepth: MTLTexture?
+    private var dummy: MTLTexture?
     private var bloom: [MTLTexture] = []
     private var targetSize: CGSize = .zero
 
@@ -137,6 +148,13 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         down = try pipe("c3d_fullscreenVertex", "c3d_bloomDown", samples: 1, depth: false)
         up = try pipe("c3d_fullscreenVertex", "c3d_bloomUp", samples: 1, depth: false, blend: add)
         compositePipe = try pipe("c3d_fullscreenVertex", "c3d_composite", format: .bgra8Unorm_srgb, samples: 1, depth: false)
+        floorPipe1 = try pipe("c3d_floorVertex", "c3d_floorFragment", samples: 1)
+        meshOpaque1 = try pipe("c3d_meshVertex", "c3d_meshFragment", samples: 1, blend: alpha)
+        lineInk1 = try pipe("c3d_lineVertex", "c3d_lineInkFragment", samples: 1, blend: alpha)
+        textInk1 = try pipe("c3d_textVertex", "c3d_textInkFragment", samples: 1, blend: alpha)
+        let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 1, height: 1, mipmapped: false)
+        dd.usage = [.shaderRead]
+        dummy = device.makeTexture(descriptor: dd)
 
         let dw = MTLDepthStencilDescriptor()
         dw.depthCompareFunction = .lessEqual
@@ -179,6 +197,15 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         r.usage = [.renderTarget, .shaderRead]
         r.storageMode = .private
         hdr = device.makeTexture(descriptor: r)
+        let bw = max(1, w / 2), bh = max(1, h / 2)
+        let bt = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: bw, height: bh, mipmapped: false)
+        bt.usage = [.renderTarget, .shaderRead]
+        bt.storageMode = .private
+        behind = device.makeTexture(descriptor: bt)
+        let bd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: bw, height: bh, mipmapped: false)
+        bd.usage = .renderTarget
+        bd.storageMode = transient
+        behindDepth = device.makeTexture(descriptor: bd)
         bloom = (1...4).compactMap { i in
             let b = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: max(1, w >> i), height: max(1, h >> i), mipmapped: false)
             b.usage = [.renderTarget, .shaderRead]
@@ -254,7 +281,8 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             doors: F4(l.doors.x, l.doors.y, -Float(CausticScene.depth) - 200, 0),
             post: F4(l.bloom, 0, l.loupeStrength, Float(max(l.minutes.count, 1))),
             loupe: l.loupe,
-            arc: F4(l.floorX.lowerBound, l.floorX.upperBound, l.floorArc.lowerBound, l.floorArc.upperBound))
+            arc: F4(l.floorX.lowerBound, l.floorX.upperBound, l.floorArc.lowerBound, l.floorArc.upperBound),
+            fog: l.fog)
         frame.heat.w = Float(min(l.lights.count, 8))
 
         var lights = l.lights.prefix(8).map { LightU(pos: F4($0.position, $0.radius), color: F4($0.color, 0)) }
@@ -267,22 +295,6 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         if shadows.isEmpty { shadows = [ShadowU(seg: .zero, p: .zero)] }
         var minutes = l.minutes.isEmpty ? [Float(0)] : l.minutes
 
-        // Scene pass.
-        let rp = MTLRenderPassDescriptor()
-        rp.colorAttachments[0].texture = msaa
-        rp.colorAttachments[0].resolveTexture = hdr
-        rp.colorAttachments[0].loadAction = .clear
-        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
-        rp.colorAttachments[0].storeAction = .multisampleResolve
-        rp.depthAttachment.texture = depth
-        rp.depthAttachment.loadAction = .clear
-        rp.depthAttachment.clearDepth = 1
-        rp.depthAttachment.storeAction = .dontCare
-        guard let enc = cmd.makeRenderCommandEncoder(descriptor: rp) else { return }
-        enc.setVertexBytes(&frame, length: MemoryLayout<FrameU>.stride, index: 1)
-        enc.setFragmentBytes(&frame, length: MemoryLayout<FrameU>.stride, index: 1)
-        lights.withUnsafeBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 3) }
-
         func itemU(_ it: CausticDrawList.Item, doors: Float = 1) -> ItemU {
             let m = it.model
             var nm = simd_transpose(simd_inverse(m))
@@ -290,48 +302,66 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             let mat = it.material
             return ItemU(model: m, normalM: nm, base: F4(mat.base, mat.opacity), emission: F4(mat.emission, mat.glow),
                          params: F4(mat.kind.rawValue, mat.roughness, mat.metallic, mat.brushed),
-                         params2: F4(mat.knurl, it.alpha, doors, 0))
+                         params2: F4(mat.knurl, it.alpha, doors, mat.smoke))
         }
-
-        // 1. Floor.
-        if l.drawFloor, let (fb, fc) = floor(l) {
-            enc.setRenderPipelineState(floorPipe)
-            enc.setDepthStencilState(depthWrite)
-            enc.setCullMode(.none)
-            sources.withUnsafeBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 4) }
-            shadows.withUnsafeBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 5) }
-            minutes.withUnsafeMutableBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 6) }
-            enc.setVertexBuffer(fb, offset: 0, index: 0)
-            for side: Float in (l.doors.x > 0 ? [-1, 1] : [0]) {
-                var u = ItemU(model: CausticMatrix.translate(V3(Double(side * l.doors.x), 0, 0)), normalM: matrix_identity_float4x4,
-                              base: .zero, emission: .zero, params: .zero, params2: .zero)
-                enc.setVertexBytes(&u, length: MemoryLayout<ItemU>.stride, index: 2)
-                enc.setFragmentBytes(&u, length: MemoryLayout<ItemU>.stride, index: 2)
-                if side == 0 {
-                    enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: fc)
-                } else {
-                    // Each shutter door is the half of the floor on its side of the split.
-                    let mid = V3(Double(l.doors.y), Double(l.drumCentre.x), -CausticScene.depth)
-                    let s0 = Float(l.camera.point(mid).x), s1 = Float(l.camera.point(mid + V3(Double(l.doors.x), 0, 0)).x)
-                    let edge = Int(((s0 + side * (s1 - s0)) * scale).rounded())
-                    let W = Int(px.width)
-                    let r = side < 0
-                        ? MTLScissorRect(x: 0, y: 0, width: max(0, min(W, edge)), height: Int(px.height))
-                        : MTLScissorRect(x: max(0, min(W, edge)), y: 0, width: max(0, W - max(0, min(W, edge))), height: Int(px.height))
-                    if r.width > 0 {
-                        enc.setScissorRect(r)
-                        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: fc)
-                    }
-                }
-            }
-            enc.setScissorRect(MTLScissorRect(x: 0, y: 0, width: Int(px.width), height: Int(px.height)))
-        }
-
         // Dynamic vertex buffer.
         let dyn: MTLBuffer? = l.dynamic.verts.isEmpty ? nil :
             device.makeBuffer(bytes: l.dynamic.verts, length: l.dynamic.verts.count * MemoryLayout<CausticVertex>.stride)
+        let atlas = CausticGlyphAtlas.shared.texture
+        let hasGlass = l.items.contains { $0.material.kind == .glass }
 
-        func drawItem(_ it: CausticDrawList.Item) {
+        /// Floor, opaque PBR meshes and engraved ink into `enc` (shared by the
+        /// main 4× MSAA pass and the half-resolution pre-pass behind the glass).
+        func encodeOpaque(_ enc: MTLRenderCommandEncoder, pre: Bool, pxScale: Float, pxW: Int, pxH: Int) {
+            enc.setVertexBytes(&frame, length: MemoryLayout<FrameU>.stride, index: 1)
+            enc.setFragmentBytes(&frame, length: MemoryLayout<FrameU>.stride, index: 1)
+            lights.withUnsafeBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 3) }
+            if let t = pre ? dummy : behind { enc.setFragmentTexture(t, index: 0) }
+            // 1. Floor.
+            if l.drawFloor, let (fb, fc) = floor(l) {
+                enc.setRenderPipelineState(pre ? floorPipe1 : floorPipe)
+                enc.setDepthStencilState(depthWrite)
+                enc.setCullMode(.none)
+                sources.withUnsafeBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 4) }
+                shadows.withUnsafeBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 5) }
+                minutes.withUnsafeMutableBytes { enc.setFragmentBytes($0.baseAddress!, length: $0.count, index: 6) }
+                enc.setVertexBuffer(fb, offset: 0, index: 0)
+                for side: Float in (l.doors.x > 0 ? [-1, 1] : [0]) {
+                    var u = ItemU(model: CausticMatrix.translate(V3(Double(side * l.doors.x), 0, 0)), normalM: matrix_identity_float4x4,
+                                  base: .zero, emission: .zero, params: .zero, params2: .zero)
+                    enc.setVertexBytes(&u, length: MemoryLayout<ItemU>.stride, index: 2)
+                    enc.setFragmentBytes(&u, length: MemoryLayout<ItemU>.stride, index: 2)
+                    if side == 0 {
+                        enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: fc)
+                    } else {
+                        // Each shutter door is the half of the floor on its side of the split.
+                        let mid = V3(Double(l.doors.y), Double(l.drumCentre.x), -CausticScene.depth)
+                        let s0 = Float(l.camera.point(mid).x), s1 = Float(l.camera.point(mid + V3(Double(l.doors.x), 0, 0)).x)
+                        let edge = Int(((s0 + side * (s1 - s0)) * pxScale).rounded())
+                        let r = side < 0
+                            ? MTLScissorRect(x: 0, y: 0, width: max(0, min(pxW, edge)), height: pxH)
+                            : MTLScissorRect(x: max(0, min(pxW, edge)), y: 0, width: max(0, pxW - max(0, min(pxW, edge))), height: pxH)
+                        if r.width > 0 {
+                            enc.setScissorRect(r)
+                            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: fc)
+                        }
+                    }
+                }
+                enc.setScissorRect(MTLScissorRect(x: 0, y: 0, width: pxW, height: pxH))
+            }
+            // 2. Opaque meshes (front-to-back is not needed with a depth buffer).
+            enc.setRenderPipelineState(pre ? meshOpaque1 : meshOpaque)
+            enc.setDepthStencilState(depthWrite)
+            enc.setCullMode(.back)
+            enc.setFrontFacing(.counterClockwise)
+            for it in l.items where it.material.kind != .glass { drawItem(enc, it) }
+            // 3. Engraved typography and ink grooves.
+            enc.setCullMode(.none)
+            enc.setDepthStencilState(depthTest)
+            drawLines(enc, l.inkLines, pre ? lineInk1 : lineInk)
+            drawText(enc, l.inkText, pre ? textInk1 : textInk)
+        }
+        func drawItem(_ enc: MTLRenderCommandEncoder, _ it: CausticDrawList.Item) {
             var u = itemU(it, doors: it.doors)
             enc.setVertexBytes(&u, length: MemoryLayout<ItemU>.stride, index: 2)
             enc.setFragmentBytes(&u, length: MemoryLayout<ItemU>.stride, index: 2)
@@ -346,33 +376,51 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
                 enc.drawPrimitives(type: .triangle, vertexStart: r.lowerBound, vertexCount: r.count)
             }
         }
-
-        // 2. Opaque meshes (front-to-back is not needed with a depth buffer).
-        enc.setRenderPipelineState(meshOpaque)
-        enc.setDepthStencilState(depthWrite)
-        enc.setCullMode(.back)
-        enc.setFrontFacing(.counterClockwise)
-        for it in l.items where it.material.kind != .glass { drawItem(it) }
-
-        // 3. Engraved typography and ink grooves.
-        let atlas = CausticGlyphAtlas.shared.texture
-        func drawLines(_ v: [CausticDrawList.LineVertex], _ p: MTLRenderPipelineState) {
+        func drawLines(_ enc: MTLRenderCommandEncoder, _ v: [CausticDrawList.LineVertex], _ p: MTLRenderPipelineState) {
             guard !v.isEmpty, let b = device.makeBuffer(bytes: v, length: v.count * MemoryLayout<CausticDrawList.LineVertex>.stride) else { return }
             enc.setRenderPipelineState(p)
             enc.setVertexBuffer(b, offset: 0, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
         }
-        func drawText(_ v: [CausticDrawList.TextVertex], _ p: MTLRenderPipelineState) {
+        func drawText(_ enc: MTLRenderCommandEncoder, _ v: [CausticDrawList.TextVertex], _ p: MTLRenderPipelineState) {
             guard !v.isEmpty, let atlas, let b = device.makeBuffer(bytes: v, length: v.count * MemoryLayout<CausticDrawList.TextVertex>.stride) else { return }
             enc.setRenderPipelineState(p)
             enc.setVertexBuffer(b, offset: 0, index: 0)
             enc.setFragmentTexture(atlas, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: v.count)
         }
-        enc.setCullMode(.none)
-        enc.setDepthStencilState(depthTest)
-        drawLines(l.inkLines, lineInk)
-        drawText(l.inkText, textInk)
+
+        // 0. Pre-pass: the opaque scene at half resolution, for refraction.
+        if hasGlass, let behind, let behindDepth {
+            let bp = MTLRenderPassDescriptor()
+            bp.colorAttachments[0].texture = behind
+            bp.colorAttachments[0].loadAction = .clear
+            bp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+            bp.colorAttachments[0].storeAction = .store
+            bp.depthAttachment.texture = behindDepth
+            bp.depthAttachment.loadAction = .clear
+            bp.depthAttachment.clearDepth = 1
+            bp.depthAttachment.storeAction = .dontCare
+            if let e = cmd.makeRenderCommandEncoder(descriptor: bp) {
+                encodeOpaque(e, pre: true, pxScale: scale / 2, pxW: behind.width, pxH: behind.height)
+                e.endEncoding()
+            }
+        }
+
+        // Scene pass.
+        let rp = MTLRenderPassDescriptor()
+        rp.colorAttachments[0].texture = msaa
+        rp.colorAttachments[0].resolveTexture = hdr
+        rp.colorAttachments[0].loadAction = .clear
+        rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        rp.colorAttachments[0].storeAction = .multisampleResolve
+        rp.depthAttachment.texture = depth
+        rp.depthAttachment.loadAction = .clear
+        rp.depthAttachment.clearDepth = 1
+        rp.depthAttachment.storeAction = .dontCare
+        guard let enc = cmd.makeRenderCommandEncoder(descriptor: rp) else { return }
+        encodeOpaque(enc, pre: false, pxScale: scale, pxW: Int(px.width), pxH: Int(px.height))
+        enc.setFragmentTexture(hasGlass ? behind : dummy, index: 0)
 
         // 4. Transmissive crystal, far → near, inner faces then outer faces.
         let eye = l.camera.eye.f
@@ -384,16 +432,16 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         enc.setDepthStencilState(depthTest)
         for it in glass {
             enc.setCullMode(.front)
-            drawItem(it)
+            drawItem(enc, it)
             enc.setCullMode(.back)
-            drawItem(it)
+            drawItem(enc, it)
         }
 
         // 5. Projected light.
         enc.setCullMode(.none)
         enc.setDepthStencilState(depthTest)
-        drawLines(l.lightLines, lineLight)
-        drawText(l.lightText, textLight)
+        drawLines(enc, l.lightLines, lineLight)
+        drawText(enc, l.lightText, textLight)
         enc.endEncoding()
 
         // Bloom pyramid.

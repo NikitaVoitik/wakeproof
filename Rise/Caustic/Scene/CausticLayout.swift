@@ -97,8 +97,15 @@ struct CausticLayout {
             // Dip onto the stone plinth in front of the prism (label / etching).
             var dip = pose
             dip.pitch = pose.pitch - 6
-            dip.focus = pose.focus + V3(0, 70, 0)
-            dip.zoom = pose.zoom * 1.25
+            // Centre a point 70 below the plinth so the stone, its letters and the
+            // overhead laser sit in the open upper viewport above the keyboard.
+            if case .inscribe = scene.focus {
+                dip.focus = V3(pose.focus.x, benchOrigin.y + CausticBenchStation.plinthDY + 90, pose.focus.z)
+                dip.zoom = pose.zoom * 1.55
+            } else {
+                dip.focus = pose.focus + V3(0, 70, 0)
+                dip.zoom = pose.zoom * 1.25
+            }
             pose = CausticPose.mix(pose, dip, scene.dipT.value)
         }
         if scene.closeT.value > 0.0001 {
@@ -118,12 +125,10 @@ struct CausticLayout {
             pose = CausticPose.mix(pose, well, archive)
         }
         if scene.missionT.value > 0.0001 {
-            var m = pose
-            m.pitch = 52
-            m.focus = benchOrigin + V3(0, -40, 0)
-            m.eyeDistance = 700
-            m.planeDistance = 40
-            pose = CausticPose.mix(pose, m, scene.missionT.value)
+            // Live mornings frame the chamber head-on: the shell reads as a recessed
+            // perimeter bevel around a black interior — no pitched wall slab behind
+            // the directive text or the mission instrument.
+            pose = CausticPose.mix(pose, zen, scene.missionT.value)
         }
         camera = pose.camera(size: size, tilt: tilt)
 
@@ -266,8 +271,8 @@ enum CausticBenchStation: CaseIterable {
     static let irisRail: ClosedRange<Double> = 500...660
     static let frontMirrorDX = -134.0
     static func rearMirrorDX(gap: Double) -> Double { frontMirrorDX - 40 - (gap - 1) * 28 }
-    static let flintDX = -122.0
-    static let flintDY = 112.0
+    static let flintDX = -96.0
+    static let flintDY = 52.0
     static let plinthDY = 150.0
     static let bridgeDY = -100.0
     static let panRange: ClosedRange<Double> = -260...620

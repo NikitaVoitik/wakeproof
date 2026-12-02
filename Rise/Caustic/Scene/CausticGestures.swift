@@ -461,7 +461,7 @@ extension CausticScene {
             ignitionFlash.value = 1; ignitionFlash.target = 0
             AlarmScheduler.beginMission(configID: id)
         case .ember:
-            if let e = ember { store.upsert(e.config); CausticExtras.note(e.config); tip[e.config.id] = CausticSpring(e.config.enabled ? 0 : 1, omega: 13); ember = nil; CausticHaptics.shared.recondense(); scheduleSync() }
+            if let e = ember { store.upsert(e.config); tip[e.config.id] = CausticSpring(e.config.enabled ? 0 : 1, omega: 13); ember = nil; CausticHaptics.shared.recondense(); scheduleSync() }
         case .floor:
             if gesture.longPressed, let e = embryo {
                 commitEmbryo(e)
@@ -723,7 +723,6 @@ extension CausticScene {
         if let m = draft[c.id] { c.hour = m / 60; c.minute = m % 60; draft[c.id] = nil }
         embryo = nil
         store.upsert(c)
-        CausticExtras.note(c)
         CausticHaptics.shared.uprightClick()
         heat.target = 0
         scheduleSync(requestAuthorization: true)
@@ -778,14 +777,25 @@ extension CausticScene {
         strum(id, stringIndexAt: { k in Double(layout.camera.point(layout.floor(x: layout.stringX[k], linear: prism.linear, lift: 14)).x) }, p: p)
     }
 
+    /// Screen x of each Day-String where it crosses the brass bridge crest —
+    /// exactly the point drawn under the finger.
+    func bridgeStringXs(layout: CausticLayout) -> [Double] {
+        let r = CausticBenchRenderer(layout: layout, scene: self, now: Date())
+        return (0..<7).map { k in
+            let dx = (layout.stringX[k] - layout.benchOrigin.x) / max(layout.bench, 0.01)
+            return Double(layout.camera.point(r.at(dx, CausticBenchStation.bridgeDY, r.bridgeLift(dx))).x)
+        }
+    }
+
     private func strumBench(_ p: CGPoint, layout: CausticLayout) {
         guard case .bench(let id) = mode else { return }
-        strum(id, stringIndexAt: { k in Double(layout.camera.point(V3(layout.stringX[k], layout.benchOrigin.y + 36, -layout.depth)).x) }, p: p)
+        let xs = bridgeStringXs(layout: layout)
+        strum(id, stringIndexAt: { xs[$0] }, p: p)
     }
 
     private func pluckBench(_ p: CGPoint, layout: CausticLayout) {
         guard case .bench(let id) = mode else { return }
-        let xs = (0..<7).map { Double(layout.camera.point(V3(layout.stringX[$0], layout.benchOrigin.y + 36, -layout.depth)).x) }
+        let xs = bridgeStringXs(layout: layout)
         let k = (0..<7).min { abs(xs[$0] - Double(p.x)) < abs(xs[$1] - Double(p.x)) }!
         pluck(id, k)
     }
@@ -899,9 +909,12 @@ extension CausticScene {
     private func fireTest() {
         CausticHaptics.shared.magneticClack()
         fuseEnd = Date().addingTimeInterval(10)
-        Task {
+        // Test the alarm on the bench: its own label, chain and configID.
+        var tested: AlarmConfig?
+        if case .bench(let id) = mode { tested = config(id) }
+        Task { [tested] in
             await AlarmScheduler.requestAuthorization()
-            try? await AlarmScheduler.scheduleTestAlarm(in: 10)
+            try? await AlarmScheduler.scheduleTestAlarm(for: tested, in: 10)
         }
         heartbeatTask?.cancel()
         heartbeatTask = Task { [weak self] in

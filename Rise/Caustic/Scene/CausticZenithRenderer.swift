@@ -238,6 +238,30 @@ struct CausticZenithRenderer {
     }
 
     @discardableResult
+    /// Fine graduated brass ring lying on the stone with 72 ticks and four
+    /// cardinal marks (the one-off's "next occurrence" compass).
+    private func compassHalo(_ centre: simd_float4x4, radius R: Double, armed: Bool, _ d: inout CausticDrawList, alpha: Double) {
+        guard alpha > 0.01 else { return }
+        let r = Float(R), w: Float = 4.2, a = Float(alpha)
+        let rise = Float(alpha)
+        d.mesh(centre * CausticMatrix.scale(F3(1, 1, rise)), .brass(polish: 0.26, brushed: 0.85), alpha: a) {
+            $0.lathe([(r - w, 0), (r, 0), (r, 1.6), (r - 0.6, 2.2), (r - w + 0.6, 2.2), (r - w, 1.6), (r - w, 0)], segments: 120)
+        }
+        func world(_ ang: Double, _ rr: Double, _ z: Double) -> V3 {
+            let p = centre * F4(Float(cos(ang) * rr), Float(sin(ang) * rr), Float(z), 1)
+            return V3(Double(p.x), Double(p.y), Double(p.z))
+        }
+        for k in 0..<72 {
+            let ang = Double(k) / 72 * 2 * .pi - .pi / 2
+            let cardinal = k % 18 == 0, major = k % 6 == 0
+            let r0 = R - Double(w) + 0.6, r1 = cardinal ? R + 5 : (major ? R - 1.2 : R - 2.2)
+            d.line([world(ang, r0, 2.25 * Double(rise)), world(ang, r1, 2.25 * Double(rise))],
+                   width: cardinal ? 1.1 : (major ? 0.6 : 0.35),
+                   color: cardinal && armed ? CausticLight.gold * 1.2 : F3(0.004, 0.004, 0.005),
+                   alpha: a, ink: !(cardinal && armed), soft: 0.3)
+        }
+    }
+
     func drawPrism(_ prism: CausticLayout.Prism, _ d: inout CausticDrawList, alpha: Double) -> (Double, CausticDrawList.PointLight)? {
         let (base, lin) = prismFrame(prism)
         let L = prism.x1 - prism.x0
@@ -252,18 +276,29 @@ struct CausticZenithRenderer {
         let mat: CausticMaterial = prism.armed
             ? .crystal(fire: fire, glow: Float(0.25 + 1.05 * glowAmount) * (prism.ringing ? 1.6 : 1), opacity: 0.5)
             : .smoked(opacity: 0.55)
-        d.mesh(model, mat, alpha: Float(alpha)) { $0.prism(length: Float(L), halfBase: Float(hb), height: Float(h), chamfer: Float(max(1.0, hb * 0.16))) }
+        d.mesh(model, mat, alpha: Float(alpha)) { $0.prism(length: Float(L), halfBase: Float(hb), height: Float(h), chamfer: Float(max(1.2, hb * 0.34))) }
         // Brass end clamps seat the bar on the stone.
         for x in [0.0, L] {
             d.mesh(base, .brass(polish: 0.3, brushed: 0.5), alpha: Float(alpha)) { b in
                 b.box(F3(Float(x), 0, 2.2), F3(1.6, Float(hb) + 1.6, 2.2), chamfer: 0.5)
             }
         }
+        // One-off: a brushed-brass compass halo rises around the prism's base.
+        if prism.config.weekdays.isEmpty, !prism.config.isQuick {
+            compassHalo(base * CausticMatrix.translate(V3(L / 2, 0, 0)),
+                        radius: (L / 2 + 14) * (1 - u) + 108 * u, armed: prism.armed, &d, alpha: alpha * prism.rise.clamped(0, 1))
+        }
+
         // Glowing ridge line (trapped light running along the apex).
         let ridgeA = (model * F4(0, 0, Float(h) - 0.6, 1)), ridgeB = (model * F4(Float(L), 0, Float(h) - 0.6, 1))
         if glowAmount > 0.01 {
             d.line([V3(Double(ridgeA.x), Double(ridgeA.y), Double(ridgeA.z)), V3(Double(ridgeB.x), Double(ridgeB.y), Double(ridgeB.z))],
                    width: 0.9, color: CausticLight.gold * 0.9, alpha: Float(alpha * glowAmount), soft: 1.5)
+            // The refracted beam core trapped inside the body, seen through the front facet.
+            let inset = min(L * 0.08, 6)
+            let coreA = model * F4(Float(inset), 0, Float(h * 0.34), 1), coreB = model * F4(Float(L - inset), 0, Float(h * 0.34), 1)
+            d.line([V3(Double(coreA.x), Double(coreA.y), Double(coreA.z)), V3(Double(coreB.x), Double(coreB.y), Double(coreB.z))],
+                   width: Float(1.1 + h * 0.02), color: fire * 0.75, alpha: Float(alpha * glowAmount), soft: 2.2)
         }
 
         // Floor optics: the crystal's caustic, contact and cast shadows.

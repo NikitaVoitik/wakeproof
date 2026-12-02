@@ -396,11 +396,6 @@ enum AlarmScheduler {
         _ = try await manager.schedule(id: testAlarmID, configuration: configuration)
     }
 
-    @available(*, deprecated, message: "Test the alarm you're on: scheduleTestAlarm(for:in:).")
-    static func scheduleTestAlarm(in seconds: TimeInterval = 10) async throws {
-        try await scheduleTestAlarm(for: nil, in: seconds)
-    }
-
     /// What the system shows for a test alarm (pure, for tests).
     static func testAlarmRequest(for config: AlarmConfig?) -> (title: String, button: String, metadata: RiseMetadata) {
         guard let config else {

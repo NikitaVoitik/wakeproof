@@ -1,15 +1,17 @@
 import CoreText
 import Metal
 import UIKit
+import simd
 
-/// Signed-distance-field typography engine (§7.4). Every glyph the chamber
-/// shows is rasterised once from its CoreText outline at 4× supersampling, run
-/// through an exact Euclidean distance transform (Felzenszwalb–Huttenlocher)
-/// inside and outside the outline, and stored as an 8-bit signed distance in a
-/// shared atlas. The scene shader then reconstructs razor-sharp edges at any
-/// magnification and builds the projected-light halo, the chromatic fringe and
-/// the engraved groove from the same distance — text is light and stone, never
-/// a UI label.
+/// Multi-channel signed-distance-field typography engine (§7.4). Every glyph
+/// the chamber shows is built once from its exact CoreText outline
+/// (`CTFontCreatePathForGlyph`): contours are split at sharp corners
+/// (|t0 × t1| > sin 3°), each spline between corners is edge-coloured
+/// cyclically (cyan / magenta / yellow), and a Metal compute kernel writes the
+/// signed pseudo-distance to the nearest edge of each colour into R, G, B and
+/// the true Euclidean signed distance into A. The scene shader reconstructs the
+/// razor edge (sharp corners preserved) from median(R, G, B) and drives the soft
+/// projected-light halo from A — text is light and stone, never a UI label.
 ///
 /// Glyphs are added on demand (user labels may use any script), so the atlas is
 /// a growing shelf-packed texture uploaded region by region.
@@ -37,13 +39,17 @@ final class CausticGlyphAtlas {
     private var glyphs: [Int: [Character: Glyph]] = [:]
     private var penX = 0, penY = 0, rowHeight = 0
     private let fonts: [CTFont]
+    private let queue: MTLCommandQueue?
+    private let kernel: MTLComputePipelineState?
 
     private init() {
         let device = MTLCreateSystemDefaultDevice()
-        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: Self.size, height: Self.size, mipmapped: false)
-        desc.usage = [.shaderRead]
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: Self.size, height: Self.size, mipmapped: false)
+        desc.usage = [.shaderRead, .shaderWrite]
         desc.storageMode = .shared
         texture = device?.makeTexture(descriptor: desc)
+        queue = device?.makeCommandQueue()
+        kernel = (try? device?.makeDefaultLibrary()?.makeFunction(name: "c3d_msdfGlyph")).flatMap { f in f.flatMap { try? device?.makeComputePipelineState(function: $0) } }
         let readout = UIFont.monospacedSystemFont(ofSize: Self.em, weight: .medium)
         let engraved = UIFont.systemFont(ofSize: Self.em, weight: .semibold, width: .expanded)
         fonts = [readout as CTFont, engraved as CTFont]
@@ -71,18 +77,18 @@ final class CausticGlyphAtlas {
     }
 
     private var cacheKey: String {
-        "v1-\(Self.em)-\(Self.spread)-\(Self.size)-\(ProcessInfo.processInfo.operatingSystemVersionString)"
+        "msdf2-\(Self.em)-\(Self.spread)-\(Self.size)-\(ProcessInfo.processInfo.operatingSystemVersionString)"
     }
 
     private func restore() {
         guard let url = cacheURL, let texture, let data = try? Data(contentsOf: url), data.count > 8 else { return }
         let headerLen = data.prefix(8).withUnsafeBytes { Int($0.loadUnaligned(as: UInt64.self)) }
-        let pixels = Self.size * Self.size
+        let pixels = Self.size * Self.size * 4
         guard data.count == 8 + headerLen + pixels,
               let stored = try? JSONDecoder().decode(Stored.self, from: data.subdata(in: 8..<(8 + headerLen))),
               stored.key == cacheKey else { return }
         data.subdata(in: (8 + headerLen)..<data.count).withUnsafeBytes { buf in
-            texture.replace(region: MTLRegionMake2D(0, 0, Self.size, Self.size), mipmapLevel: 0, withBytes: buf.baseAddress!, bytesPerRow: Self.size)
+            texture.replace(region: MTLRegionMake2D(0, 0, Self.size, Self.size), mipmapLevel: 0, withBytes: buf.baseAddress!, bytesPerRow: Self.size * 4)
         }
         penX = stored.penX; penY = stored.penY; rowHeight = stored.rowHeight
         for (face, table) in stored.glyphs.enumerated() {
@@ -102,8 +108,8 @@ final class CausticGlyphAtlas {
         DispatchQueue.main.async { [weak self] in
             guard let self, let url = self.cacheURL, let texture = self.texture else { return }
             self.persistPending = false
-            var pixels = [UInt8](repeating: 0, count: Self.size * Self.size)
-            texture.getBytes(&pixels, bytesPerRow: Self.size, from: MTLRegionMake2D(0, 0, Self.size, Self.size), mipmapLevel: 0)
+            var pixels = [UInt8](repeating: 0, count: Self.size * Self.size * 4)
+            texture.getBytes(&pixels, bytesPerRow: Self.size * 4, from: MTLRegionMake2D(0, 0, Self.size, Self.size), mipmapLevel: 0)
             let tables = [0, 1].map { face in
                 Dictionary(uniqueKeysWithValues: (self.glyphs[face] ?? [:]).map { (k, g) in
                     (String(k), [g.uv.x, g.uv.y, g.uv.z, g.uv.w, g.quad.x, g.quad.y, g.quad.z, g.quad.w, g.advance])
@@ -152,41 +158,14 @@ final class CausticGlyphAtlas {
         let w = Int(ceil(bounds.width + pad * 2)), h = Int(ceil(bounds.height + pad * 2))
         guard let texture, let pos = allocate(w, h) else { return Glyph(uv: .zero, quad: .zero, advance: advance) }
 
-        // 4× supersampled coverage mask.
-        let ss = 4
-        let W = w * ss, H = h * ss
-        var mask = [UInt8](repeating: 0, count: W * H)
-        mask.withUnsafeMutableBytes { buf in
-            guard let ctx = CGContext(data: buf.baseAddress, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
-            ctx.setFillColor(gray: 1, alpha: 1)
-            ctx.scaleBy(x: CGFloat(ss), y: CGFloat(ss))
-            // Glyph origin so that its bounds sit inside the padded cell.
-            var origin = CGPoint(x: pad - bounds.minX, y: pad - bounds.minY)
-            var g = glyph
-            ctx.setShouldAntialias(false)
-            CTFontDrawGlyphs(font, &g, &origin, 1, ctx)
+        // Exact outline → edge-coloured segments in cell pixels (y down).
+        guard let path = CTFontCreatePathForGlyph(font, glyph, nil) else { return Glyph(uv: .zero, quad: .zero, advance: advance) }
+        let toCell: (CGPoint) -> SIMD2<Float> = { p in
+            SIMD2(Float(p.x - bounds.minX + pad), Float(CGFloat(h) - (p.y - bounds.minY + pad)))
         }
-        // CG's origin is bottom-left: row 0 of the buffer is the top of the image.
-        let inside = mask.map { $0 > 127 }
-        let dIn = Self.edt(inside.map { $0 ? Float.infinity : 0 }, W, H)    // distance to outside, for inside pixels
-        let dOut = Self.edt(inside.map { $0 ? 0 : Float.infinity }, W, H)   // distance to inside, for outside pixels
-
-        var out = [UInt8](repeating: 0, count: w * h)
-        let spreadHi = Float(Self.spread) * Float(ss)
-        for y in 0..<h {
-            for x in 0..<w {
-                // Average the 2×2 hi-res samples nearest the low-res pixel centre.
-                var acc: Float = 0
-                for (sx, sy) in [(1, 1), (2, 1), (1, 2), (2, 2)] {
-                    let i = (y * ss + sy) * W + (x * ss + sx)
-                    acc += inside[i] ? sqrt(dIn[i]) - 0.5 : -(sqrt(dOut[i]) - 0.5)
-                }
-                let d = acc / 4 / spreadHi           // −1 … 1 across ±spread
-                out[y * w + x] = UInt8(max(0, min(255, (0.5 + d * 0.5) * 255)))
-            }
-        }
-        texture.replace(region: MTLRegionMake2D(pos.x, pos.y, w, h), mipmapLevel: 0, withBytes: out, bytesPerRow: w)
+        let shape = CausticMSDFShape(path: path, transform: toCell)
+        guard !shape.segments.isEmpty else { return Glyph(uv: .zero, quad: .zero, advance: advance) }
+        generate(shape, at: pos, w: w, h: h, texture: texture)
 
         let S = Float(Self.size), em = Float(Self.em)
         let uv = SIMD4<Float>(Float(pos.x) / S, Float(pos.y) / S, Float(pos.x + w) / S, Float(pos.y + h) / S)
@@ -207,56 +186,21 @@ final class CausticGlyphAtlas {
         return p
     }
 
-    /// Exact squared Euclidean distance transform (Felzenszwalb & Huttenlocher):
-    /// `f` holds 0 at feature pixels and a huge value elsewhere.
-    static let far: Float = 1e20
-
-    static func edt(_ f: [Float], _ W: Int, _ H: Int) -> [Float] {
-        var grid = f.map { $0.isInfinite ? far : $0 }
-        let n = max(W, H)
-        let column = UnsafeMutablePointer<Float>.allocate(capacity: n)
-        let result = UnsafeMutablePointer<Float>.allocate(capacity: n)
-        let v = UnsafeMutablePointer<Int>.allocate(capacity: n)
-        let z = UnsafeMutablePointer<Float>.allocate(capacity: n + 1)
-        defer { column.deallocate(); result.deallocate(); v.deallocate(); z.deallocate() }
-        func pass(_ count: Int) {
-            var k = 0
-            v[0] = 0; z[0] = -far; z[1] = far
-            var q = 1
-            while q < count {
-                let fq = column[q] + Float(q * q)
-                var s = (fq - (column[v[k]] + Float(v[k] * v[k]))) / Float(2 * (q - v[k]))
-                while s <= z[k], k > 0 {
-                    k -= 1
-                    s = (fq - (column[v[k]] + Float(v[k] * v[k]))) / Float(2 * (q - v[k]))
-                }
-                if s <= z[k] { k = -1 }
-                k += 1
-                v[k] = q; z[k] = k == 0 ? -far : s; z[k + 1] = far
-                q += 1
-            }
-            k = 0
-            for q in 0..<count {
-                while z[k + 1] < Float(q) { k += 1 }
-                let d = Float(q - v[k])
-                result[q] = min(far, d * d + column[v[k]])
-            }
-        }
-        grid.withUnsafeMutableBufferPointer { g in
-            let p = g.baseAddress!
-            for x in 0..<W {
-                for y in 0..<H { column[y] = p[y * W + x] }
-                pass(H)
-                for y in 0..<H { p[y * W + x] = result[y] }
-            }
-            for y in 0..<H {
-                let row = p + y * W
-                for x in 0..<W { column[x] = row[x] }
-                pass(W)
-                for x in 0..<W { row[x] = result[x] }
-            }
-        }
-        return grid
+    /// Runs the MSDF kernel over one glyph cell and waits (a few hundred µs).
+    private func generate(_ shape: CausticMSDFShape, at pos: (x: Int, y: Int), w: Int, h: Int, texture: MTLTexture) {
+        guard let queue, let kernel, let cmd = queue.makeCommandBuffer(), let enc = cmd.makeComputeCommandEncoder() else { return }
+        var job = CausticMSDFJob(origin: SIMD2(UInt32(pos.x), UInt32(pos.y)), size: SIMD2(UInt32(w), UInt32(h)),
+                                 edgeCount: UInt32(shape.segments.count), outerSign: shape.outerSign, spread: Float(Self.spread))
+        enc.setComputePipelineState(kernel)
+        enc.setTexture(texture, index: 0)
+        enc.setBytes(&job, length: MemoryLayout<CausticMSDFJob>.stride, index: 0)
+        shape.segments.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 1) }
+        shape.colors.withUnsafeBytes { enc.setBytes($0.baseAddress!, length: $0.count, index: 2) }
+        let tg = MTLSize(width: 8, height: 8, depth: 1)
+        enc.dispatchThreadgroups(MTLSize(width: (w + 7) / 8, height: (h + 7) / 8, depth: 1), threadsPerThreadgroup: tg)
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
     }
 
     // MARK: Layout
@@ -273,5 +217,115 @@ final class CausticGlyphAtlas {
             x += g.advance + tracking
         }
         return (out, max(0, x - tracking))
+    }
+}
+
+// MARK: - MSDF shape (contours → corner-split, edge-coloured segments)
+
+struct CausticMSDFJob {
+    var origin: SIMD2<UInt32>
+    var size: SIMD2<UInt32>
+    var edgeCount: UInt32
+    var outerSign: Float
+    var spread: Float
+}
+
+/// A glyph outline flattened into line segments (curves are subdivided finely,
+/// so every piece is short and nearly tangent-continuous), with corners only at
+/// the outline's own vertices where the direction turns by more than 3°, and
+/// msdfgen-style cyclic edge colouring of the splines between corners.
+struct CausticMSDFShape {
+    /// Per segment: (ax, ay, bx, by).
+    var segments: [SIMD4<Float>] = []
+    /// Per segment: channel mask (R = 1, G = 2, B = 4).
+    var colors: [UInt32] = []
+    /// +1 / −1: orientation of the outer contour (inside = sign · cross(dir, p − a) > 0).
+    var outerSign: Float = 1
+
+    static let cyan: UInt32 = 6, magenta: UInt32 = 5, yellow: UInt32 = 3, white: UInt32 = 7
+    static let cornerSin: Float = sin(3 * .pi / 180)
+
+    init(path: CGPath, transform: (CGPoint) -> SIMD2<Float>) {
+        // Each contour: points plus whether a point is an outline vertex (element boundary).
+        var contours: [[(p: SIMD2<Float>, vertex: Bool)]] = []
+        var cur: [(p: SIMD2<Float>, vertex: Bool)] = []
+        var last = CGPoint.zero, start = CGPoint.zero
+        func flush() { if cur.count > 2 { contours.append(cur) }; cur = [] }
+        path.applyWithBlock { el in
+            let e = el.pointee
+            switch e.type {
+            case .moveToPoint:
+                flush(); start = e.points[0]; last = start
+                cur.append((transform(start), true))
+            case .addLineToPoint:
+                last = e.points[0]; cur.append((transform(last), true))
+            case .addQuadCurveToPoint:
+                let c = e.points[0], p = e.points[1]
+                let n = 12
+                for i in 1...n {
+                    let t = CGFloat(i) / CGFloat(n), u = 1 - t
+                    let q = CGPoint(x: u * u * last.x + 2 * u * t * c.x + t * t * p.x, y: u * u * last.y + 2 * u * t * c.y + t * t * p.y)
+                    cur.append((transform(q), i == n))
+                }
+                last = p
+            case .addCurveToPoint:
+                let c1 = e.points[0], c2 = e.points[1], p = e.points[2]
+                let n = 18
+                for i in 1...n {
+                    let t = CGFloat(i) / CGFloat(n), u = 1 - t
+                    let a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t
+                    let q = CGPoint(x: a * last.x + b * c1.x + c * c2.x + d * p.x, y: a * last.y + b * c1.y + c * c2.y + d * p.y)
+                    cur.append((transform(q), i == n))
+                }
+                last = p
+            case .closeSubpath:
+                flush()
+            @unknown default: break
+            }
+        }
+        flush()
+
+        var bestArea: Float = 0
+        for raw in contours {
+            // Drop the duplicated closing point and zero-length pieces.
+            var pts: [(p: SIMD2<Float>, vertex: Bool)] = []
+            for q in raw where pts.last.map({ simd_distance($0.p, q.p) > 1e-4 }) ?? true { pts.append(q) }
+            if let f = pts.first, let l = pts.last, simd_distance(f.p, l.p) <= 1e-4 { pts.removeLast() }
+            let n = pts.count
+            guard n >= 3 else { continue }
+            var area: Float = 0
+            for i in 0..<n { let a = pts[i].p, b = pts[(i + 1) % n].p; area += a.x * b.y - b.x * a.y }
+            if abs(area) > abs(bestArea) { bestArea = area }
+            // Corners: outline vertices where the direction turns by > 3°.
+            var corners: [Int] = []
+            for i in 0..<n where pts[i].vertex {
+                let d0 = simd_normalize(pts[i].p - pts[(i - 1 + n) % n].p)
+                let d1 = simd_normalize(pts[(i + 1) % n].p - pts[i].p)
+                if simd_dot(d0, d1) <= 0 || abs(d0.x * d1.y - d0.y * d1.x) > Self.cornerSin { corners.append(i) }
+            }
+            // Segment i runs pts[i] → pts[i+1]. Colour the splines between corners.
+            var segColor = [UInt32](repeating: Self.white, count: n)
+            let palette = [Self.cyan, Self.magenta, Self.yellow]
+            if corners.count == 1 {
+                // Teardrop: split the single spline into three colour runs.
+                let c0 = corners[0]
+                for k in 0..<n { segColor[(c0 + k) % n] = palette[min(2, k * 3 / n)] }
+            } else if corners.count >= 2 {
+                let m = corners.count
+                for j in 0..<m {
+                    var ci = j % 3
+                    if j == m - 1, m % 3 == 1 { ci = 1 }
+                    let from = corners[j], to = corners[(j + 1) % m]
+                    var k = from
+                    repeat { segColor[k] = palette[ci]; k = (k + 1) % n } while k != to
+                }
+            }
+            for i in 0..<n {
+                let a = pts[i].p, b = pts[(i + 1) % n].p
+                segments.append(SIMD4(a.x, a.y, b.x, b.y))
+                colors.append(segColor[i])
+            }
+        }
+        outerSign = bestArea >= 0 ? 1 : -1
     }
 }

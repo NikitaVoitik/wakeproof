@@ -25,6 +25,7 @@ struct Frame {
     float4 post;     // bloom, 0, loupe strength, minuteCount
     float4 loupe;    // y0, y1, x0, x1 (pt)
     float4 arc;      // floor x0, x1, s0, s1
+    float4 fog;      // bench horizon: centre x, y, clear radius, falloff width (0 = off)
 };
 
 struct Item {
@@ -37,7 +38,7 @@ struct Item {
 };
 
 struct MeshVertex { float3 p; float3 n; float2 uv; float part; };
-struct LineVertex { float3 a; float3 b; float4 color; float4 params; };
+struct LineVertex { float3 a; float3 b; float3 prev; float3 next; float4 color; float4 params; };   // prev/next = a/b when the joint is an end
 struct TextVertex { float3 p; float2 uv; float4 color; float4 params; };
 struct Light { float4 pos; float4 color; };
 struct Source { float4 a; float4 b; float4 color; };   // a: x0, x1, s, height; b: halfBase, intensity, focus, 0
@@ -113,6 +114,14 @@ static float3 brdf(float3 N, float3 V, float3 L, float3 diffC, float3 F0, float 
     return (diffC / M_PI_F + spec * F_Schlick(F0, VH)) * NL;
 }
 
+/// Bench horizon: everything dissolves smoothly into black with distance
+/// from the station in view (elliptical: deeper falls off faster than wider).
+static float fogK(float3 w, constant Frame& f) {
+    if (f.fog.w <= 0.0) return 1.0;
+    float2 d = (w.xy - f.fog.xy) * float2(0.55, 1.0);
+    return 1.0 - smoothstep(f.fog.z, f.fog.z + f.fog.w, length(d));
+}
+
 static float3 pointLights(float3 P, float3 N, float3 V, float3 diffC, float3 F0, float rough, float brushed, float3 T,
                           constant Frame& f, constant Light* lights) {
     float3 c = float3(0);
@@ -159,7 +168,8 @@ vertex MeshOut c3d_meshVertex(uint vid [[vertex_id]],
 fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_facing]],
                              constant Frame& f [[buffer(1)]],
                              constant Item& it [[buffer(2)]],
-                             constant Light* lights [[buffer(3)]]) {
+                             constant Light* lights [[buffer(3)]],
+                             texture2d<float> behind [[texture(0)]]) {
     float3 N = normalize(in.normal);
     float3 V = normalize(f.eye.xyz - in.world);
     float kind = it.params.x;
@@ -173,32 +183,50 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
     else if (in.part > 0.5) { kind = 0.0; base = float3(0.0030, 0.0034, 0.0042); rough = 0.22; metal = 0.0; brushed = 0.0; opacity = 1.0; }
 
     if (kind > 2.5 && kind < 3.5) {
-        return float4(it.emission.rgb, opacity * alpha);
+        return float4(it.emission.rgb * fogK(in.world, f), opacity * alpha);
     }
     float3 L = normalize(f.key.xyz);
     float3 T = normalize((it.model * float4(1, 0, 0, 0)).xyz);
 
     if (kind > 1.5 && kind < 2.5) {
-        // Cut crystal: thin-walled dielectric, light trapped inside by total
-        // internal reflection gathers at the facets' grazing edges.
+        // Cut crystal (n = 1.52): the opaque scene behind is seen *through* the
+        // glass along the Snell-refracted ray, attenuated by Beer-Lambert
+        // absorption over the path length; trapped light gathers along an
+        // internal beam core and at the facets' total-internal-reflection edges.
+        constexpr sampler smp(filter::linear, address::clamp_to_edge);
+        float smoke = it.params2.w;
         float NV = abs(dot(N, V));
         float3 Nf = front ? N : -N;
         float F = 0.04 + 0.96 * pow(1.0 - NV, 5.0);
-        float edge = pow(1.0 - NV, 2.6);
-        // Clear body, light concentrated where the facets turn away (TIR edges).
-        float3 inner = it.emission.rgb * it.emission.w * (0.045 + 2.8 * edge);
-        // Facet-dependent dispersion: each facet throws a slightly different hue.
+        float3 Rt = refract(-V, Nf, 1.0 / 1.52);
+        if (all(Rt == 0.0)) Rt = reflect(-V, Nf);
+        float path = 16.0 / max(NV, 0.18);
+        float4 q = f.viewProj * float4(in.world + Rt * path, 1.0);
+        float2 uv = float2(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5);
+        float3 seen = behind.sample(smp, uv).rgb;
+        float3 sigmaA = mix(float3(0.006, 0.011, 0.021), float3(0.060, 0.056, 0.050), smoke);
+        float3 transmit = exp(-sigmaA * path);
+        float edge = pow(1.0 - NV, 3.0);
+        // Facet-dependent dispersion of the trapped light (warm only).
         float facet = hash(floor(Nf.xy * 9.0 + Nf.z * 3.0));
-        inner *= mix(float3(1.08, 0.96, 0.82), float3(0.86, 1.0, 1.12), facet * 0.5);
+        float3 fire = it.emission.rgb * it.emission.w * mix(float3(1.06, 0.95, 0.80), float3(0.92, 0.80, 0.60), facet);
+        // (The internal beam core itself is a light filament drawn through the body.)
+        float3 inner = fire * (0.02 + 2.6 * edge);
         float3 R = reflect(-V, Nf);
-        float3 refl = env(R, L, 0.04) * F * 1.6;
+        float3 refl = env(R, L, 0.03) * F * 1.4;
         float3 H = normalize(L + V);
-        float spec = pow(max(dot(Nf, H), 0.0), 220.0) * f.key.w * 2.5;
-        float3 pts = pointLights(in.world, Nf, V, float3(0), float3(0.04), 0.07, 0.0, T, f, lights);
-        float3 c = base * 0.18 * (0.3 + 0.7 * max(dot(Nf, L), 0.0)) + inner + refl + KEY * spec + pts;
-        float a = saturate(opacity * (0.25 + 0.75 * edge) + F * 0.85 + spec * 0.4);
-        if (!front) { c = inner * 0.35 + base * 0.08; a *= 0.4; }
-        return float4(c, a * alpha);
+        float spec = pow(max(dot(Nf, H), 0.0), 260.0) * f.key.w * 3.0;
+        float3 pts = pointLights(in.world, Nf, V, float3(0), float3(0.04), 0.06, 0.0, T, f, lights);
+        // Smoked quartz: a cool silver-slate grazing rim catches the light.
+        float3 rimC = mix(float3(0.0), float3(0.30, 0.33, 0.38), smoke) * pow(1.0 - NV, 2.2);
+        float3 c = seen * transmit * (1.0 - F) + inner + refl + KEY * spec + pts + rimC;
+        float a = 1.0;
+        if (!front) {
+            // Inner faces only add their TIR glow; the front face carries the view.
+            c = inner * 0.4 + rimC * 0.5;
+            a = saturate(edge * 0.6);
+        }
+        return float4(c * fogK(in.world, f), a * alpha);
     }
 
     float3 albedo = base;
@@ -225,7 +253,7 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
     c += env(R, L, rough) * Fe * (kind > 3.5 ? 1.6 : 1.0);
     c += diffC * 0.012;                                // faint ambient bounce
     c *= kn;
-    return float4(c, opacity * alpha);
+    return float4(c * fogK(in.world, f), opacity * alpha);
 }
 
 // MARK: Floor (the obsidian drum)
@@ -265,6 +293,9 @@ static float3 wash(float m) {
     return c;
 }
 
+/// MSDF edge distance (0.5 = edge) from an atlas texel: the median of R, G, B.
+static float msdf(float4 t) { return max(min(t.r, t.g), min(max(t.r, t.g), t.b)); }
+
 static float segDist(float2 p, float2 a, float2 b) {
     float2 pa = p - a, ba = b - a;
     float h = saturate(dot(pa, ba) / max(dot(ba, ba), 1e-5));
@@ -301,14 +332,14 @@ fragment float4 c3d_floorFragment(FloorOut in [[stage_in]],
     float dm = m1 - m0;
     if (dm > 720.0) dm -= 1440.0;
     if (dm < -720.0) dm += 1440.0;
-    float3 lit = albedo + wash(m0 + dm * fract(row)) * 0.16;
+    float3 lit = albedo + wash(m0 + dm * fract(row)) * 0.12;
 
     // Polished sheen of the key light across the grain and the prism glow.
     float3 F0 = float3(0.045);
-    float3 sheen = brdf(N, V, L, albedo, F0, 0.34, 0.15, float3(1, 0, 0)) * KEY * f.key.w * 0.3;
-    float3 pts = pointLights(P, N, V, albedo * 1.4, F0, 0.3, 0.0, float3(1, 0, 0), f, lights) * 0.45;
+    float3 sheen = brdf(N, V, L, albedo, F0, 0.34, 0.15, float3(1, 0, 0)) * KEY * f.key.w * 0.12;
+    float3 pts = pointLights(P, N, V, albedo * 1.4, F0, 0.3, 0.0, float3(1, 0, 0), f, lights) * 0.28;
     float3 Rv = reflect(-V, N);
-    float3 refl = env(Rv, L, 0.4) * (0.045 + 0.95 * pow(1.0 - max(dot(N, V), 0.0), 5.0)) * 0.22;
+    float3 refl = env(Rv, L, 0.4) * (0.045 + 0.95 * pow(1.0 - max(dot(N, V), 0.0), 5.0)) * 0.08;
 
     // Contact shadows (crisp at the base, softening with distance).
     float shade = 1.0;
@@ -323,8 +354,8 @@ fragment float4 c3d_floorFragment(FloorOut in [[stage_in]],
     // Ray-refracted caustics: for each standing crystal a bundle of rays is
     // traced through its triangular section; the landing map s(u) has fold
     // points (bright envelope lines) that merge into cusps toward the ends of
-    // the bar, curve with the bar's thickness and fan out past its ends. Each
-    // colour channel refracts with its own index (dispersion).
+    // the bar, curve with the bar's thickness and fan out past its ends. The
+    // dispersion is kept inside the warm candle palette (gold → amber → copper).
     int nsrc = int(f.floorB.z);
     float3 caustics = float3(0);
     const int RAYS = 24;
@@ -347,11 +378,14 @@ fragment float4 c3d_floorFragment(FloorOut in [[stage_in]],
                 float slope = abs(1.0 - 3.0 * a * u * u) * spread * (2.0 / float(RAYS));
                 float sigma = 0.35 + slope * 0.55;
                 float land = s0 + T + bend + spread * m;
-                float dr = s - (land + T * 0.045 + spread * m * 0.04);
-                float dg = s - land;
-                float db = s - (land - T * 0.045 - spread * m * 0.04);
-                float3 e = exp(-0.5 * float3(dr * dr, dg * dg, db * db) / (sigma * sigma)) / sigma;
-                acc += e;
+                // Warm dispersion only: a gold core and an amber→copper skirt
+                // offset ≤ 0.35σ outward — never a channel isolated on its own.
+                float d0 = s - land;
+                float dOut = d0 - 0.35 * sigma * sign(m + 1e-4);
+                float core = exp(-0.5 * d0 * d0 / (sigma * sigma)) / sigma;
+                float skirt = exp(-0.5 * dOut * dOut / (2.6 * sigma * sigma)) / (1.6 * sigma);
+                float rim = max(skirt - core * 0.62, 0.0);
+                acc += core * float3(1.0, 0.80, 0.52) + rim * mix(float3(1.0, 0.58, 0.22), float3(0.86, 0.30, 0.12), saturate(abs(m)));
             }
             acc *= body / float(RAYS) * 1.6;
         }
@@ -365,7 +399,7 @@ fragment float4 c3d_floorFragment(FloorOut in [[stage_in]],
         }
         // Transmitted glow pooled directly under the crystal.
         float pool = exp(-max(abs(s - s0) - hb, 0.0) / 6.0) * body * 0.03;
-        caustics += (acc * float3(1.0, 0.92, 0.72) + fan + pool) * src[k].color.rgb * inten;
+        caustics += (acc + fan + pool) * src[k].color.rgb * inten;
     }
     c += caustics;
 
@@ -379,7 +413,7 @@ fragment float4 c3d_floorFragment(FloorOut in [[stage_in]],
     // Ambient occlusion where the drum meets the walls.
     float ao = smoothstep(0.0, 34.0, x - f.arc.x) * smoothstep(0.0, 34.0, f.arc.y - x);
     c *= mix(0.35, 1.0, ao);
-    c *= f.floorB.x * (1.0 - f.drum.w);
+    c *= f.floorB.x * (1.0 - f.drum.w) * fogK(in.world, f);
     return float4(c, 1.0);
 }
 
@@ -391,6 +425,8 @@ struct LineOut {
     float2 a [[flat]];
     float2 b [[flat]];
     float2 wp [[flat]];   // half width (px), softness
+    float2 ja [[flat]];   // bisector clip normal at an interior joint a (0 = end cap)
+    float2 jb [[flat]];   // … at b
 };
 
 static float2 toPixels(float4 c, constant Frame& f) {
@@ -416,6 +452,23 @@ vertex LineOut c3d_lineVertex(uint vid [[vertex_id]],
     float2 d = sb - sa;
     float len = length(d);
     float2 dir = len > 1e-3 ? d / len : float2(1, 0);
+    // Interior joints: each pixel belongs to exactly one segment (split along
+    // the bisector) so a polyline is one seamless stroke, never beaded.
+    o.ja = float2(0); o.jb = float2(0);
+    if (distance(v.prev, v.a) > 1e-4) {
+        float4 cp = f.viewProj * float4(doorShift(v.prev, f, 1.0), 1.0);
+        if (cp.w > 0.01) {
+            float2 dp = sa - toPixels(cp, f);
+            if (length(dp) > 1e-3) { float2 n = normalize(dp) + dir; if (length(n) > 1e-3) o.ja = normalize(n); }
+        }
+    }
+    if (distance(v.next, v.b) > 1e-4) {
+        float4 cn = f.viewProj * float4(doorShift(v.next, f, 1.0), 1.0);
+        if (cn.w > 0.01) {
+            float2 dn = toPixels(cn, f) - sb;
+            if (length(dn) > 1e-3) { float2 n = normalize(dn) + dir; if (length(n) > 1e-3) o.jb = normalize(n); }
+        }
+    }
     float2 nrm = float2(-dir.y, dir.x);
     float hw = max(v.params.z * 0.5 * f.screen.z, 0.5);
     float pad = hw + 1.5 + v.params.w * hw * 2.5;
@@ -426,13 +479,22 @@ vertex LineOut c3d_lineVertex(uint vid [[vertex_id]],
     float2 ndc = float2(px.x / (f.screen.x * f.screen.z) * 2.0 - 1.0, 1.0 - px.y / (f.screen.y * f.screen.z) * 2.0);
     o.pos = float4(ndc, saturate(z), 1.0);
     o.color = v.color;
+    o.color.a *= fogK(atB ? v.b : v.a, f);
     o.a = sa;
     o.b = sb;
     o.wp = float2(hw, v.params.w);
     return o;
 }
 
+static bool outsideJoint(LineOut in) {
+    float2 p = in.pos.xy;
+    if (any(in.ja != 0.0) && dot(p - in.a, in.ja) < 0.0) return true;
+    if (any(in.jb != 0.0) && dot(p - in.b, in.jb) > 0.0) return true;
+    return false;
+}
+
 fragment float4 c3d_lineLightFragment(LineOut in [[stage_in]]) {
+    if (outsideJoint(in)) discard_fragment();
     float d = segDist(in.pos.xy, in.a, in.b);
     float hw = in.wp.x;
     float core = 1.0 - smoothstep(hw - 0.7, hw + 0.7, d);
@@ -445,6 +507,7 @@ fragment float4 c3d_lineLightFragment(LineOut in [[stage_in]]) {
 }
 
 fragment float4 c3d_lineInkFragment(LineOut in [[stage_in]]) {
+    if (outsideJoint(in)) discard_fragment();
     float d = segDist(in.pos.xy, in.a, in.b);
     float hw = in.wp.x;
     float soft = 0.7 + in.wp.y * hw;
@@ -473,6 +536,7 @@ vertex TextOut c3d_textVertex(uint vid [[vertex_id]],
     o.world = w;
     o.uv = v.uv;
     o.color = v.color;
+    o.color.a *= fogK(w, f);
     o.params = v.params;
     return o;
 }
@@ -481,17 +545,18 @@ fragment float4 c3d_textLightFragment(TextOut in [[stage_in]],
                                   texture2d<float> atlas [[texture(0)]]) {
     constexpr sampler smp(filter::linear, address::clamp_to_edge);
     float2 du = dfdx(in.uv), dv = dfdy(in.uv);
-    float s = atlas.sample(smp, in.uv).r;
-    float w = max(fwidth(s) * 0.75, 0.004);
+    float4 t = atlas.sample(smp, in.uv);
+    float s = msdf(t);                       // sharp-cornered edge distance
+    float w = max(fwidth(s) * 0.7, 0.004);
     float bias = in.params.y * 0.045;
     float core = smoothstep(0.5 - bias - w, 0.5 - bias + w, s);
-    // Chromatic dispersion: red refracts a hair wider, blue a hair tighter.
-    float sr = atlas.sample(smp, in.uv + du * 0.55).r;
-    float sb = atlas.sample(smp, in.uv - du * 0.55 + dv * 0.2).r;
+    // Chromatic dispersion (warm): red refracts a hair wider, blue a hair tighter.
+    float sr = msdf(atlas.sample(smp, in.uv + du * 0.55));
+    float sb = msdf(atlas.sample(smp, in.uv - du * 0.55 + dv * 0.2));
     float cr = smoothstep(0.5 - bias - w, 0.5 - bias + w, sr);
     float cb = smoothstep(0.5 - bias - w, 0.5 - bias + w, sb);
-    // Halo: the distance field itself is the bloom of the projected light.
-    float halo = smoothstep(0.12, 0.5, s) * smoothstep(0.12, 0.3, s) * (1.0 - core) * 0.45 * in.params.z;
+    // Halo: the true-distance channel is the soft bloom of the projected light.
+    float halo = smoothstep(0.12, 0.5, t.a) * smoothstep(0.12, 0.3, t.a) * (1.0 - core) * 0.45 * in.params.z;
     // Stone grain occludes the projected light slightly.
     float occl = 0.80 + 0.20 * hash(floor(in.world.xy * 1.3));
     // Grazing attenuation (precomputed |N·V| of the receiving plane).
@@ -504,12 +569,12 @@ fragment float4 c3d_textInkFragment(TextOut in [[stage_in]],
                                 texture2d<float> atlas [[texture(0)]]) {
     constexpr sampler smp(filter::linear, address::clamp_to_edge);
     float2 dv = dfdy(in.uv);
-    float s = atlas.sample(smp, in.uv).r;
-    float w = max(fwidth(s) * 0.75, 0.004);
+    float s = msdf(atlas.sample(smp, in.uv));
+    float w = max(fwidth(s) * 0.7, 0.004);
     float bias = in.params.y * 0.045;
     float groove = smoothstep(0.5 - bias - w, 0.5 - bias + w, s);
     // The lower lip of the cut catches the key light.
-    float s2 = atlas.sample(smp, in.uv - dv * 1.4).r;
+    float s2 = msdf(atlas.sample(smp, in.uv - dv * 1.4));
     float lip = saturate(smoothstep(0.5 - bias - w, 0.5 - bias + w, s2) - groove);
     float graze = smoothstep(0.015, 0.16, in.params.w);
     float3 c = mix(float3(0.0006, 0.0006, 0.0008), in.color.rgb, lip / max(lip + groove * 0.9, 1e-4));
@@ -605,3 +670,71 @@ fragment float4 c3d_composite(FSOut in [[stage_in]],
     return float4(max(m, 0.0), 1.0);
 }
 
+
+// MARK: MSDF glyph generation (compute)
+
+struct MSDFJob { uint2 origin; uint2 size; uint edgeCount; float outerSign; float spread; };
+
+/// One texel of a glyph's multi-channel SDF. For each colour channel the edge
+/// (of that colour) nearest by true distance is selected — ties at shared
+/// endpoints go to the more orthogonal edge — and its *signed pseudo-distance*
+/// (distance to the infinitely extended edge beyond its ends) is stored, so the
+/// median of R, G, B reconstructs sharp corners. A holds the true signed
+/// distance (sign from the non-zero winding number). Texels whose median sign
+/// disagrees with the true sign are collapsed to A (clash correction).
+kernel void c3d_msdfGlyph(texture2d<float, access::write> atlas [[texture(0)]],
+                          constant MSDFJob& job [[buffer(0)]],
+                          constant float4* seg [[buffer(1)]],
+                          constant uint* col [[buffer(2)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= job.size.x || gid.y >= job.size.y) return;
+    float2 p = float2(gid) + 0.5;
+    float best[3] = { 1e9, 1e9, 1e9 };
+    float bestOrtho[3] = { 0, 0, 0 };
+    int bestEdge[3] = { -1, -1, -1 };
+    float trueMin = 1e9;
+    int winding = 0;
+    for (uint i = 0; i < job.edgeCount; i++) {
+        float2 a = seg[i].xy, b = seg[i].zw;
+        float2 ab = b - a;
+        float L2 = max(dot(ab, ab), 1e-12);
+        float t = clamp(dot(p - a, ab) / L2, 0.0, 1.0);
+        float2 q = a + ab * t;
+        float d = length(p - q);
+        trueMin = min(trueMin, d);
+        // Non-zero winding (ray towards +x).
+        if (a.y <= p.y) {
+            if (b.y > p.y && (ab.x * (p.y - a.y) - (p.x - a.x) * ab.y) > 0.0) winding++;
+        } else if (b.y <= p.y && (ab.x * (p.y - a.y) - (p.x - a.x) * ab.y) < 0.0) {
+            winding--;
+        }
+        float ortho = d > 1e-6 ? abs(ab.x * (p - q).y - ab.y * (p - q).x) / (sqrt(L2) * d) : 1.0;
+        uint c = col[i];
+        for (int ch = 0; ch < 3; ch++) {
+            if ((c & (1u << ch)) == 0) continue;
+            if (d < best[ch] - 1e-4 || (abs(d - best[ch]) <= 1e-4 && ortho > bestOrtho[ch])) {
+                best[ch] = d; bestOrtho[ch] = ortho; bestEdge[ch] = int(i);
+            }
+        }
+    }
+    float inside = winding != 0 ? 1.0 : -1.0;
+    float trueSD = inside * trueMin;
+    float ch3[3];
+    for (int ch = 0; ch < 3; ch++) {
+        if (bestEdge[ch] < 0) { ch3[ch] = trueSD; continue; }
+        float2 a = seg[bestEdge[ch]].xy, b = seg[bestEdge[ch]].zw;
+        float2 ab = b - a;
+        float L = max(length(ab), 1e-6);
+        float2 dir = ab / L;
+        float side = dir.x * (p - a).y - dir.y * (p - a).x;              // cross(dir, p − a)
+        float sgn = (job.outerSign * side) >= 0.0 ? 1.0 : -1.0;
+        float t = dot(p - a, dir);
+        float pd = (t < 0.0 || t > L) ? abs(side) : best[ch];             // pseudo-distance beyond the ends
+        ch3[ch] = sgn * pd;
+    }
+    float med = max(min(ch3[0], ch3[1]), min(max(ch3[0], ch3[1]), ch3[2]));
+    if ((med >= 0.0) != (trueSD >= 0.0)) { ch3[0] = trueSD; ch3[1] = trueSD; ch3[2] = trueSD; }
+    float k = 0.5 / job.spread;
+    float4 v = saturate(0.5 + float4(ch3[0], ch3[1], ch3[2], trueSD) * k);
+    atlas.write(v, job.origin + gid);
+}

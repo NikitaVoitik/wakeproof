@@ -65,6 +65,8 @@ struct CausticMaterial {
     var brushed: Float = 0
     /// Knurl frequency (rings) — 0 = smooth.
     var knurl: Float = 0
+    /// Glass only: 1 = smoked quartz (dense slate absorption, silver grazing rim).
+    var smoke: Float = 0
 
     static func brass(polish: Float = 0.35, brushed: Float = 0.6, knurl: Float = 0) -> CausticMaterial {
         CausticMaterial(kind: .metal, base: CausticLight.brassLit * 0.9, roughness: polish, metallic: 1, brushed: brushed, knurl: knurl)
@@ -80,7 +82,7 @@ struct CausticMaterial {
         CausticMaterial(kind: .glass, base: F3(0.10, 0.085, 0.07), opacity: opacity, emission: fire, glow: glow, roughness: 0.05)
     }
     static func smoked(opacity: Float = 0.5) -> CausticMaterial {
-        CausticMaterial(kind: .glass, base: CausticLight.slate * 0.35, opacity: opacity, emission: CausticLight.slate * 0.06, glow: 0.12, roughness: 0.06)
+        CausticMaterial(kind: .glass, base: CausticLight.slate * 0.35, opacity: opacity, emission: CausticLight.slate * 0.06, glow: 0.12, roughness: 0.06, smoke: 1)
     }
     static func light(_ c: F3) -> CausticMaterial { CausticMaterial(kind: .emissive, base: .zero, emission: c) }
 }
@@ -252,7 +254,7 @@ struct CausticMeshBuilder {
     /// y ∈ [−hb, hb] at the base, apex at height h; every edge chamfered so the
     /// bevels catch Fresnel light.
     mutating func prism(length L: Float, halfBase hb: Float, height h: Float, chamfer: Float = 1.2) {
-        let c = min(chamfer, hb * 0.3, h * 0.2)
+        let c = min(chamfer, hb * 0.4, h * 0.24)
         // Chamfered triangle (y, z): each corner replaced by two points.
         let A = F2(-hb, 0), B = F2(hb, 0), C = F2(0, h)
         func toward(_ p: F2, _ q: F2, _ d: Float) -> F2 { p + simd_normalize(q - p) * d }
@@ -270,8 +272,10 @@ struct CausticMeshBuilder {
                 quadOut(F3(x0, s0[k].x, s0[k].y), F3(x0, s0[k1].x, s0[k1].y), F3(x1, s1[k1].x, s1[k1].y), F3(x1, s1[k].x, s1[k].y), inside: inside)
             }
         }
+        // Faceted end crowns: each end rises to a shallow point (cut, not sawn).
+        let crown = min(e * 0.9, L * 0.06)
         for (x, s) in [rings[0], rings[3]] {
-            let cc = F3(x, centroid.x, centroid.y)
+            let cc = F3(x == 0 ? -crown : L + crown, centroid.x, centroid.y)
             for k in 0..<s.count {
                 let k1 = (k + 1) % s.count
                 triOut(cc, F3(x, s[k].x, s[k].y), F3(x, s[k1].x, s[k1].y), inside: inside)
@@ -436,6 +440,8 @@ struct CausticDrawList {
     struct LineVertex {
         var a: F3
         var b: F3
+        var prev: F3       // previous polyline point (== a at the first segment)
+        var next: F3       // next polyline point (== b at the last segment)
         var color: F4      // rgb (HDR), alpha
         var params: F4     // side ±1, end 0/1, width (pt), softness
     }
@@ -496,6 +502,8 @@ struct CausticDrawList {
 
     // Post
     var bloom: Float = 0.7
+    /// Bench horizon falloff to black: centre (x, y), clear radius, width (0 = off).
+    var fog: F4 = .zero
     /// When set, anamorphic labels fade out within this many points of the screen edge instead of clipping.
     var edgeFade: Double?
     var nocturnal: Float = 0
@@ -526,12 +534,16 @@ struct CausticDrawList {
 
     mutating func line(_ pts: [V3], width: Float, color: F3, alpha: Float = 1, ink: Bool = false, soft: Float = 1) {
         guard alpha > 0.002, pts.count >= 2 else { return }
+        // A closed loop joins its last segment back onto the first seamlessly.
+        let closed = pts.count > 3 && simd_distance(pts[0], pts[pts.count - 1]) < 1e-6
         for j in 0..<(pts.count - 1) {
             let a = pts[j].f, b = pts[j + 1].f
+            let prev = j > 0 ? pts[j - 1].f : closed ? pts[pts.count - 2].f : a
+            let next = j + 2 < pts.count ? pts[j + 2].f : closed ? pts[1].f : b
             let col = F4(color, alpha)
             let quad: [(Float, Float)] = [(-1, 0), (1, 0), (1, 1), (-1, 0), (1, 1), (-1, 1)]
             for (side, end) in quad {
-                let v = LineVertex(a: a, b: b, color: col, params: F4(side, end, width, soft))
+                let v = LineVertex(a: a, b: b, prev: prev, next: next, color: col, params: F4(side, end, width, soft))
                 if ink { inkLines.append(v) } else { lightLines.append(v) }
             }
         }

@@ -27,7 +27,9 @@ struct CausticBenchRenderer {
     static let hourNumeralR = 95.0
     static let readoutDY = 36.0
     static let socketR = 19.0
-    static let irisRadius = 30.0
+    static let irisRadius = 22.0
+    /// Height of the single optical beam above the bench; the iris aperture is centred on it.
+    static let beamZ = 24.0
     static let turretR = 58.0
     static let plinthHalf = 84.0
 
@@ -60,7 +62,7 @@ struct CausticBenchRenderer {
         if isolated != nil {
             let k: Double
             if case .turret = scene.focus { k = scene.turretRise.value } else { k = scene.closeT.value }
-            away = Float(1 - 0.94 * k.clamped(0, 1))
+            away = Float(1 - k.clamped(0, 1))
         }
         d.edgeFade = 12
         defer { d.edgeFade = nil }
@@ -160,7 +162,7 @@ struct CausticBenchRenderer {
             d.spark(at((front + rear) / 2, 0, 34), size: 2.5, fire: CausticLight.gold, intensity: 1, alpha: a)
         }
         d.anamorphic(CausticEcho.readout(for: cfg), .readout, at: at((front + rear) / 2, 58, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
-                     points: 10, color: off ? CausticLight.slate : CausticLight.gold * 1.2, alpha: a, weight: 0.5)
+                     points: 10, color: off ? CausticLight.slate * 1.4 : CausticLight.gold * 1.5, alpha: a, weight: 0.6)
     }
 
     // MARK: Concentric Optical Micrometer
@@ -219,8 +221,14 @@ struct CausticBenchRenderer {
         guard cfg.enabled else { return }
         let end = cfg.wakeCheckMinutes > 0 ? irisDX(cfg) : CausticBenchStation.socketDX[3] + 60
         let from = CausticLayout.benchPrismHalf + 4
-        d.line([at(from, 0, 18), at(end, 0, 18)], width: 1.4, color: CausticLight.gold * 1.3, alpha: a, soft: 2.2)
-        d.line([at(from, 4, 0.3), at(end, 4, 0.3)], width: 2.4, color: CausticLight.amber * 0.35, alpha: a, soft: 2)
+        // One crisp beam on the optical axis; when the iris is up it runs through
+        // the aperture centre and a short tail exits behind it.
+        let tail = cfg.wakeCheckMinutes > 0 && scene.irisRaise.value > 0.5 ? 22.0 : 0
+        d.line([at(from, 0, Self.beamZ), at(end + tail, 0, Self.beamZ)], width: 1.4, color: CausticLight.gold * 1.3, alpha: a, soft: 2.2)
+        // Its soft spill on the stone is light, not a second wire.
+        for x in stride(from: from + 30, through: end, by: 70) {
+            d.lights.append(.init(position: at(x, 6, 10).f, radius: 46, color: CausticLight.amber * (0.05 * a)))
+        }
     }
 
     // MARK: Ignition Flint Lever + 10 s spark fuse
@@ -327,7 +335,7 @@ struct CausticBenchRenderer {
             let pinUp = step.difficulty == .easy
             d.add(.cylinder, frame(x + h * 0.32, 0, lift) * CausticMatrix.scale(F3(1.4, 1.4, pinUp ? 13 : 4)),
                   pinUp ? .light(CausticLight.gold * 1.3) : .brass(polish: 0.3), alpha: a)
-        case .typing where CausticExtras.get(cfg.id).phrase != nil:
+        case .typing where cfg.typingPhrase != nil:
             d.ring(at(x, h * 0.07, h * 0.48 + lift), radius: h * 0.2, a: V3(1, 0, 0), b: V3(0, 0, 1), segments: 4, from: .pi / 4, to: .pi / 4 + 2 * .pi,
                    width: 0.6, color: CausticLight.gold * 1.2, alpha: a)
         default:
@@ -415,7 +423,9 @@ struct CausticBenchRenderer {
                   alpha: a * Float(rise) * depthFade)
             d.add(.crystalParts(kind), model, .obsidian, alpha: a * Float(rise) * depthFade)
             if front || sin(ang) > 0.2 {
-                d.anamorphic(CausticSpec.turretName(kind), .engraved, at: at(px, py + 16, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                // Strictly outside the knurled outer ring (R+6…R+12), lifted clear of it.
+                let lr = Self.turretR + 22
+                d.anamorphic(CausticSpec.turretName(kind), .engraved, at: at(cx + cos(ang) * lr, sin(ang) * lr, 4.2), a: V3(1, 0, 0), b: V3(0, 1, 0),
                              points: front ? 8.5 : 6, color: front ? CausticLight.gold * 1.3 : CausticLight.brassLit * 0.6,
                              alpha: a * Float(rise) * depthFade, weight: front ? 0.5 : 0)
             }
@@ -431,7 +441,7 @@ struct CausticBenchRenderer {
     func irisFrame(_ cfg: AlarmConfig) -> simd_float4x4 {
         let raise = scene.irisRaise.value
         let r = Self.irisRadius
-        let height = (r + 4) * raise + 1.5
+        let height = Self.beamZ * raise + 1.5 * (1 - raise)
         return frame(irisDX(cfg), 0, height) * CausticMatrix.rotate(-40 * .pi / 180, F3(0, 0, 1)) *
             CausticMatrix.rotate(raise * .pi / 2, F3(0, 1, 0)) * CausticMatrix.scale(Float(r))
     }
@@ -441,7 +451,7 @@ struct CausticBenchRenderer {
         let mid = (rail.lowerBound + rail.upperBound) / 2
         // The beam spilling through the aperture rakes the blades and the stone in front.
         let ic = irisFrame(cfg) * F4(0, 0, 0, 1)
-        d.lights.append(.init(position: F3(ic.x - 26, ic.y + 30, ic.z + 22), radius: 70, color: CausticLight.amber * (0.55 * a)))
+        d.lights.append(.init(position: F3(ic.x - 26, ic.y + 30, ic.z + 22), radius: 34, color: CausticLight.amber * (0.3 * a)))
         d.mesh(frame(mid, 16), .brass(polish: 0.3, brushed: 0.9), alpha: a) {
             $0.box(F3(0, 0, 1.2), F3(Float((rail.upperBound - rail.lowerBound) / 2 + 6), 2.4, 1.2), chamfer: 0.5)
         }
@@ -456,7 +466,7 @@ struct CausticBenchRenderer {
         let raise = scene.irisRaise.value
         let f = irisFrame(cfg)
         // Mounting post.
-        d.add(.cylinder, frame(irisDX(cfg), 0) * CausticMatrix.scale(F3(2, 2, Float(max(1.5, (Self.irisRadius + 4) * raise - Self.irisRadius + 2)))),
+        d.add(.cylinder, frame(irisDX(cfg), 0) * CausticMatrix.scale(F3(2, 2, Float(max(1.5, Self.beamZ * raise - Self.irisRadius + 2)))),
               .brass(polish: 0.3, brushed: 0.6), alpha: a)
         // Knurled brass housing + 12 blued-steel blades.
         d.add(.torus(9), f, .brass(polish: 0.25, brushed: 0.2, knurl: 90), alpha: a)
@@ -471,13 +481,9 @@ struct CausticBenchRenderer {
             }
         }
         if raise > 0.5, cfg.enabled {
-            // The golden tether passes through the aperture.
-            let from = at(CausticBenchStation.socketDX[max(0, min(3, cfg.missions.count - 1))] + 20, 0, 18)
+            // The beam threads the aperture centre (drawn by `beam`); a glint marks it.
             let c = f * F4(0, 0, 0, 1)
-            let centre = V3(Double(c.x), Double(c.y), Double(c.z))
-            let beyond = centre + (centre - from) * (18 / max(1, simd_length(centre - from)))
-            d.line([from, centre, beyond], width: 0.9, color: CausticLight.gold * 1.3, alpha: a, soft: 1.8)
-            d.point(centre, size: 4, color: CausticLight.amber, alpha: a)
+            d.point(V3(Double(c.x), Double(c.y), Double(c.z)), size: 4, color: CausticLight.amber, alpha: a)
         }
         d.anamorphic(CausticIrisRail.readout(minutes: raise > 0.5 ? Int(scene.irisSlide.value.rounded()) : 0), .readout,
                      at: at(mid, 50, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 9,
