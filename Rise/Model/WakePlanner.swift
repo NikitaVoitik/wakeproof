@@ -29,6 +29,8 @@ struct WakeSession: Codable, Equatable, Sendable {
     var startedAt: Date?
     /// Backups that rang before the chain was last pushed out by a mission.
     var rungBefore: Int = 0
+    /// When those earlier backups rang (for the history map).
+    var rungTimes: [Date] = []
 
     init(occurrence: Date, backupsStart: Date, count: Int?, interval: TimeInterval, completed: Bool = false, phase: Phase = .mission) {
         self.occurrence = occurrence
@@ -39,7 +41,7 @@ struct WakeSession: Codable, Equatable, Sendable {
         self.phase = phase
     }
 
-    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, rungBefore }
+    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, rungBefore, rungTimes }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -51,6 +53,12 @@ struct WakeSession: Codable, Equatable, Sendable {
         phase = try c.decodeIfPresent(Phase.self, forKey: .phase) ?? .mission
         startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
         rungBefore = try c.decodeIfPresent(Int.self, forKey: .rungBefore) ?? 0
+        rungTimes = (try? c.decodeIfPresent([Date].self, forKey: .rungTimes)) ?? []
+    }
+
+    /// Every backup that has rung this session, with its time, across mission deferrals.
+    func rungBackupDates(at now: Date) -> [Date] {
+        rungTimes + (0..<firedBackups(at: now)).map(backupDate)
     }
 
     /// Every backup that has rung this session, across mission deferrals.
@@ -193,6 +201,7 @@ enum WakePlanner {
     static func deferForMission(_ session: WakeSession, now: Date) -> WakeSession {
         var s = session
         s.rungBefore = session.totalRung(at: now)
+        s.rungTimes = session.rungBackupDates(at: now)
         if s.startedAt == nil { s.startedAt = now }
         if let remaining = session.remainingBackups(at: now) {
             s.count = max(remaining, minimumBackupsDuringMission)

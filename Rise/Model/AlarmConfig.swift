@@ -57,19 +57,28 @@ enum Difficulty: String, Codable, CaseIterable, Identifiable, Hashable, Sendable
 struct MissionStep: Codable, Hashable, Sendable {
     var kind: MissionKind
     var difficulty: Difficulty = .normal
+    /// Typing: the phrase to copy (nil: the default phrase).
+    var phrase: String? = nil
+    /// Walk: an exact step target that overrides the difficulty preset.
+    var steps: Int? = nil
+    /// Photo: this mission's own reference photo (nil: the alarm's `photoID`).
+    var photoID: String? = nil
 
     init(kind: MissionKind, difficulty: Difficulty = .normal) {
         self.kind = kind
         self.difficulty = difficulty
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, difficulty }
+    private enum CodingKeys: String, CodingKey { case kind, difficulty, phrase, steps, photoID }
 
     /// A missing or unknown difficulty falls back to Normal instead of losing the alarm.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         kind = try c.decode(MissionKind.self, forKey: .kind)
         difficulty = (try? c.decodeIfPresent(Difficulty.self, forKey: .difficulty)) ?? .normal
+        phrase = try? c.decodeIfPresent(String.self, forKey: .phrase)
+        steps = try? c.decodeIfPresent(Int.self, forKey: .steps)
+        photoID = try? c.decodeIfPresent(String.self, forKey: .photoID)
     }
 }
 
@@ -130,6 +139,8 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
     var photoID: String?
     /// A "ring in 20 min" alarm: removed once it has rung and been dealt with.
     var isQuick: Bool = false
+    /// The final fraction of a second of the touch that set this alarm (Foil UI).
+    var touchPrint: TouchPrint?
 
     init() {}
 
@@ -146,7 +157,7 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, hour, minute, weekdays, label, enabled, missions, mission, backupsUntilDone,
-             backupCount, backupIntervalMinutes, wakeCheckMinutes, scanPayload, oneShotDate, photoID, isQuick
+             backupCount, backupIntervalMinutes, wakeCheckMinutes, scanPayload, oneShotDate, photoID, isQuick, touchPrint
     }
 
     /// Tolerates configs saved by older builds (single `mission`, no new fields).
@@ -171,6 +182,7 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
         oneShotDate = try c.decodeIfPresent(Date.self, forKey: .oneShotDate)
         photoID = try c.decodeIfPresent(String.self, forKey: .photoID)
         isQuick = try c.decodeIfPresent(Bool.self, forKey: .isQuick) ?? false
+        touchPrint = try? c.decodeIfPresent(TouchPrint.self, forKey: .touchPrint)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -190,6 +202,7 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
         try c.encodeIfPresent(oneShotDate, forKey: .oneShotDate)
         try c.encodeIfPresent(photoID, forKey: .photoID)
         if isQuick { try c.encode(isQuick, forKey: .isQuick) }
+        try c.encodeIfPresent(touchPrint, forKey: .touchPrint)
     }
 
     var repeats: Bool { !weekdays.isEmpty }
@@ -213,5 +226,65 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
     var mainSignature: String {
         let days = weekdays.map(\.rawValue).sorted().map(String.init).joined(separator: ",")
         return "\(hour):\(minute)|\(days)|\(oneShotDate?.timeIntervalSince1970 ?? 0)|\(label)|\(mission.rawValue)|v2"
+    }
+}
+
+/// The last fraction of a second of the touch that committed an alarm: where it
+/// sat, how big the contact was and how it slipped as it lifted. Positions are
+/// normalized to the screen (0…1) so the print survives a different device.
+struct TouchPrint: Codable, Hashable, Sendable {
+    struct Sample: Codable, Hashable, Sendable {
+        /// Normalized position (0…1 of the screen's width and height).
+        var x: Double
+        var y: Double
+        /// Contact radius in points (UITouch.majorRadius).
+        var radius: Double
+        /// Seconds since the first kept sample.
+        var t: Double
+    }
+
+    /// How much of the end of a touch is kept.
+    static let window: Double = 0.45
+    static let maxSamples = 48
+
+    var samples: [Sample]
+
+    init(samples: [Sample]) {
+        self.samples = Self.trimmed(samples)
+    }
+
+    /// Keeps only the last `window` seconds (at most `maxSamples`), re-timed from zero.
+    static func trimmed(_ raw: [Sample]) -> [Sample] {
+        guard let last = raw.last else { return [] }
+        var kept = raw.filter { last.t - $0.t <= window + 1e-9 }
+        if kept.count > maxSamples {
+            let stride = Double(kept.count - 1) / Double(maxSamples - 1)
+            kept = (0..<maxSamples).map { kept[Int((Double($0) * stride).rounded())] }
+        }
+        let t0 = kept.first?.t ?? 0
+        return kept.map { Sample(x: min(max($0.x, 0), 1), y: min(max($0.y, 0), 1), radius: max($0.radius, 1), t: $0.t - t0) }
+    }
+
+    var anchor: (x: Double, y: Double)? { samples.first.map { ($0.x, $0.y) } }
+    var duration: Double { samples.last?.t ?? 0 }
+    /// End minus start: the little slip as the finger lifted.
+    var skid: (dx: Double, dy: Double) {
+        guard let a = samples.first, let b = samples.last else { return (0, 0) }
+        return (b.x - a.x, b.y - a.y)
+    }
+    var meanRadius: Double {
+        samples.isEmpty ? 22 : samples.map(\.radius).reduce(0, +) / Double(samples.count)
+    }
+
+    /// Position and radius at time `t`, interpolated (for replaying the print).
+    func sample(at t: Double) -> Sample? {
+        guard let first = samples.first else { return nil }
+        if t <= first.t { return first }
+        for (a, b) in zip(samples, samples.dropFirst()) where t <= b.t {
+            let f = b.t > a.t ? (t - a.t) / (b.t - a.t) : 1
+            return Sample(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f,
+                          radius: a.radius + (b.radius - a.radius) * f, t: t)
+        }
+        return samples.last
     }
 }

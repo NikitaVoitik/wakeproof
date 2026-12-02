@@ -315,17 +315,20 @@ enum AlarmScheduler {
                 switch session.phase {
                 case .mission:
                     let check = escaped ? nil : WakePlanner.checkSession(for: config, completedAt: now)
-                    state.record(WakeRecord(configID: configID, label: config.displayLabel, missions: config.missionSteps,
+                    var record = WakeRecord(configID: configID, label: config.displayLabel, missions: config.missionSteps,
                                             ringAt: session.occurrence, startedAt: session.startedAt ?? now, doneAt: now,
                                             backupsRung: session.totalRung(at: now), outcome: escaped ? .escaped : .done,
-                                            checkMinutes: check == nil ? 0 : config.wakeCheckMinutes))
+                                            checkMinutes: check == nil ? 0 : config.wakeCheckMinutes)
+                    record.marks = session.rungBackupDates(at: now).map { WakeMark(kind: .backup, at: $0) }
+                    state.record(record)
                     if let check {
                         state.sessions[configID] = check
                         state.scheduledBackups[configID] = nil
                         return
                     }
                 case .check:
-                    state.recordCheck(configID: configID, session.acceptsConfirmation(at: now) && !escaped ? .passed : .missed)
+                    state.recordCheck(configID: configID, session.acceptsConfirmation(at: now) && !escaped ? .passed : .missed,
+                                      checkAt: session.occurrence, at: now)
                 }
             }
             state.sessions[configID]?.completed = true
@@ -346,6 +349,12 @@ enum AlarmScheduler {
             sound: .default
         )
         _ = try await manager.schedule(id: testAlarmID, configuration: configuration)
+    }
+
+    /// Withdraws a pending test alarm (the visible cancel during its ten seconds).
+    static func cancelTestAlarm() {
+        try? manager.stop(id: testAlarmID)
+        cancel(testAlarmID)
     }
 
     // MARK: AlarmKit plumbing

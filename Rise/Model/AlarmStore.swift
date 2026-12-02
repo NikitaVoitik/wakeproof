@@ -33,9 +33,20 @@ struct PersistedState: Codable {
     }
 
     /// The wake-up check result belongs to the morning it followed.
-    mutating func recordCheck(configID: UUID, _ result: WakeRecord.Check) {
+    mutating func recordCheck(configID: UUID, _ result: WakeRecord.Check, checkAt: Date? = nil, at: Date? = nil) {
         guard let index = history.lastIndex(where: { $0.configID == configID }) else { return }
         history[index].check = result
+        // Attempt marks: kept on the same morning, so a restart retains what came before.
+        guard let checkAt, let at else { return }
+        var marks = history[index].marks ?? []
+        marks.append(WakeMark(kind: .checkRang, at: checkAt))
+        if result == .passed {
+            marks.append(WakeMark(kind: .checkPassed, at: at))
+        } else {
+            marks.append(WakeMark(kind: .checkMissed, at: checkAt.addingTimeInterval(WakePlanner.checkWindow)))
+            if at > checkAt.addingTimeInterval(WakePlanner.checkWindow) { marks.append(WakeMark(kind: .restartDone, at: at)) }
+        }
+        history[index].marks = marks
     }
 }
 

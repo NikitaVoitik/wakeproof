@@ -128,6 +128,107 @@ SCENES = [
     ("expiry-sheet", "Signing expiry sheet", lambda: state(typical()), {"RiseScene": "expiry-sheet", "RiseFakeExpiryHours": 31.0}, [], 1.6, "all"),
 ]
 
+# Foil ("Meet Me Here") scenes: launched with `-RiseScene foil-*`; see Rise/Foil/FoilDebug.swift.
+def foil_typical():
+    """Weekday commute (five pleats), Sunday swimming, two Tuesday alarms sharing 06:43, one off."""
+    out = typical(chain=CHAIN, check=8)
+    out[0].update(hour=6, minute=43, label="First train", weekdays=[2, 3, 4, 5, 6],
+                  touchPrint=dict(samples=[dict(x=0.46, y=0.42, radius=21, t=0), dict(x=0.455, y=0.421, radius=22, t=0.15),
+                                           dict(x=0.44, y=0.423, radius=20, t=0.3), dict(x=0.43, y=0.424, radius=17, t=0.42)]))
+    out[0]["missions"] = [dict(kind="math", difficulty="normal"), dict(kind="photo", difficulty="normal"), dict(kind="walk", difficulty="easy")]
+    out[0]["backupsUntilDone"] = False
+    out[0]["backupCount"] = 3
+    out[0]["backupIntervalMinutes"] = 3
+    out[2].update(hour=9, minute=10, weekdays=[1], label="Swimming")
+    out[1].update(hour=6, minute=43, weekdays=[3], label="Bins out", enabled=True,
+                  touchPrint=dict(samples=[dict(x=0.47, y=0.43, radius=19, t=0), dict(x=0.475, y=0.432, radius=18, t=0.3)]))
+    out.append(config("44444444-4444-4444-8444-444444444444", 22, 30, [2, 3, 4, 5, 6, 7, 1], "Wind down", False, "none", 1, 3))
+    return out
+
+
+def foil_state(session=None, hist=None, mission=None, chain=None, check=8, photo=None):
+    cs = foil_typical()
+    if chain:
+        cs[0]["missions"] = chain
+    if photo:
+        cs[0]["photoID"] = photo
+    cs[0]["wakeCheckMinutes"] = check
+    return state(cs, session, hist)
+
+
+def foil_ringing():
+    n = now()
+    return foil_state(dict(occurrence=n - 400, backupsStart=n + 100, interval=180, count=3, completed=False, rungBefore=2,
+                           rungTimes=[n - 220, n - 40]))
+
+
+def foil_check(ringing):
+    n = now()
+    occ = n - 20 if ringing else n + 420
+    return foil_state(dict(occurrence=occ, backupsStart=occ + 120, interval=180, count=3, completed=False, phase="check"), history())
+
+
+def foil_history():
+    h = history()
+    n = now()
+    for r in h:
+        r["configID"] = A
+        r["label"] = "First train"
+    # A restarted morning: check missed at +18 min, finished again at +26.
+    h[2]["marks"] = [dict(kind="backup", at=h[2]["ringAt"] + 180), dict(kind="backup", at=h[2]["ringAt"] + 360),
+                     dict(kind="checkRang", at=h[2]["ringAt"] + 1260 + 600), dict(kind="checkMissed", at=h[2]["ringAt"] + 1260 + 720),
+                     dict(kind="restartDone", at=h[2]["ringAt"] + 1260 + 1100)]
+    h[6]["marks"] = [dict(kind="backup", at=h[6]["ringAt"] + 180), dict(kind="checkRang", at=h[6]["ringAt"] + 260 + 480),
+                     dict(kind="checkPassed", at=h[6]["ringAt"] + 260 + 540)]
+    # A second alarm on the same date branches from the same mark.
+    extra = dict(h[6]); extra["id"] = "00000000-0000-4000-8000-0000000000aa"; extra["configID"] = B; extra["label"] = "Bins out"
+    extra["ringAt"] = h[6]["ringAt"] + 1800; extra["startedAt"] = extra["ringAt"] + 30; extra["doneAt"] = extra["ringAt"] + 150
+    extra["backupsRung"] = 0; extra.pop("marks", None); extra["check"] = None; extra["checkMinutes"] = 0
+    h.append(extra)
+    return foil_state(hist=h)
+
+
+def foil_mission(kind, diff="normal", step=None, photo=None):
+    n = now()
+    chain = [dict(kind=kind, difficulty=diff, **(step or {}))]
+    return foil_state(dict(occurrence=n - 300, backupsStart=n + 112, interval=180, count=3, completed=False, rungBefore=2,
+                           rungTimes=[n - 120, n - 10]), chain=chain, photo=photo)
+
+
+FOIL = {"RiseScene": "foil"}
+FOIL_SCENES = [
+    ("foil-empty", "Empty sheet", lambda: state([]), {}, [], 1.5, "dark"),
+    ("foil-home", "Face-on: next alarm", lambda: foil_state(), {}, [], 1.5, "dark"),
+    ("foil-edge", "Edge-on week", lambda: foil_state(), {"RiseScene": "foil-edge"}, [], 2.2, "dark"),
+    ("foil-splay", "Coincident folds fanned apart", lambda: foil_state(), {"RiseScene": "foil-splay"}, [], 2.2, "dark"),
+    ("foil-ridge", "Touched ridge readout", lambda: foil_state(), {"RiseScene": "foil-ridge"}, [], 1.5, "dark"),
+    ("foil-scrub", "Scrubbing the dated edge", lambda: foil_state(), {"RiseScene": "foil-scrub"}, [], 1.5, "dark"),
+    ("foil-make", "Making: hour sweep", lambda: foil_state(), {"RiseScene": "foil-make"}, [], 1.8, "dark"),
+    ("foil-make-minutes", "Making: minute ridges", lambda: foil_state(), {"RiseScene": "foil-make-minutes"}, [], 1.8, "dark"),
+    ("foil-leaves", "Weekday leaves", lambda: foil_state(), {"RiseScene": "foil-leaves"}, [], 1.8, "dark"),
+    ("foil-edit", "Editing a saved ridge", lambda: foil_state(), {"RiseScene": "foil-edit"}, [], 1.8, "dark"),
+    ("foil-off", "Off shim slipped in", lambda: foil_state(), {"RiseScene": "foil-off"}, [], 1.8, "dark"),
+    ("foil-spent", "Re-arming a spent one-off", lambda: foil_state(), {"RiseScene": "foil-spent"}, [], 1.8, "dark"),
+    ("foil-loose", "Erased: loose impression (undo)", lambda: foil_state(), {"RiseScene": "foil-loose"}, [], 1.8, "dark"),
+    ("foil-chain", "Inside the contact: mission chain", lambda: foil_state(), {"RiseScene": "foil-chain"}, [], 2.2, "dark"),
+    ("foil-sample", "Plate sample demonstrating", lambda: foil_state(), {"RiseScene": "foil-sample"}, [], 2.2, "dark"),
+    ("foil-nap", "Nap corner pulled", lambda: foil_state(), {"RiseScene": "foil-nap"}, [], 1.5, "dark"),
+    ("foil-test", "Test in 10 s", lambda: foil_state(), {"RiseScene": "foil-test"}, [], 1.5, "dark"),
+    ("foil-crease", "Turned away: Missions unfinished", foil_ringing, {"RiseScene": "foil-crease"}, [], 1.5, "dark"),
+    ("foil-history", "History on the reverse", foil_history, {"RiseScene": "foil-history"}, [], 2.2, "dark"),
+    ("foil-history-trace", "History: touched trace", foil_history, {"RiseScene": "foil-history-trace"}, [], 2.2, "dark"),
+    ("foil-morning", "06:43: replayed print + math", foil_ringing, {"RiseScene": "mission"}, [], 1.2, "dark"),
+    ("foil-check", "Wake-up check", lambda: foil_check(True), {"RiseScene": "check"}, [], 1.5, "dark"),
+    ("foil-emergency", "Emergency stop held", foil_ringing, {"RiseScene": "foil-emergency"}, [], 3.5, "dark"),
+    ("foil-finale", "Finishing", foil_ringing, {"RiseScene": "finale"}, [], 2.5, "dark"),
+] + [
+    (f"foil-m-{k}", f"Mission {k}", (lambda k=k, d=d, st=st, ph=ph: foil_mission(k, d, st, ph)), {"RiseScene": "mission", "RiseFakeCamera": True, **x}, [], 2.0, "dark")
+    for k, d, st, ph, x in [("math", "normal", None, None, {}), ("shake", "normal", None, None, {"RiseShakeCount": 2}),
+                            ("memory", "normal", None, None, {}), ("typing", "hard", {"phrase": "First train, 06:58!"}, None, {}),
+                            ("walk", "normal", {"steps": 40}, None, {}), ("order", "hard", None, None, {}),
+                            ("photo", "normal", None, "debug", {}), ("scan", "normal", None, None, {}), ("none", "normal", None, None, {})]
+]
+
 VARIANTS = {
     "light": ("light", "large"),
     "dark": ("dark", "large"),

@@ -19,6 +19,14 @@ struct ContentView: View {
     @AppStorage("rise.onboarded") private var onboarded = false
 
     var body: some View {
+        if FoilDesign.isActive {
+            FoilRoot()
+        } else {
+            reedglass
+        }
+    }
+
+    @ViewBuilder private var reedglass: some View {
         @Bindable var store = store
         let now = Date()
         let live = store.activeSessions(now: now)

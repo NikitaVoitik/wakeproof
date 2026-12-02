@@ -28,6 +28,9 @@ struct WakeRecord: Codable, Identifiable, Equatable, Sendable {
     /// Minutes until the wake-up check, 0 when it was off.
     var checkMinutes: Int = 0
     var check: Check?
+    /// What happened when, for the history map: backups that rang, the wake-up
+    /// check and any restarted attempt. nil for mornings logged by older builds.
+    var marks: [WakeMark]? = nil
 
     /// Ring to done.
     var upAfter: TimeInterval? { doneAt.map { $0.timeIntervalSince(ringAt) } }
@@ -49,4 +52,23 @@ extension WakeRecord {
         if m < 60 { return s % 60 >= 30 && m < 10 ? "\(m) min \(s % 60) s" : "\(m) min" }
         return m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min"
     }
+}
+
+/// One event of a morning, at its actual time.
+struct WakeMark: Codable, Equatable, Hashable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        /// A backup alarm rang.
+        case backup
+        /// The wake-up check rang.
+        case checkRang
+        /// "I'm up" in time.
+        case checkPassed
+        /// The check window closed; mission one came back and the backups restarted.
+        case checkMissed
+        /// The restarted chain was finished (the end of the new segment).
+        case restartDone
+    }
+
+    var kind: Kind
+    var at: Date
 }
