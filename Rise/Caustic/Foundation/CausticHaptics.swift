@@ -10,6 +10,14 @@ final class CausticHaptics {
 
     private var engine: CHHapticEngine?
     private var continuous: [String: CHHapticAdvancedPatternPlayer] = [:]
+    /// Last requested parameters of each live continuous player, so a reset
+    /// engine can bring them back exactly where they were.
+    private var continuousParams: [String: (intensity: Float, sharpness: Float)] = [:]
+    /// Last dynamic control values sent to each continuous player.
+    private var continuousControl: [String: (intensity: Float, sharpness: Float)] = [:]
+    /// `isAutoShutdownEnabled` lets iOS stop the engine while idle; the
+    /// stopped handler records that so the next pattern restarts it first.
+    private var running = false
     let supported = CHHapticEngine.capabilitiesForHardware().supportsHaptics
 
     private init() { start() }
@@ -20,13 +28,54 @@ final class CausticHaptics {
             let engine = try CHHapticEngine()
             engine.playsHapticsOnly = true
             engine.isAutoShutdownEnabled = true
-            engine.resetHandler = { [weak self] in
-                Task { @MainActor in try? self?.engine?.start() }
+            engine.stoppedHandler = { [weak self] _ in
+                Task { @MainActor in self?.running = false }
             }
-            try engine.start()
+            engine.resetHandler = { [weak self] in
+                // The server restarted: every player is invalid. Restart the
+                // engine and rebuild the continuous players that were live.
+                Task { @MainActor in self?.recoverFromReset() }
+            }
             self.engine = engine
+            try engine.start()
+            running = true
         } catch {
             engine = nil
+        }
+    }
+
+    /// Starts the engine if iOS stopped it (auto-shutdown, interruption,
+    /// backgrounding). Returns false when haptics cannot play.
+    @discardableResult
+    func ensureRunning() -> Bool {
+        guard let engine else { return false }
+        if running { return true }
+        do {
+            try engine.start()
+            running = true
+        } catch {
+            return false
+        }
+        // Players die with a stopped engine: rebuild the live continuous ones.
+        if !continuousParams.isEmpty { rebuildContinuous() }
+        return true
+    }
+
+    private func recoverFromReset() {
+        running = false
+        _ = ensureRunning()
+        rebuildContinuous()
+    }
+
+    private func rebuildContinuous() {
+        let live = continuousParams
+        let control = continuousControl
+        continuous.removeAll()
+        continuousParams.removeAll()
+        continuousControl.removeAll()
+        for (key, p) in live {
+            startContinuous(key, intensity: p.intensity, sharpness: p.sharpness)
+            if let c = control[key] { modulate(key, intensity: c.intensity, sharpness: c.sharpness) }
         }
     }
 
@@ -54,11 +103,16 @@ final class CausticHaptics {
     }
 
     private func play(_ events: [CHHapticEvent], curves: [CHHapticParameterCurve] = []) {
-        guard let engine else { return }
+        guard let engine, ensureRunning() else { return }
         do {
             let pattern = try CHHapticPattern(events: events, parameterCurves: curves)
             try engine.makePlayer(with: pattern).start(atTime: CHHapticTimeImmediate)
-        } catch {}
+        } catch {
+            // A stale engine (stopped between the check and the start): restart once.
+            running = false
+            guard ensureRunning(), let pattern = try? CHHapticPattern(events: events, parameterCurves: curves) else { return }
+            try? engine.makePlayer(with: pattern).start(atTime: CHHapticTimeImmediate)
+        }
     }
 
     // MARK: Materials
@@ -220,18 +274,30 @@ final class CausticHaptics {
     /// Starts (or retargets) a looping continuous player. Used for the iron
     /// shutter rumble (0.35 / 0.12), the thermal turbine and the phosphor slosh.
     func startContinuous(_ key: String, intensity: Float, sharpness: Float) {
-        guard let engine, continuous[key] == nil else { return }
-        do {
+        guard let engine, continuous[key] == nil, ensureRunning() else { return }
+        continuousParams[key] = (intensity, sharpness)
+        func make() throws -> CHHapticAdvancedPatternPlayer {
             let pattern = try CHHapticPattern(events: [ring(0, duration: 30, intensity: intensity, sharpness: sharpness)], parameters: [])
             let player = try engine.makeAdvancedPlayer(with: pattern)
             player.loopEnabled = true
             try player.start(atTime: CHHapticTimeImmediate)
+            return player
+        }
+        if let player = try? make() {
             continuous[key] = player
-        } catch {}
+        } else {
+            running = false
+            if ensureRunning(), let player = try? make() { continuous[key] = player }
+        }
     }
 
     /// Live modulation (e.g. accelerometer jerk → slosh intensity, heat → turbine pitch).
+    /// Intensity control scales the player's base intensity (0…1); sharpness
+    /// control is added to its base sharpness (−1…1).
     func modulate(_ key: String, intensity: Float, sharpness: Float) {
+        guard continuous[key] != nil else { return }
+        continuousControl[key] = (intensity, sharpness)
+        ensureRunning()
         guard let player = continuous[key] else { return }
         try? player.sendParameters([
             CHHapticDynamicParameter(parameterID: .hapticIntensityControl, value: max(0, min(1, intensity)), relativeTime: 0),
@@ -242,6 +308,8 @@ final class CausticHaptics {
     func stopContinuous(_ key: String) {
         try? continuous[key]?.stop(atTime: CHHapticTimeImmediate)
         continuous[key] = nil
+        continuousParams[key] = nil
+        continuousControl[key] = nil
     }
 
     /// Directional liquid impact (shake): the jerk vector sets weight.

@@ -76,7 +76,9 @@ final class CausticCameraRig {
     /// Simulator stand-in for Vision: a code appears under the hair with a
     /// slightly skewed quad (debug arg `RiseFakeScan`).
     func simulate(payload: String) {
-        code = (payload, [CGPoint(x: 0.30, y: 0.36), CGPoint(x: 0.71, y: 0.33), CGPoint(x: 0.73, y: 0.66), CGPoint(x: 0.28, y: 0.68)])
+        // The stand-in "code" is the frame drawn on the wall of `fakeFrame()` (image space, top-left origin).
+        code = (payload, [CGPoint(x: 290.0 / 480, y: 240.0 / 640), CGPoint(x: 430.0 / 480, y: 240.0 / 640),
+                          CGPoint(x: 430.0 / 480, y: 400.0 / 640), CGPoint(x: 290.0 / 480, y: 400.0 / 640)])
         onCode?(payload)
     }
 

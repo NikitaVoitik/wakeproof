@@ -257,39 +257,138 @@ struct CausticBeam: View {
     }
 }
 
-/// Zero missions: one heavy dawn-gate slide across the beam.
+/// Zero missions: the Dawn Gate. A machined obsidian-and-brass optical beam
+/// shutter rides a recessed brass track over the dawn slit cut through a
+/// stone bed. Drag its faceted brass-and-crystal gate prism along the track:
+/// the shutter retracts into its housing and uncovers the refracted amber
+/// beam pouring out of the slit behind it.
 struct CausticDawnGate: View {
     let onOpen: () -> Void
     @State private var offset: CGFloat = 0
     @State private var open = false
+    @State private var lastTick = 0
+
+    private let bedH: CGFloat = 168
+    private let slotH: CGFloat = 34
+    private let prismW: CGFloat = 30
 
     var body: some View {
         GeometryReader { geo in
-            let travel = geo.size.width - 120
-            ZStack(alignment: .leading) {
-                Capsule().fill(CausticPalette.iron).frame(height: 84)
-                    .overlay(Capsule().strokeBorder(CausticPalette.ironEdge, lineWidth: 2))
-                CausticBeam(intensity: Double(offset / max(travel, 1)) * 2).padding(.leading, offset + 60)
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(LinearGradient(colors: [CausticPalette.brassLit, CausticPalette.brass], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 70, height: 76)
-                    .overlay(Text("DAWN").font(CausticType.engraved(8)).foregroundStyle(Color.black.opacity(0.7)))
-                    .offset(x: offset + 4)
-                    .gesture(DragGesture().onChanged { v in
-                        guard !open else { return }
-                        offset = max(0, min(travel, v.translation.width))
-                    }.onEnded { _ in
-                        if offset > travel * 0.9 { open = true; withAnimation(.easeOut(duration: 0.2)) { offset = travel }; onOpen() }
-                        else { withAnimation(.spring(response: 0.3, dampingFraction: 1)) { offset = 0 }; CausticHaptics.shared.dullThud() }
-                    })
+            let w = geo.size.width
+            let slot = CGRect(x: 34, y: (bedH - slotH) / 2, width: w - 68 - 30, height: slotH)
+            let travel = slot.width - prismW
+            let f = Double(offset / max(travel, 1))
+            let gateX = slot.minX + offset
+            ZStack(alignment: .topLeading) {
+                // Honed basalt bed across the beam.
+                CausticPart(kind: .box, shape: 10, bevel: 8, surface: .stone, base: CausticMaterial.basalt, grain: 0.7, seed: 41)
+                    .frame(width: w, height: bedH)
+                // Refracted dawn light fanning out of the uncovered slit onto the stone.
+                Canvas { ctx, size in
+                    guard f > 0.002 else { return }
+                    var g = ctx
+                    g.addFilter(.blur(radius: 10))
+                    let open = CGRect(x: slot.minX, y: slot.minY, width: gateX - slot.minX, height: slot.height)
+                    for i in 0..<9 {
+                        let k = Double(i) / 8 - 0.5
+                        var fan = Path()
+                        let x0 = open.minX + open.width * (0.1 + 0.8 * Double(i) / 8)
+                        fan.move(to: CGPoint(x: x0 - 6, y: open.midY))
+                        fan.addLine(to: CGPoint(x: x0 + 6, y: open.midY))
+                        fan.addLine(to: CGPoint(x: x0 + 30 + k * 60, y: k < 0 ? 0 : size.height))
+                        fan.addLine(to: CGPoint(x: x0 - 30 + k * 60, y: k < 0 ? 0 : size.height))
+                        fan.closeSubpath()
+                        g.fill(fan, with: .color(CausticPalette.candle.opacity(0.10 * f)))
+                    }
+                    g.fill(Path(open.insetBy(dx: -6, dy: -14)), with: .color(CausticPalette.candle.opacity(0.35 * f)))
+                }
+                .frame(width: w, height: bedH)
+                .allowsHitTesting(false)
+                // The dawn slit cut through the stone (a dark recess with a faint leak).
+                CausticPart(kind: .box, shape: 3, bevel: 5, recessed: true, surface: .stone, base: Color(hex: 0x0F0E0D), grain: 0.5, seed: 42, shadow: 6)
+                    .frame(width: slot.width + 10, height: slot.height + 14)
+                    .position(x: slot.midX, y: slot.midY)
+                // The beam inside the uncovered part of the slit.
+                ZStack(alignment: .leading) {
+                    LinearGradient(colors: [CausticPalette.candle.opacity(0.55), CausticPalette.gold.opacity(0.9), CausticPalette.candle.opacity(0.55)],
+                                   startPoint: .top, endPoint: .bottom)
+                    Rectangle().fill(CausticMaterial.moltenGold).frame(height: 3).blur(radius: 1)
+                }
+                .frame(width: max(0, gateX - slot.minX + 4), height: slot.height - 6)
+                .opacity(0.25 + 0.75 * min(1, f * 3))
+                .position(x: slot.minX + (gateX - slot.minX + 4) / 2, y: slot.midY)
+                // Recessed brass track rails above and below the slit.
+                ForEach([slot.minY - 9, slot.maxY + 9], id: \.self) { y in
+                    CausticPart(kind: .box, shape: 2, bevel: 2.5, recessed: true, surface: .brushed, base: CausticMaterial.brassDark,
+                                tint: CausticMaterial.brassSpec, grain: 0.6, seed: y, shadow: 2, specular: 0.8)
+                        .frame(width: slot.width + 26, height: 8)
+                        .position(x: slot.midX + 10, y: y)
+                }
+                // The obsidian shutter blade, retracting into its brass housing on the right.
+                CausticPart(kind: .box, shape: 2, bevel: 4, surface: .glass, base: CausticMaterial.obsidian, tint: CausticMaterial.glassSheen, seed: 43, specular: 0.9)
+                    .frame(width: max(0, slot.maxX - gateX), height: slot.height - 2)
+                    .position(x: gateX + (slot.maxX - gateX) / 2, y: slot.midY)
+                housing(slot: slot, w: w)
+                gatePrism(lit: f)
+                    .frame(width: prismW + 14, height: slotH + 40)
+                    .position(x: gateX + prismW / 2, y: slot.midY)
+                    // Global space: the prism moves under the finger, so local translation would feed back.
+                    .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                        .onChanged { v in
+                            guard !open else { return }
+                            offset = max(0, min(travel, v.translation.width))
+                            // A fine escapement detent every 8 % of the track.
+                            let k = Int(offset / travel * 12)
+                            if k != lastTick { lastTick = k; CausticHaptics.shared.microTick() }
+                        }
+                        .onEnded { _ in
+                            if offset > travel * 0.9 {
+                                open = true
+                                withAnimation(.easeOut(duration: 0.2)) { offset = travel }
+                                onOpen()
+                            } else {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 1)) { offset = 0 }
+                                lastTick = 0
+                                CausticHaptics.shared.dullThud()
+                            }
+                        })
+                Text("DAWN")
+                    .font(CausticType.engraved(7.5)).tracking(2)
+                    .causticEtched(CausticPalette.brass.opacity(0.8), depth: 0.6)
+                    .position(x: slot.maxX - 30, y: slot.maxY + 30)
+                    .allowsHitTesting(false)
             }
-            .frame(maxHeight: .infinity)
+            .frame(width: w, height: bedH)
         }
-        .padding(.horizontal, 24)
-        .frame(height: 120)
+        .frame(height: bedH)
+        .padding(.horizontal, 20)
         .accessibilityElement()
         .accessibilityLabel("Dawn gate")
+        .accessibilityHint("Slide the gate prism to the right to open the dawn beam")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
+    }
+
+    /// The brass housing the shutter blade retracts into.
+    private func housing(slot: CGRect, w: CGFloat) -> some View {
+        CausticPart(kind: .box, shape: 5, bevel: 6, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+                    grain: 0.6, knurl: 0, seed: 44, specular: 1.0)
+            .frame(width: 34, height: slot.height + 34)
+            .position(x: slot.maxX + 14, y: slot.midY)
+            .shadow(color: .black.opacity(0.8), radius: 5, x: -2, y: 3)
+    }
+
+    /// The faceted gate prism: a brass carriage holding a cut crystal that
+    /// catches more of the beam the further the gate is opened.
+    private func gatePrism(lit: Double) -> some View {
+        ZStack {
+            CausticPart(kind: .box, shape: 4, bevel: 5, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+                        grain: 0.7, knurl: 7, seed: 45, specular: 1.1)
+                .frame(width: prismW + 10, height: slotH + 40)
+            CausticFacetCrystal(lit: 0.25 + 0.75 * lit, gold: lit > 0.85)
+                .frame(width: prismW - 6, height: slotH + 8)
+        }
+        .shadow(color: .black.opacity(0.85), radius: 6, x: 2, y: 4)
+        .contentShape(Rectangle().inset(by: -14))
     }
 }

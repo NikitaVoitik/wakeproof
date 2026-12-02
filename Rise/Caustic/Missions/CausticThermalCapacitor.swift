@@ -21,7 +21,8 @@ struct CausticThermalCapacitor: View {
     @State private var critical = false
     @State private var loop: Task<Void, Never>?
 
-    private let lens: CGFloat = 270
+    private let lens: CGFloat = 256
+    private let housing: CGFloat = 30
     private let rings = 8
 
     private var focal: CGPoint {
@@ -41,15 +42,20 @@ struct CausticThermalCapacitor: View {
                     Circle().fill(RadialGradient(colors: [CausticPalette.gold.opacity(0.65), CausticPalette.candle.opacity(0.15), .clear], center: .center, startRadius: 0, endRadius: lens / 2))
                         .transition(.opacity)
                 }
-                // Concentric brass heat graduations, igniting outward with the charge.
+                // Concentric heat graduations engraved into the glass, igniting outward with the charge.
                 ForEach(0..<rings, id: \.self) { i in
                     let lit = charge * Double(rings) > Double(i)
-                    Circle()
-                        .stroke(lit ? ringColor(i) : CausticPalette.brass.opacity(0.32), lineWidth: lit ? 1.4 : 0.7)
-                        .frame(width: lens * (0.32 + 0.68 * CGFloat(i) / CGFloat(rings - 1)))
-                        .shadow(color: lit ? CausticPalette.candle.opacity(0.6) : .clear, radius: 3)
+                    let d = lens * (0.32 + 0.62 * CGFloat(i) / CGFloat(rings - 1))
+                    ZStack {
+                        Circle().stroke(.black.opacity(0.85), lineWidth: 1.4).offset(x: -0.4, y: -0.6)
+                        Circle().stroke(lit ? ringColor(i) : CausticMaterial.brassSpec.opacity(0.16), lineWidth: lit ? 1.3 : 0.6)
+                            .shadow(color: lit ? CausticPalette.candle.opacity(0.6) : .clear, radius: 3)
+                    }
+                    .frame(width: d, height: d)
                 }
-                Circle().strokeBorder(CausticPalette.brassLit.opacity(0.7), lineWidth: 3)
+                // The thick lens's ground bevel and polished face (only its light adds).
+                CausticPart(kind: .disc, bevel: 22, surface: .glass, base: CausticMaterial.obsidian, tint: CausticMaterial.glassSheen, seed: 121, specular: 1.5)
+                    .blendMode(.plusLighter)
                 // Hard: the slowly orbiting amber focal point.
                 if spec.holdDrifts && !critical {
                     Circle()
@@ -71,6 +77,10 @@ struct CausticThermalCapacitor: View {
             .accessibilityLabel("Thermal lens")
             .accessibilityValue("\(Int(charge * 100)) percent")
             .accessibilityHint("Press and hold for \(Int(spec.holdSeconds)) seconds")
+            .padding(housing)
+            .background { CausticLensHousing(lens: lens, housing: housing, charge: charge) }
+            .frame(maxWidth: .infinity)
+            .background { CausticBenchBeam().frame(height: 46) }
 
             Text(critical ? "CRITICAL · TRANSPARENT" : "\(Int(charge * 100))% · HOLD \(Int(spec.holdSeconds))s\(spec.holdDrifts ? " · TRACK THE FOCUS" : "")")
                 .font(CausticType.readout(11, weight: .medium))
@@ -104,7 +114,9 @@ struct CausticThermalCapacitor: View {
         guard !critical else { return }
         touching = true
         inputs.heating = true
-        CausticHaptics.shared.startContinuous("thermal", intensity: 0.35, sharpness: 0.1)
+        // Full-scale player; the intensity control (a multiplier) carries the climb.
+        CausticHaptics.shared.startContinuous("thermal", intensity: 1.0, sharpness: 0.1)
+        CausticHaptics.shared.modulate("thermal", intensity: Float(0.35 + 0.55 * charge), sharpness: Float(0.8 * charge))
         runLoop()
     }
 
@@ -139,7 +151,7 @@ struct CausticThermalCapacitor: View {
                 inputs.awakeFrames = 60
                 if touching {
                     // Turbine climbing in pitch with the charge.
-                    CausticHaptics.shared.modulate("thermal", intensity: Float(0.35 + 0.55 * charge), sharpness: Float(0.1 + 0.8 * charge))
+                    CausticHaptics.shared.modulate("thermal", intensity: Float(0.35 + 0.55 * charge), sharpness: Float(0.8 * charge))
                 }
                 if charge >= 1 {
                     reachCritical()
@@ -162,5 +174,61 @@ struct CausticThermalCapacitor: View {
             try? await Task.sleep(for: .milliseconds(800))
             onComplete()
         }
+    }
+}
+
+/// The machined brass housing the thermal lens is seated in: a beveled outer
+/// ring, a stepped inner seat and two mounting lugs bolted to the bench beam.
+struct CausticLensHousing: View {
+    let lens: CGFloat
+    let housing: CGFloat
+    let charge: Double
+
+    var body: some View {
+        let d = lens + housing * 2
+        ZStack {
+            // Mounting lugs, bolted to the bench beam.
+            ForEach([-1.0, 1.0], id: \.self) { side in
+                ZStack {
+                    CausticPart(shape: 4, bevel: 4, surface: .brushed, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec, seed: 130 + side, specular: 1.1)
+                    ForEach([-1.0, 1.0], id: \.self) { v in
+                        CausticPart(kind: .disc, bevel: 3, surface: .brass, base: CausticMaterial.brassDark, seed: 132 + v, specular: 1.3)
+                            .frame(width: 9, height: 9)
+                            .overlay(Rectangle().fill(.black.opacity(0.75)).frame(width: 7, height: 1.2).rotationEffect(.degrees(30 * v * side)))
+                            .offset(y: v * 11)
+                    }
+                    .offset(x: side * -3)
+                }
+                .frame(width: 34, height: 40)
+                .offset(x: side * (d / 2 + 10))
+            }
+            // Outer machined ring with a beveled lip.
+            CausticPart(kind: .ring, shape: lens / d + 0.06, bevel: 6, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+                        grain: 0.6, seed: 135, specular: 1.1)
+                .frame(width: d, height: d)
+            // Stepped seat ring, warmed by the lens's heat.
+            CausticPart(kind: .ring, shape: 0.9, bevel: 3, recessed: true, surface: .brass, base: CausticMaterial.brassDark,
+                        tint: charge > 0.6 ? CausticPalette.candle : CausticMaterial.brassSpec, seed: 136, shadow: 3, emission: 0.05 * charge, specular: 0.9)
+                .frame(width: lens + 14, height: lens + 14)
+            Circle().stroke(.black.opacity(0.9), lineWidth: 1.5).frame(width: lens + 1, height: lens + 1)
+        }
+        .shadow(color: .black.opacity(0.75), radius: 12, y: 8)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The dark cast-iron optical bench beam the instrument is mounted on.
+struct CausticBenchBeam: View {
+    var body: some View {
+        ZStack {
+            CausticPart(shape: 3, bevel: 5, surface: .iron, base: Color(hex: 0x1E1E20), tint: CausticMaterial.ironSpec, grain: 0.5, seed: 140, specular: 0.9)
+            // A machined T-slot running the length of the beam.
+            CausticPart(shape: 1, bevel: 2, recessed: true, surface: .iron, base: Color(hex: 0x0B0B0C), seed: 141, shadow: 2)
+                .frame(height: 8)
+        }
+        .shadow(color: .black.opacity(0.7), radius: 8, y: 6)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
