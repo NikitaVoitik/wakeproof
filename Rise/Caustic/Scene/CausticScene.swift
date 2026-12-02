@@ -92,8 +92,19 @@ final class CausticScene {
     var difficultyLift = CausticSpring(0, omega: 14)
     var stringFlash: [Int: Date] = [:]
     var engraveFlash: Date?
+    /// The wake-up phrase being laser-etched onto a Typing crystal's slate.
+    var etchDraft = ""
     var strumLast: Int?
     var strumValue: Bool?
+
+    /// The socket a focus isolates (and the camera centres on), if any.
+    nonisolated static func focusSocket(_ f: Focus) -> Int? {
+        switch f {
+        case .closeUp(let i), .turret(let i), .obscura(let i), .slit(let i), .etch(let i):
+            return CausticBenchStation.socketDX.indices.contains(i) ? i : nil
+        default: return nil
+        }
+    }
 
     // MARK: Archive
     var archiveScroll: Double = 0
@@ -197,7 +208,7 @@ final class CausticScene {
             moving = true
         }
         if let e = engraveFlash { if date.timeIntervalSince(e) < 0.5 { moving = true } else { engraveFlash = nil } }
-        if touchDown { moving = true }
+        if touchDown { moving = true; loupeWatchdog(now: date) }
 
         frame &+= 1
         if !moving {
@@ -298,6 +309,10 @@ final class CausticScene {
 
     func setFocus(_ f: Focus) {
         focus = f
+        if let i = Self.focusSocket(f) {
+            // Auto-centre the camera on the socket being configured.
+            pan.target = CausticBenchStation.socketDX[i]
+        }
         switch f {
         case .none:
             dipT.target = 0; closeT.target = 0; turretRise.target = 0
@@ -316,7 +331,7 @@ final class CausticScene {
 
     func clampArchive() {
         let count = Double(store.state.history.count)
-        let maxScroll = max(0, count * 34 - (size.height * 0.55))
+        let maxScroll = max(0, count * CausticArchiveRenderer.pitch + CausticArchiveRenderer.parting - (size.height - CausticArchiveRenderer.firstY - 40))
         if archiveScroll < 0 { archiveScroll = 0; archiveVelocity = 0 }
         if archiveScroll > maxScroll { archiveScroll = maxScroll; archiveVelocity = 0 }
     }

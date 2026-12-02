@@ -1,13 +1,17 @@
 import SwiftUI
 import simd
 
-/// The Bench (28° low oblique macro view) along one alarm's left-to-right
-/// light path (§4 Editing):
+/// The Bench (34° low oblique macro view) along one alarm's left-to-right
+/// light path (§4 Editing), built as real machined objects:
 ///
 ///   [ECHO CAVITY] ─▶ [PRIMARY PRISM] ─▶ [I] ─▶ [II] ─▶ [III] ─▶ [IV] ─▶ [WAKE-UP IRIS]
 ///
-/// Every station unfolds continuously out of the overview miniature as the
-/// camera swoops down (`u` = swoop progress), so there is never a cut.
+/// Vertical hierarchy around the prism, back to front: Day-Strings taut over
+/// the curved brass bridge (letters above its crest) → the prism → its
+/// readout projected in front of the ridge → the inner crystal minute ring and
+/// the outer knurled brass hour ring → the inscribed basalt plinth. Every
+/// station unfolds continuously out of the overview as the camera swoops
+/// down (`u` = swoop progress).
 @MainActor
 struct CausticBenchRenderer {
     let layout: CausticLayout
@@ -17,480 +21,499 @@ struct CausticBenchRenderer {
     private var cam: CausticCamera { layout.camera }
     private var u: Double { layout.bench }
 
+    static let innerRing = 64.0
+    static let outerRing = 78.0
+    static let outerRingW = 7.0
+    static let hourNumeralR = 95.0
+    static let readoutDY = 36.0
+    static let socketR = 19.0
+    static let irisRadius = 30.0
+    static let turretR = 58.0
+    static let plinthHalf = 84.0
+
     /// World point of a bench station element, unfolding with the swoop.
     func at(_ dx: Double, _ dy: Double, _ lift: Double) -> V3 {
         layout.benchPoint(dx * u, dy * u, lift * max(u, 0.2))
     }
 
-    func draw(_ ctx: inout GraphicsContext, light: inout GraphicsContext) { render(&ctx, &light, geometry: true, text: false) }
-    func drawLight(_ light: inout GraphicsContext) { var g = light; render(&g, &light, geometry: false, text: true) }
+    /// Local frame standing on the bench at a station (x along the beam, y towards the viewer, z up).
+    func frame(_ dx: Double, _ dy: Double, _ lift: Double = 0) -> simd_float4x4 {
+        CausticMatrix.frame(at(dx, dy, lift), V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1))
+    }
 
-    private func render(_ ctx: inout GraphicsContext, _ light: inout GraphicsContext, geometry: Bool, text: Bool) {
-        guard u > 0.01, let id = layout.focusedID, let prism = layout.prism(id) else { return }
+    private var fade: Double { min(1, u * 1.4) * (1 - layout.archive) * max(0, 1 - scene.missionT.value * 1.35) }
+
+    /// Which socket (if any) the camera is isolating; its neighbours recede.
+    private var isolated: Int? {
+        switch scene.focus {
+        case .closeUp(let i), .turret(let i), .obscura(let i), .slit(let i), .etch(let i): i
+        default: nil
+        }
+    }
+
+    func build(_ d: inout CausticDrawList) {
+        guard u > 0.01, fade > 0.01, let id = layout.focusedID, let prism = layout.prism(id) else { return }
         let cfg = prism.config
-        var c = ctx
-        let o = min(1, u * 1.4) * (1 - layout.archive)
-        c.opacity = geometry ? o : 0
-        var l = light
-        l.opacity = text ? o : 0
-
-        drawBridge(&c)
-        drawEchoCavity(cfg, &c, &l)
-        drawMicrometer(cfg, &c, &l)
-        drawBeam(cfg, &c)
-        // The primary prism itself (shared geometry with the overview).
-        var pc = c
-        if geometry { CausticZenithRenderer(layout: layout, scene: scene, now: now).drawPrism(prism, &pc, scale: 0) }
-        drawLightGates(prism, &c)
-        drawFlint(&c, &l)
-        drawSockets(cfg, &c, &l)
-        drawIris(cfg, &c, &l)
-        drawPlinth(cfg, &c, &l)
-        drawTurret(&c, &l)
-        drawStringLetters(cfg, &l)
+        let a = Float(fade)
+        // Everything but the isolated socket recedes while the camera pushes in.
+        var away: Float = 1
+        if isolated != nil {
+            let k: Double
+            if case .turret = scene.focus { k = scene.turretRise.value } else { k = scene.closeT.value }
+            away = Float(1 - 0.94 * k.clamped(0, 1))
+        }
+        d.edgeFade = 12
+        defer { d.edgeFade = nil }
+        bridge(cfg, &d, a * away)
+        echoCavity(cfg, &d, a * away)
+        micrometer(cfg, &d, a * away)
+        beam(cfg, &d, a * away)
+        flint(&d, a * away)
+        sockets(cfg, &d, a, away: away)
+        iris(cfg, &d, a * away)
+        plinth(cfg, &d, a * away)
+        turret(&d, a)
     }
 
-    // MARK: Day-String bridge
+    // MARK: Day-String bridge (curved brass) with the day letters above its crest
 
-    private func drawBridge(_ c: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
-        let pts = stride(from: -96.0, through: 96, by: 6).map { x -> V3 in
-            at(x, CausticBenchStation.bridgeDY, 4 + 20 * cos(x / 96 * .pi / 2))
-        }
-        c.stroke(p.polyline(pts), with: .color(CausticPalette.brass), lineWidth: 3 * u)
-        c.stroke(p.polyline(pts.map { $0 + V3(0, 0, 1.2) }), with: .color(CausticPalette.brassLit.opacity(0.6)), lineWidth: 0.7)
-        for x in [-96.0, 96] {
-            c.stroke(p.line(at(x, CausticBenchStation.bridgeDY, 0), at(x, CausticBenchStation.bridgeDY, 4)), with: .color(CausticPalette.brass), lineWidth: 3)
-        }
-    }
+    func bridgeLift(_ x: Double) -> Double { 4 + 21 * cos(max(-1, min(1, x / 100)) * .pi / 2) }
 
-    /// Clamped strings catch amber fire where they cross the prism's light-gate.
-    private func drawLightGates(_ prism: CausticLayout.Prism, _ c: inout GraphicsContext) {
-        for k in 0..<7 {
-            let day = Weekday.mondayFirst[k]
-            guard prism.config.weekdays.contains(day) else { continue }
-            let x = layout.stringX[k]
-            let p = cam.point(V3(x, layout.benchOrigin.y + 2, -layout.depth + 14))
-            let r = 4.5 * u
-            let bead = Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
-            if prism.armed {
-                c.glow(bead, CausticPalette.amber, radius: 7, opacity: 0.9)
-                c.fill(bead, with: .color(CausticPalette.gold))
-            } else {
-                c.fill(bead, with: .color(CausticPalette.slate))
-            }
+    private func bridge(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
+        let y = CausticBenchStation.bridgeDY
+        let arc = stride(from: -100.0, through: 100, by: 5).map { at($0, y, bridgeLift($0)).f }
+        d.mesh(.identity, .brass(polish: 0.26, brushed: 0.8), alpha: a) { $0.tube(arc, radius: 2.6, sides: 10) }
+        for x in [-100.0, 100] {
+            d.add(.cylinder, frame(x, y) * CausticMatrix.scale(F3(3.4, 3.4, 6)), .brass(polish: 0.35, brushed: 0.3), alpha: a)
         }
-    }
-
-    private func drawStringLetters(_ cfg: AlarmConfig, _ l: inout GraphicsContext) {
         for (k, name) in CausticLayout.stringNames.enumerated() {
+            let x = (layout.stringX[k] - layout.benchOrigin.x) / max(u, 0.01)
             let on = cfg.weekdays.contains(Weekday.mondayFirst[k])
-            let p = V3(layout.stringX[k], layout.benchOrigin.y + 36 * u, -layout.depth)
-            l.drawProjected(Text(name).font(CausticType.engraved(9)).foregroundColor(on ? CausticPalette.gold : CausticPalette.brass.opacity(0.7)),
-                            at: p, camera: cam)
+            // Tuning pin where the string terminates in front of the bridge.
+            d.add(.cylinder, frame(x, y + 9, 0) * CausticMatrix.scale(F3(1.6, 1.6, 5)), .brass(polish: 0.3), alpha: a)
+            let crest = at(x, y, bridgeLift(x) + 3.4)
+            if on {
+                d.sphere(crest, 2.6, cfg.enabled ? .light(CausticLight.gold * 1.7) : .smoked(opacity: 0.8), alpha: a)
+                if cfg.enabled { d.point(crest, size: 7, color: CausticLight.amber * 0.9, alpha: a) }
+            }
+            d.anamorphic(name, .engraved, at: at(x, y, bridgeLift(x) + 13), a: V3(1, 0, 0), b: V3(0, 0, -1),
+                         points: 9.5, color: on ? CausticLight.gold * 1.3 : CausticLight.brassLit * 0.55, alpha: a, weight: on ? 0.5 : 0.1)
         }
         if cfg.weekdays.isEmpty {
-            l.drawProjected(Text("ONCE · NEXT OCCURRENCE").font(CausticType.engraved(6.5)).foregroundColor(CausticPalette.brassLit.opacity(0.8)),
-                            at: at(0, 50, 0), camera: cam)
+            d.anamorphic("ONCE · NEXT OCCURRENCE", .engraved, at: at(0, y, 46), a: V3(1, 0, 0), b: V3(0, 0, -1), points: 6.5,
+                         color: CausticLight.brassLit * 0.8, alpha: a)
         }
     }
 
     // MARK: Fabry-Pérot Echo Cavity
 
-    private func drawEchoCavity(_ cfg: AlarmConfig, _ c: inout GraphicsContext, _ l: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
+    private func echoCavity(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
         let notch = scene.mirrorTip.value
-        let gap = scene.mirrorGap.value            // 1…5 minutes
+        let gap = scene.mirrorGap.value
         let front = CausticBenchStation.frontMirrorDX
-        let rear = front - 44 - (gap - 1) * 30
+        let rear = CausticBenchStation.rearMirrorDX(gap: gap)
+        let farthest = CausticBenchStation.rearMirrorDX(gap: 5)
         let infinity = notch > 20.5
         let off = notch < 0.5
-        // Calibrated obsidian corridor + five brass floor detents.
-        for i in 1...5 {
-            let x = front - 44 - Double(i - 1) * 30
-            c.stroke(p.line(at(x, 28, 0), at(x, 40, 0)), with: .color(CausticPalette.brass.opacity(Int(gap.rounded()) == i ? 1 : 0.5)), lineWidth: 1)
-            l.drawProjected(Text("\(i)m").font(CausticType.readout(7.5)).foregroundColor(CausticPalette.brass.opacity(Int(gap.rounded()) == i ? 1 : 0.6)),
-                            at: at(x, 50, 0), camera: cam)
+        // Cast-iron detent rail and the five interval stops.
+        d.mesh(frame((front + farthest) / 2, 24), .castIron, alpha: a) { b in
+            b.box(F3(0, 0, 0.7), F3(Float((front - farthest) / 2 + 8), 1.4, 0.7), chamfer: 0.4)
         }
-        // Light-slits bouncing down the corridor.
+        for i in 1...5 {
+            let x = CausticBenchStation.rearMirrorDX(gap: Double(i))
+            let sel = Int(gap.rounded()) == i
+            d.line([at(x, 20, 1.5), at(x, 30, 0.4)], width: sel ? 1.3 : 0.7, color: CausticLight.brassLit * (sel ? 1.2 : 0.6), alpha: a, soft: 0.5)
+            d.anamorphic("\(i)m", .readout, at: at(x, 40, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 7.5,
+                         color: CausticLight.brassLit * (sel ? 1.1 : 0.55), alpha: a)
+        }
+        // Mirrors yawed 32° towards the bench so both silvered faces read; kept parallel.
+        let yaw = 32.0 * .pi / 180
+        func mirror(_ x: Double, tilt: Double, lit: Float) {
+            let base = frame(x, 0) * CausticMatrix.rotate(yaw, F3(0, 0, 1)) * CausticMatrix.rotate(-tilt * .pi / 2 * 0.92, F3(0, 1, 0))
+            d.mesh(base, .mirror, alpha: a) { $0.box(F3(0, 0, 30), F3(1.4, 24, 26), chamfer: 0.6, part: 3) }
+            d.mesh(base, .brass(polish: 0.3, brushed: 0.6), alpha: a) { b in
+                b.box(F3(0, 0, 2), F3(3.2, 27, 2), chamfer: 0.8)
+                b.box(F3(0, 0, 57.5), F3(2.4, 26, 1.6), chamfer: 0.6)
+                b.box(F3(0, -25.5, 30), F3(2.4, 1.6, 27), chamfer: 0.6)
+                b.box(F3(0, 25.5, 30), F3(2.4, 1.6, 27), chamfer: 0.6)
+            }
+            // Silver tilt edge catching the light.
+            let e0 = base * F4(1.6, -23, 56, 1), e1 = base * F4(1.6, 23, 56, 1)
+            d.line([V3(Double(e0.x), Double(e0.y), Double(e0.z)), V3(Double(e1.x), Double(e1.y), Double(e1.z))],
+                   width: 0.8, color: CausticLight.nowSilver * lit, alpha: a * 0.7, soft: 0.6)
+        }
+        mirror(front, tilt: 0, lit: 0.6)
+        mirror(rear, tilt: off ? 1 : 0, lit: Float(0.3 + min(notch, 20) / 40))
+        // Light slits bouncing down the corridor.
         if !off {
             let count = infinity ? 40 : Int(notch.rounded())
             for i in 0..<count {
-                let f: Double
-                if infinity { f = 1 - pow(0.88, Double(i + 1)) } else { f = Double(i + 1) / Double(count + 1) }
+                let f = infinity ? 1 - pow(0.88, Double(i + 1)) : Double(i + 1) / Double(count + 1)
                 let x = front - (front - rear) * f
-                let fade = infinity ? pow(0.93, Double(i)) : pow(0.9, Double(i))
-                let h = 52 * (infinity ? (1 - f * 0.85) : 1)
-                let slit = p.line(at(x, 0, 8 + (52 - h) / 2), at(x, 0, 8 + (52 + h) / 2))
-                c.glowStroke(slit, CausticPalette.amber, width: 1.6, radius: 3, opacity: 0.55 * fade)
-                c.stroke(slit, with: .color(CausticPalette.gold.opacity(fade)), lineWidth: 0.8)
+                let fadeI = Float(infinity ? pow(0.93, Double(i)) : pow(0.9, Double(i)))
+                let h = 48 * (infinity ? (1 - f * 0.85) : 1)
+                d.line([at(x, 0, 8 + (52 - h) / 2), at(x, 0, 8 + (52 + h) / 2)], width: 1.0, color: CausticLight.amber * 1.3,
+                       alpha: a * fadeI, soft: 1.6)
             }
         }
-        // Mirrors: half-silvered dark glass in the y–z plane.
-        func mirror(_ x: Double, tilt: Double, lit: Double) {
-            let h = 62.0, d = 26.0
-            let a = tilt * .pi / 2 * 0.92
-            func q(_ y: Double, _ z: Double) -> V3 { at(x + z * sin(a) * -1, y, z * cos(a) + 4) }
-            let quad = [q(-d, 0), q(d, 0), q(d, h), q(-d, h)]
-            let path = p.path(quad)
-            c.fill(path, with: .linearGradient(Gradient(colors: [Color(white: 0.18 * lit + 0.03), Color(white: 0.05)]),
-                                                startPoint: cam.point(quad[3]), endPoint: cam.point(quad[0])))
-            c.stroke(path, with: .color(CausticPalette.slate.opacity(0.6)), lineWidth: 0.8)
-            // Silver tilt edge.
-            c.stroke(p.line(quad[2], quad[3]), with: .color(CausticPalette.nowSilver.opacity(0.75)), lineWidth: 1.2)
-        }
-        mirror(front, tilt: 0, lit: 0.8)
-        mirror(rear, tilt: off ? 1 : max(0, 0.6 - notch * 0.05) * (infinity ? 0 : 0.25), lit: 0.6 + min(notch, 20) / 40)
         if infinity {
-            // Exact 0.00° parallelism: a true optical infinity tunnel.
-            let v = cam.point(at((front + rear) / 2, 0, 34))
-            let ring = Path(ellipseIn: CGRect(x: v.x - 4, y: v.y - 4, width: 8, height: 8))
-            c.glow(ring, CausticPalette.gold, radius: 5, opacity: 0.8)
+            d.spark(at((front + rear) / 2, 0, 34), size: 2.5, fire: CausticLight.gold, intensity: 1, alpha: a)
         }
-        l.drawProjected(Text(CausticEcho.readout(for: cfg)).font(CausticType.readout(10, weight: .semibold)).foregroundColor(off ? CausticPalette.slate : CausticPalette.gold),
-                        at: at((front + rear) / 2, 70, 0), camera: cam)
+        d.anamorphic(CausticEcho.readout(for: cfg), .readout, at: at((front + rear) / 2, 58, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                     points: 10, color: off ? CausticLight.slate : CausticLight.gold * 1.2, alpha: a, weight: 0.5)
     }
 
     // MARK: Concentric Optical Micrometer
 
-    private func drawMicrometer(_ cfg: AlarmConfig, _ c: inout GraphicsContext, _ l: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
-        let centre = at(0, 0, 0.5)
+    private func micrometer(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
         let minuteOfDay = scene.draft[cfg.id] ?? (cfg.hour * 60 + cfg.minute)
         let hour = minuteOfDay / 60, minute = minuteOfDay % 60
-        // Outer knurled brass ring: 24 hour marks, current hour at the front.
-        let outer = 86.0, inner = 72.0
-        c.stroke(p.polyline(p.ring(center: centre, radius: outer + 6)), with: .color(CausticPalette.brass.opacity(0.9)), lineWidth: 1.2)
-        c.stroke(p.polyline(p.ring(center: centre, radius: outer - 4)), with: .color(CausticPalette.brass.opacity(0.6)), lineWidth: 0.8)
-        for i in 0..<96 {
-            let a = Double(i) / 96 * 2 * .pi
-            let r0 = outer + 1, r1 = outer + 5
-            c.stroke(p.line(centre + V3(cos(a) * r0, sin(a) * r0, 0), centre + V3(cos(a) * r1, sin(a) * r1, 0)),
-                     with: .color(CausticPalette.brass.opacity(0.4)), lineWidth: 0.5)
+        let centre = frame(0, 0, 0)
+        // Outer knurled brass hour ring.
+        let ro = Float(Self.outerRing), rw = Float(Self.outerRingW)
+        d.mesh(centre, .brass(polish: 0.3, brushed: 0.2, knurl: 120), alpha: a) {
+            $0.lathe([(ro, 0), (ro + rw, 0), (ro + rw, 2.6), (ro + rw - 0.8, 3.4), (ro + 0.8, 3.4), (ro, 2.6), (ro, 0)], segments: 120)
         }
+        // Hour index notches cut into its top face (current hour at the front).
         for h in 0..<24 {
-            let a = .pi / 2 + Double(h - hour) / 24 * 2 * .pi
-            let pos = centre + V3(cos(a) * (outer - 10), sin(a) * (outer - 10), 0)
-            let isNow = h == hour
-            l.drawProjected(Text(String(format: "%02d", h)).font(CausticType.readout(isNow ? 9 : 6.5, weight: isNow ? .bold : .regular))
-                                .foregroundColor(isNow ? CausticPalette.gold : CausticPalette.brass.opacity(0.7)),
-                            at: pos, camera: cam)
+            let ang = .pi / 2 + Double(h - hour) / 24 * 2 * .pi
+            let r0 = Self.outerRing + 1.5, r1 = Self.outerRing + Self.outerRingW - 1.5
+            let lit = h == hour
+            d.line([at(cos(ang) * r0, sin(ang) * r0, 3.5), at(cos(ang) * r1, sin(ang) * r1, 3.5)], width: lit ? 1.2 : 0.6,
+                   color: lit ? CausticLight.gold * 1.3 : F3(0.004, 0.004, 0.005), alpha: a, ink: !lit, soft: 0.3)
         }
-        // Inner crystal vernier ring: 60 single-minute detents.
-        c.stroke(p.polyline(p.ring(center: centre, radius: inner)), with: .color(CausticPalette.slate.opacity(0.7)), lineWidth: 0.8)
+        // Hour numerals on the front arc only, outside the ring (they never reach the plinth).
+        for dh in -2...2 {
+            let h = ((hour + dh) % 24 + 24) % 24
+            let ang = .pi / 2 + Double(dh) / 24 * 2 * .pi
+            let r = Self.hourNumeralR
+            let current = dh == 0
+            d.anamorphic(String(format: "%02d", h), .readout, at: at(cos(ang) * r, sin(ang) * r, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                         points: current ? 9.5 : 7, color: current ? CausticLight.gold * 1.2 : CausticLight.brassLit * Float(0.75 - 0.15 * Double(abs(dh))),
+                         alpha: a, weight: current ? 0.6 : 0)
+        }
+        // Inner crystal vernier ring with 60 single-minute detents.
+        d.add(.torus(3), centre * CausticMatrix.translate(V3(0, 0, 1.8)) * CausticMatrix.scale(Float(Self.innerRing)),
+              .crystal(fire: CausticLight.amber, glow: 0.3, opacity: 0.4), alpha: a)
         for m in 0..<60 {
-            let a = .pi / 2 + Double(m - minute) / 60 * 2 * .pi
-            let r1 = inner - (m % 5 == 0 ? 7 : 4)
+            let ang = .pi / 2 + Double(m - minute) / 60 * 2 * .pi
+            let r1 = Self.innerRing - (m % 5 == 0 ? 7 : 3.5)
             let lit = m == minute
-            c.stroke(p.line(centre + V3(cos(a) * inner, sin(a) * inner, 0), centre + V3(cos(a) * r1, sin(a) * r1, 0)),
-                     with: .color(lit ? CausticPalette.gold : CausticPalette.nowSilver.opacity(0.35)), lineWidth: lit ? 1.4 : 0.5)
+            d.line([at(cos(ang) * (Self.innerRing - 2.5), sin(ang) * (Self.innerRing - 2.5), 0.3), at(cos(ang) * r1, sin(ang) * r1, 0.3)],
+                   width: lit ? 1.5 : (m % 5 == 0 ? 0.7 : 0.45), color: lit ? CausticLight.gold * 1.4 : CausticLight.nowSilver * 0.3, alpha: a, soft: lit ? 1.2 : 0.3)
         }
-        // Razor-sharp caustic numerals projected in front.
-        let text = String(format: "%02d:%02d", hour, minute)
-        l.drawProjected(Text(text).font(CausticType.readout(24, weight: .semibold)).foregroundColor(cfg.enabled ? CausticPalette.gold : CausticPalette.slate),
-                        at: at(0, 48, 0), camera: cam)
-        if !cfg.enabled {
-            l.drawProjected(Text("DISARMED · FLICK UPRIGHT").font(CausticType.engraved(6.5)).foregroundColor(CausticPalette.slate),
-                            at: at(0, 60, 0), camera: cam)
+        // Razor caustic numerals projected in front of the ridge (the fuse countdown replaces them).
+        if scene.fuseEnd == nil {
+            d.anamorphic(String(format: "%02d:%02d", hour, minute), .readout, at: at(0, Self.readoutDY, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                         points: 21, color: cfg.enabled ? CausticLight.gold * 1.25 : CausticLight.slate, alpha: a, weight: 0.5)
+            if !cfg.enabled {
+                d.anamorphic("DISARMED · FLICK UPRIGHT", .engraved, at: at(0, Self.readoutDY + 14, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                             points: 6, color: CausticLight.slate, alpha: a)
+            }
         }
     }
 
     // MARK: Beam
 
-    private func drawBeam(_ cfg: AlarmConfig, _ c: inout GraphicsContext) {
+    private func beam(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
         guard cfg.enabled else { return }
-        let p = CausticPainter(camera: cam, ctx: c)
-        let end = cfg.wakeCheckMinutes > 0 ? irisDX(cfg) - 30 : CausticBenchStation.socketDX[3] + 70
-        let beam = p.line(at(62, 0, 18), at(end, 0, 18))
-        c.glowStroke(beam, CausticPalette.amber, width: 5, radius: 6, opacity: 0.35)
-        c.stroke(beam, with: .color(CausticPalette.gold.opacity(0.85)), lineWidth: 1.1)
-        // Floor caustic of the beam.
-        let pool = p.line(at(62, 4, 0.2), at(end, 4, 0.2))
-        c.glowStroke(pool, CausticPalette.amber, width: 3, radius: 4, opacity: 0.25)
+        let end = cfg.wakeCheckMinutes > 0 ? irisDX(cfg) : CausticBenchStation.socketDX[3] + 60
+        let from = CausticLayout.benchPrismHalf + 4
+        d.line([at(from, 0, 18), at(end, 0, 18)], width: 1.4, color: CausticLight.gold * 1.3, alpha: a, soft: 2.2)
+        d.line([at(from, 4, 0.3), at(end, 4, 0.3)], width: 2.4, color: CausticLight.amber * 0.35, alpha: a, soft: 2)
     }
 
     // MARK: Ignition Flint Lever + 10 s spark fuse
 
-    private func drawFlint(_ c: inout GraphicsContext, _ l: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
-        let pivot = at(CausticBenchStation.flintDX, 6, 2)
-        let pull = scene.flint.value               // 0…1 pulled back
-        let a = (0.25 + pull * 0.9) * .pi / 2
-        let tipP = pivot + V3(-sin(a) * 26, 0, cos(a) * 26) * max(u, 0.2)
-        c.stroke(p.line(pivot, tipP), with: .color(CausticPalette.brassLit), lineWidth: 2.4)
-        let knob = cam.point(tipP)
-        c.fill(Path(ellipseIn: CGRect(x: knob.x - 3.5, y: knob.y - 3.5, width: 7, height: 7)), with: .color(CausticPalette.brass))
-        if pull > 0.85 { c.glow(Path(ellipseIn: CGRect(x: knob.x - 5, y: knob.y - 5, width: 10, height: 10)), CausticPalette.amber, radius: 4) }
-        l.drawProjected(Text("TEST 10s").font(CausticType.engraved(6)).foregroundColor(CausticPalette.brass.opacity(0.9)),
-                        at: at(CausticBenchStation.flintDX, 26, 0), camera: cam)
-        // The circular amber spark fuse around the prism base.
+    private func flint(_ d: inout CausticDrawList, _ a: Float) {
+        let dx = CausticBenchStation.flintDX, dy = CausticBenchStation.flintDY
+        let pull = scene.flint.value
+        let ang = (0.25 + pull * 0.9) * .pi / 2
+        d.mesh(frame(dx, dy), .castIron, alpha: a) { $0.box(F3(0, 0, 2.5), F3(6, 4, 2.5), chamfer: 1) }
+        let pivot = at(dx, dy, 4)
+        let tip = pivot + V3(-sin(ang) * 26, 0, cos(ang) * 26) * max(u, 0.2)
+        d.mesh(.identity, .brass(polish: 0.25, brushed: 0.7), alpha: a) { $0.tube([pivot.f, tip.f], radius: 1.4, sides: 10) }
+        d.sphere(tip, 3.6, .brass(polish: 0.2, brushed: 0, knurl: 30), alpha: a)
+        if pull > 0.85 { d.spark(tip, size: 2, fire: CausticLight.amber, intensity: 1, alpha: a) }
+        d.anamorphic("TEST 10s", .engraved, at: at(dx, dy + 16, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 7,
+                     color: CausticLight.brassLit * 0.9, alpha: a)
+        // The circular amber spark fuse between the two rings.
         if let end = scene.fuseEnd {
             let left = max(0, end.timeIntervalSince(now))
             let frac = min(1, left / 10)
-            let centre = at(0, 0, 0.6)
-            let arc = p.polyline(p.ring(center: centre, radius: 66, segments: 72, from: -.pi / 2, to: -.pi / 2 + 2 * .pi * frac))
-            c.glowStroke(arc, CausticPalette.amber, width: 3, radius: 5, opacity: 0.8)
-            c.stroke(arc, with: .color(CausticPalette.gold), lineWidth: 1.4)
+            let r = (Self.innerRing + Self.outerRing) / 2
+            let pts = (0...90).map { i -> V3 in
+                let t = -.pi / 2 + 2 * .pi * frac * Double(i) / 90
+                return at(cos(t) * r, sin(t) * r, 0.6)
+            }
+            d.line(pts, width: 1.6, color: CausticLight.gold * 1.4, alpha: a, soft: 2)
             let headA = -.pi / 2 + 2 * .pi * frac
-            let head = cam.point(centre + V3(cos(headA) * 66, sin(headA) * 66, 0))
-            c.glow(Path(ellipseIn: CGRect(x: head.x - 5, y: head.y - 5, width: 10, height: 10)), CausticPalette.ivory, radius: 4)
-            l.drawProjected(Text("\(Int(left.rounded(.up)))").font(CausticType.readout(18, weight: .bold)).foregroundColor(CausticPalette.gold),
-                            at: at(0, -92, 0), camera: cam)
-            l.drawProjected(Text("LOCK THE PHONE · TAP RING TO ABORT").font(CausticType.engraved(6)).foregroundColor(CausticPalette.brassLit),
-                            at: at(0, -110, 0), camera: cam)
+            d.spark(at(cos(headA) * r, sin(headA) * r, 3), size: 2.4, fire: CausticLight.ivory, intensity: 1.2, alpha: a)
+            d.anamorphic("\(Int(left.rounded(.up)))", .readout, at: at(0, Self.readoutDY, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 22,
+                         color: CausticLight.gold * 1.3, alpha: a, weight: 0.7)
+            d.anamorphic("LOCK THE PHONE · TAP RING TO ABORT", .engraved, at: at(0, CausticBenchStation.plinthDY + 28, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                         points: 6.5, color: CausticLight.brassLit, alpha: a)
         }
     }
 
-    // MARK: Mission sockets + crystals
+    // MARK: Mission sockets + sculpted crystals
 
     func socketX(_ i: Int) -> Double {
         CausticBenchStation.socketDX[i] + (scene.socketGlide[i]?.value ?? 0)
     }
 
-    private func drawSockets(_ cfg: AlarmConfig, _ c: inout GraphicsContext, _ l: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
+    func crystalHeight(_ step: MissionStep, closeLift: Double) -> Double {
+        38 * CausticSpec(step).crystalHeight + closeLift * 8
+    }
+
+    private func sockets(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float, away: Float) {
         let numerals = ["I", "II", "III", "IV"]
         for i in 0..<4 {
             let x = CausticBenchStation.socketDX[i]
-            let centre = at(x, 0, 0.4)
-            c.fill(p.path(p.ring(center: centre, radius: 20)), with: .color(Color.black.opacity(0.85)))
-            c.stroke(p.polyline(p.ring(center: centre, radius: 20)), with: .color(CausticPalette.brass), lineWidth: 1.4)
-            c.stroke(p.polyline(p.ring(center: centre, radius: 15)), with: .color(CausticPalette.brass.opacity(0.4)), lineWidth: 0.6)
-            l.drawProjected(Text(numerals[i]).font(CausticType.engraved(8)).foregroundColor(CausticPalette.brass),
-                            at: at(x, 30, 0), camera: cam)
+            let sa = a * (isolated == i ? 1 : away)
+            let r = Float(Self.socketR)
+            d.mesh(frame(x, 0), .brass(polish: 0.3, brushed: 0.2, knurl: 60), alpha: sa) {
+                $0.lathe([(r - 4, 2.4), (r - 4, 0.4), (r, 0), (r, 2.4), (r - 0.8, 3.2), (r - 3.2, 3.2), (r - 4, 2.4)], segments: 48)
+            }
+            d.add(.disc, frame(x, 0, 0.35) * CausticMatrix.scale(F3(r - 4, r - 4, 1)), .obsidian, alpha: sa)
+            d.anamorphic(numerals[i], .engraved, at: at(x, -30, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 8.5,
+                         color: CausticLight.brassLit * 0.8, alpha: sa)
         }
         if cfg.missions.isEmpty {
-            l.drawProjected(Text("NO MISSIONS · DAWN GATE SLIDE").font(CausticType.engraved(6.5)).foregroundColor(CausticPalette.brassLit.opacity(0.8)),
-                            at: at(300, 58, 0), camera: cam)
+            d.anamorphic("NO MISSIONS · DAWN GATE SLIDE", .engraved, at: at(CausticBenchStation.sockets.dx, 40, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                         points: 7, color: CausticLight.brassLit * 0.8, alpha: a * away)
         }
         for (i, step) in cfg.missions.enumerated() where i < 4 {
             var x = socketX(i)
             var lift = 0.0
             var alpha = 1.0
-            if let d = scene.crystalDrag, d.from == i { x = CausticBenchStation.socketDX[i] + d.dx; lift = 10 }
-            if let d = scene.dissolving, d.socket == i {
-                let t = now.timeIntervalSince(d.start) / 0.6
-                lift = 60 * t; alpha = 1 - t
+            if let drag = scene.crystalDrag, drag.from == i { x = CausticBenchStation.socketDX[i] + drag.dx; lift = 10 }
+            if let dis = scene.dissolving, dis.socket == i {
+                let t = now.timeIntervalSince(dis.start) / 0.6
+                lift = 60 * t; alpha = max(0, 1 - t)
             }
             var closeLift = 0.0
             if case .closeUp(let s) = scene.focus, s == i { closeLift = scene.difficultyLift.value }
-            drawCrystal(step, cfg: cfg, at: x, lift: lift, closeLift: closeLift, alpha: alpha, &c, &l)
+            let sa = a * Float(alpha) * (isolated == i ? 1 : away)
+            crystal(step, cfg: cfg, index: i, at: x, lift: lift, closeLift: closeLift, &d, sa)
         }
     }
 
-    private func drawCrystal(_ step: MissionStep, cfg: AlarmConfig, at x: Double, lift: Double, closeLift: Double, alpha: Double,
-                             _ c: inout GraphicsContext, _ l: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
+    private func crystal(_ step: MissionStep, cfg: AlarmConfig, index i: Int, at x: Double, lift: Double, closeLift: Double,
+                         _ d: inout CausticDrawList, _ a: Float) {
         let spec = CausticSpec(step)
-        let h = (38 * spec.crystalHeight + closeLift * 8) * u
-        let r = 11.0 * max(u, 0.3)
-        let base = at(x, 0, lift)
-        let fire = cfg.enabled ? CausticPalette.fire(step.difficulty) : CausticPalette.slate
-        var cc = c
-        cc.opacity = alpha
-        // Hexagonal column with a pointed crown.
-        let sides = 6
-        let ring0 = (0..<sides).map { k -> V3 in let a = Double(k) / Double(sides) * 2 * .pi; return base + V3(cos(a) * r, sin(a) * r * 0.8, 0) }
-        let ring1 = ring0.map { $0 + V3(0, 0, h) }
-        let apex = base + V3(0, 0, h + r * 1.4)
-        var faces: [[V3]] = []
-        for k in 0..<sides {
-            faces.append([ring0[k], ring0[(k + 1) % sides], ring1[(k + 1) % sides], ring1[k]])
-            faces.append([ring1[k], ring1[(k + 1) % sides], apex])
-        }
-        for f in faces where p.facesViewer(f) {
-            let n = simd_cross(f[1] - f[0], f[2] - f[0])
-            let lv = p.lambert(n)
-            let path = p.path(f)
-            cc.fill(path, with: .color(fire.opacity(0.22 + 0.45 * lv)))
-            cc.stroke(path, with: .color(CausticPalette.gold.opacity(0.25 + 0.4 * lv)), lineWidth: 0.5)
-        }
-        // Internal facets sharpen with difficulty.
-        for k in 0..<spec.facets {
-            let t = Double(k + 1) / Double(spec.facets + 1)
-            let a = base + V3(-r * 0.6, 0, h * t), b = base + V3(r * 0.6, 0, h * t + r * 0.5)
-            cc.stroke(p.line(a, b), with: .color(CausticPalette.ivory.opacity(0.18)), lineWidth: 0.5)
-        }
-        let body = p.path([ring0[3], ring0[0], ring1[0], apex, ring1[3]])
-        cc.glow(body, fire, radius: 5, opacity: cfg.enabled ? 0.5 : 0.1)
-        // Kind-specific optics.
-        let face = cam.point(base + V3(0, r * 0.85, h * 0.55))
-        let s = cam.project(base).scale
+        let h = crystalHeight(step, closeLift: closeLift) * u
+        let model = frame(x, 0, lift + 0.5) * CausticMatrix.scale(F3(Float(h * 0.8), Float(h * 0.8), Float(h)))
+        let fire = cfg.enabled ? CausticLight.fire(step.difficulty) : CausticLight.slate * 0.5
+        d.add(.crystalGlass(step.kind), model, cfg.enabled ? .crystal(fire: fire, glow: Float(0.6 + 0.25 * Double(spec.facets) / 3), opacity: 0.55) : .smoked(),
+              alpha: a)
+        d.add(.crystalParts(step.kind), model, .obsidian, alpha: a)
+        if cfg.enabled { d.lights.append(.init(position: at(x, 0, h * 0.5).f, radius: 26, color: fire * (0.06 * a))) }
+        let foot = at(x, 0, 0)
+        let s = Float(layout.arc(of: foot))
+        d.shadows.append(.init(a: F2(Float(foot.x) - 6, s + 4), b: F2(Float(foot.x) + 6, s + 4), width: Float(h * 0.3), darkness: 0.6 * a))
+        // Kind-specific state, physically in the crystal.
         switch step.kind {
-        case .photo:
-            // Dark pinhole aperture; the exposed glass plate sits inside.
-            let rr = 5.5 * s
-            let hole = Path(ellipseIn: CGRect(x: face.x - rr, y: face.y - rr, width: rr * 2, height: rr * 2))
-            cc.fill(hole, with: .color(.black))
-            cc.stroke(hole, with: .color(CausticPalette.brassLit), lineWidth: 0.8)
-            if cfg.photoID != nil { cc.fill(Path(ellipseIn: CGRect(x: face.x - rr * 0.5, y: face.y - rr * 0.5, width: rr, height: rr)), with: .color(CausticPalette.ivory.opacity(0.4))) }
+        case .photo where cfg.photoID != nil:
+            d.sphere(at(x, h * 0.38, h * 0.55 + lift), h * 0.035, .light(CausticLight.ivory * 0.7), alpha: a)
         case .scan:
-            // Slotted grating; once a code is saved its diffraction bars are etched in.
-            for k in 0..<5 {
-                let y = face.y - 6 * s + Double(k) * 3 * s
-                var bar = Path(); bar.move(to: CGPoint(x: face.x - 5 * s, y: y)); bar.addLine(to: CGPoint(x: face.x + 5 * s, y: y))
-                cc.stroke(bar, with: .color(cfg.scanPayload != nil ? CausticPalette.gold : Color.black.opacity(0.8)), lineWidth: cfg.scanPayload != nil ? 0.6 + Double(k % 3) * 0.4 : 1)
+            if cfg.scanPayload != nil {
+                for k in 0..<6 {
+                    let z = h * (0.2 + Double(k) * 0.11) + lift
+                    d.line([at(x - h * 0.17, h * 0.1, z), at(x + h * 0.17, h * 0.1, z)], width: Float(0.5 + Double(k % 3) * 0.3),
+                           color: CausticLight.gold * 1.2, alpha: a, soft: 1)
+                }
             }
-            // Base pin: up = ANY CODE.
             let pinUp = step.difficulty == .easy
-            let pin = p.line(base + V3(r + 3, 0, 0), base + V3(r + 3, 0, pinUp ? 12 : 4))
-            cc.stroke(pin, with: .color(pinUp ? CausticPalette.gold : CausticPalette.brass), lineWidth: 1.6)
-        case .typing:
-            // Slate plate.
-            let plate = Path(CGRect(x: face.x - 7 * s, y: face.y - 3.5 * s, width: 14 * s, height: 7 * s))
-            cc.fill(plate, with: .color(CausticPalette.slateDim))
-            if CausticExtras.get(cfg.id).phrase != nil { cc.stroke(plate, with: .color(CausticPalette.gold), lineWidth: 0.6) }
+            d.add(.cylinder, frame(x + h * 0.32, 0, lift) * CausticMatrix.scale(F3(1.4, 1.4, pinUp ? 13 : 4)),
+                  pinUp ? .light(CausticLight.gold * 1.3) : .brass(polish: 0.3), alpha: a)
+        case .typing where CausticExtras.get(cfg.id).phrase != nil:
+            d.ring(at(x, h * 0.07, h * 0.48 + lift), radius: h * 0.2, a: V3(1, 0, 0), b: V3(0, 0, 1), segments: 4, from: .pi / 4, to: .pi / 4 + 2 * .pi,
+                   width: 0.6, color: CausticLight.gold * 1.2, alpha: a)
         default:
             break
         }
-        // Brass collar + knurled base ring.
-        cc.stroke(p.polyline(p.ring(center: base + V3(0, 0, 2), radius: r + 2, segments: 24)), with: .color(CausticPalette.brassLit), lineWidth: 1.2)
-
-        // Floor-projected parameters beside the base.
-        var ll = l
-        ll.opacity = alpha * l.opacity
-        ll.drawProjected(Text(CausticSpec.turretName(step.kind)).font(CausticType.engraved(7.5)).foregroundColor(CausticPalette.ivory),
-                         at: at(x, 44, 0), camera: cam)
-        ll.drawProjected(Text(spec.readout).font(CausticType.readout(6.5)).foregroundColor(fire),
-                         at: at(x, 54, 0), camera: cam)
-        if case .closeUp(let sIndex) = scene.focus, CausticBenchStation.socketDX.indices.contains(sIndex),
-           abs(CausticBenchStation.socketDX[sIndex] - x) < 1 {
-            // Difficulty detents etched up the side.
-            for (k, name) in ["EASY", "MEDIUM", "HARD"].enumerated() {
-                let on = Difficulty.allCases[k] == step.difficulty
-                ll.drawProjected(Text(name).font(CausticType.engraved(on ? 7 : 5.5)).foregroundColor(on ? CausticPalette.fire(Difficulty.allCases[k]) : CausticPalette.brass.opacity(0.6)),
-                                 at: base + V3(r + 26, 0, 14 + Double(k) * 22), camera: cam, anchor: .leading,
-                                 a: V3(1, 0, 0), b: V3(0, 0, -1))
+        // Floor-projected parameters beside the base (yielding to an open instrument on this crystal).
+        switch scene.focus {
+        case .obscura(let s), .slit(let s), .etch(let s):
+            if s == i {
+                if case .etch = scene.focus { etchSlate(at: x, height: h, lift: lift, &d, a) }
+                return
             }
-            var hint: String?
-            switch step.kind {
-            case .photo: hint = cfg.photoID == nil ? "TAP PINHOLE TO EXPOSE YOUR SPOT" : "TAP PINHOLE TO RE-EXPOSE"
-            case .scan: hint = step.difficulty == .easy ? "PIN UP · ANY CODE · TAP PIN" : cfg.scanPayload == nil ? "TAP GRATING TO SCAN YOUR CODE" : "TAP GRATING TO RESCAN · TAP PIN FOR ANY"
-            case .typing: hint = "TAP SLATE TO ETCH YOUR PHRASE"
-            default: hint = "DRAG UP / DOWN · TWIST BASE RING"
-            }
-            if let hint {
-                ll.drawProjected(Text(hint).font(CausticType.engraved(6)).foregroundColor(CausticPalette.brassLit), at: at(x, 66, 0), camera: cam)
-            }
+        default: break
         }
+        d.anamorphic(CausticSpec.turretName(step.kind), .engraved, at: at(x, 32, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 7.5,
+                     color: CausticLight.ivory * 0.85, alpha: a)
+        d.anamorphic(spec.readout, .readout, at: at(x, 45, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 6.5, color: fire * 1.2, alpha: a,
+                     maxWidth: 84)
+        guard case .closeUp(let s) = scene.focus, s == i else { return }
+        // Difficulty detents etched up a brass gauge beside the crystal.
+        let gx = x + 30
+        d.add(.cylinder, frame(gx, -2) * CausticMatrix.scale(F3(1.2, 1.2, 72)), .brass(polish: 0.3, brushed: 0.8), alpha: a)
+        for (k, name) in ["EASY", "MEDIUM", "HARD"].enumerated() {
+            let level = Difficulty.allCases[k]
+            let on = level == step.difficulty
+            let z = 14 + Double(k) * 24
+            d.sphere(at(gx, -2, z), on ? 2.6 : 1.8, on ? .light(CausticLight.fire(level) * 1.5) : .brass(polish: 0.35), alpha: a)
+            d.anamorphic(name, .engraved, at: at(gx + 6, -2, z), a: V3(1, 0, 0), b: V3(0, 0, -1), points: on ? 8 : 6.5,
+                         color: on ? CausticLight.fire(level) * 1.4 : CausticLight.brassLit * 0.6, alpha: a, anchor: .leading, weight: on ? 0.5 : 0)
+        }
+        let hint: String
+        switch step.kind {
+        case .photo: hint = cfg.photoID == nil ? "TAP PINHOLE TO EXPOSE YOUR SPOT" : "TAP PINHOLE TO RE-EXPOSE"
+        case .scan: hint = step.difficulty == .easy ? "PIN UP · ANY CODE · TAP PIN" : cfg.scanPayload == nil ? "TAP GRATING TO SCAN YOUR CODE" : "TAP GRATING TO RESCAN · TAP PIN FOR ANY"
+        case .typing: hint = "TAP SLATE TO ETCH YOUR PHRASE"
+        default: hint = "DRAG UP / DOWN · TWIST BASE RING"
+        }
+        d.anamorphic(hint, .engraved, at: at(x, 60, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 6.5, color: CausticLight.brassLit, alpha: a)
+    }
+
+    /// The laser etching the wake-up phrase onto the Typing crystal's slate:
+    /// SDF light burnt onto a standing plane right above the crystal, with the
+    /// prompt engraved on the stone in front of it.
+    private func etchSlate(at x: Double, height h: Double, lift: Double, _ d: inout CausticDrawList, _ a: Float) {
+        let draft = scene.etchDraft
+        let flash = scene.engraveFlash.map { Float(max(0, 1 - Date().timeIntervalSince($0) / 0.5)) } ?? 0
+        let up = V3(0, 0, -1), along = V3(1, 0, 0)
+        d.anamorphic("ETCH YOUR WAKE-UP PHRASE", .engraved, at: at(x, -4, h + lift + 34), a: along, b: up, points: 8,
+                     color: CausticLight.brassLit * 0.9, alpha: a, weight: 0.3)
+        let text = draft.isEmpty ? "BUILT-IN PHRASES" : draft + "▏"
+        let maxW = cam.size.width - 48
+        d.anamorphic(text, .readout, at: at(x, -4, h + lift + 18), a: along, b: up, points: draft.count > 26 ? 11 : 15,
+                     color: (draft.isEmpty ? CausticLight.brass : CausticLight.gold) * (1.2 + 0.8 * flash), alpha: a, weight: 0.5,
+                     maxWidth: maxW)
+        // The burning laser spot at the end of the line.
+        if !draft.isEmpty {
+            d.point(at(x, -4, h + lift + 18), size: Float(3 + 4 * flash), color: CausticLight.ivory * (0.6 + 1.4 * flash), alpha: a * flash)
+        }
+        d.anamorphic("RETURN TO SEAL · EMPTY RESTORES BUILT-IN", .engraved, at: at(x, 36, 0), a: along, b: V3(0, 1, 0), points: 6.5,
+                     color: CausticLight.brassLit * 0.75, alpha: a)
     }
 
     // MARK: 9-crystal turret
 
-    private func drawTurret(_ c: inout GraphicsContext, _ l: inout GraphicsContext) {
+    private func turret(_ d: inout CausticDrawList, _ a: Float) {
         guard case .turret(let socket) = scene.focus, scene.turretRise.value > 0.01 else { return }
-        let p = CausticPainter(camera: cam, ctx: c)
         let rise = scene.turretRise.value
-        let centre = at(CausticBenchStation.socketDX[socket], 0, -18 + 18 * rise)
-        let R = 58.0
-        c.stroke(p.polyline(p.ring(center: centre, radius: R + 10)), with: .color(CausticPalette.brass.opacity(rise)), lineWidth: 2)
-        c.stroke(p.polyline(p.ring(center: centre, radius: R - 10)), with: .color(CausticPalette.brass.opacity(0.5 * rise)), lineWidth: 1)
+        let cx = CausticBenchStation.socketDX[socket]
+        let R = Float(Self.turretR)
+        d.mesh(frame(cx, 0, -14 + 14 * rise), .brass(polish: 0.28, brushed: 0.2, knurl: 140), alpha: a * Float(rise)) {
+            $0.lathe([(R + 6, 0), (R + 12, 0), (R + 12, 4), (R + 6, 4), (R + 6, 0)], segments: 96)
+            $0.lathe([(R - 14, 0), (R - 9, 0), (R - 9, 3), (R - 14, 3), (R - 14, 0)], segments: 72)
+        }
         let kinds = CausticSpec.turretOrder
-        let items = kinds.enumerated().map { (i, k) -> (Int, MissionKind, Double) in
-            let a = .pi / 2 + (Double(i) - scene.turretAngle.value) / Double(kinds.count) * 2 * .pi
-            return (i, k, a)
-        }.sorted { sin($0.2) < sin($1.2) }
-        for (i, kind, a) in items {
-            let pos = centre + V3(cos(a) * R, sin(a) * R, 0)
-            let front = Int((scene.turretAngle.value).rounded()) % kinds.count == i || (Int(scene.turretAngle.value.rounded()) % kinds.count + kinds.count) % kinds.count == i
-            let h = (front ? 30.0 : 20) * rise
-            let base = cam.point(pos), top = cam.point(pos + V3(0, 0, h))
-            var d = Path()
-            d.move(to: top); d.addLine(to: CGPoint(x: base.x - 6, y: (base.y + top.y) / 2)); d.addLine(to: base); d.addLine(to: CGPoint(x: base.x + 6, y: (base.y + top.y) / 2)); d.closeSubpath()
-            c.fill(d, with: .color((front ? CausticPalette.gold : CausticPalette.deepAmber).opacity((0.35 + 0.5 * (sin(a) + 1) / 2) * rise)))
-            if front { c.glow(d, CausticPalette.amber, radius: 5, opacity: rise) }
-            l.drawProjected(Text(CausticSpec.turretName(kind)).font(CausticType.engraved(front ? 8 : 5.5))
-                                .foregroundColor(front ? CausticPalette.gold : CausticPalette.brass.opacity(0.75)),
-                            at: pos + V3(0, 14, 0), camera: cam)
+        let n = kinds.count
+        let sel = ((Int(scene.turretAngle.value.rounded()) % n) + n) % n
+        for (i, kind) in kinds.enumerated() {
+            let ang = .pi / 2 + (Double(i) - scene.turretAngle.value) / Double(n) * 2 * .pi
+            let px = cx + cos(ang) * Self.turretR, py = sin(ang) * Self.turretR
+            let front = i == sel
+            let h = (front ? 34.0 : 22) * rise
+            let model = frame(px, py, -14 + 14 * rise) * CausticMatrix.scale(F3(Float(h * 0.8), Float(h * 0.8), Float(h)))
+            let depthFade = Float(0.45 + 0.55 * (sin(ang) + 1) / 2)
+            d.add(.crystalGlass(kind), model, .crystal(fire: front ? CausticLight.gold : CausticLight.deepAmber, glow: front ? 1.3 : 0.5, opacity: 0.55),
+                  alpha: a * Float(rise) * depthFade)
+            d.add(.crystalParts(kind), model, .obsidian, alpha: a * Float(rise) * depthFade)
+            if front || sin(ang) > 0.2 {
+                d.anamorphic(CausticSpec.turretName(kind), .engraved, at: at(px, py + 16, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+                             points: front ? 8.5 : 6, color: front ? CausticLight.gold * 1.3 : CausticLight.brassLit * 0.6,
+                             alpha: a * Float(rise) * depthFade, weight: front ? 0.5 : 0)
+            }
         }
     }
 
     // MARK: 12-blade Wake-Up Iris on its rail
 
-    func irisDX(_ cfg: AlarmConfig) -> Double {
-        let m = scene.irisSlide.value
-        return 540 + (m - 3) / 27 * 170
+    func irisDX(_ cfg: AlarmConfig) -> Double { CausticBenchStation.irisDX(minutes: scene.irisSlide.value) }
+
+    /// The iris disc frame (unit radius): upright across the beam on its post,
+    /// yawed 40° towards the bench so the aperture reads; lies flat when off.
+    func irisFrame(_ cfg: AlarmConfig) -> simd_float4x4 {
+        let raise = scene.irisRaise.value
+        let r = Self.irisRadius
+        let height = (r + 4) * raise + 1.5
+        return frame(irisDX(cfg), 0, height) * CausticMatrix.rotate(-40 * .pi / 180, F3(0, 0, 1)) *
+            CausticMatrix.rotate(raise * .pi / 2, F3(0, 1, 0)) * CausticMatrix.scale(Float(r))
     }
 
-    private func drawIris(_ cfg: AlarmConfig, _ c: inout GraphicsContext, _ l: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
-        // Graduated brass rail.
-        c.stroke(p.line(at(540, 14, 0.3), at(710, 14, 0.3)), with: .color(CausticPalette.brass), lineWidth: 1.6)
-        for m in stride(from: 3, through: 30, by: 1) {
-            let x = 540 + Double(m - 3) / 27 * 170
+    private func iris(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
+        let rail = CausticBenchStation.irisRail
+        let mid = (rail.lowerBound + rail.upperBound) / 2
+        // The beam spilling through the aperture rakes the blades and the stone in front.
+        let ic = irisFrame(cfg) * F4(0, 0, 0, 1)
+        d.lights.append(.init(position: F3(ic.x - 26, ic.y + 30, ic.z + 22), radius: 70, color: CausticLight.amber * (0.55 * a)))
+        d.mesh(frame(mid, 16), .brass(polish: 0.3, brushed: 0.9), alpha: a) {
+            $0.box(F3(0, 0, 1.2), F3(Float((rail.upperBound - rail.lowerBound) / 2 + 6), 2.4, 1.2), chamfer: 0.5)
+        }
+        for m in 3...30 {
+            let x = CausticBenchStation.irisDX(minutes: Double(m))
             let major = m % 5 == 0 || m == 3
-            c.stroke(p.line(at(x, 14, 0.3), at(x, major ? 24 : 19, 0.3)), with: .color(CausticPalette.brass.opacity(major ? 0.9 : 0.5)), lineWidth: 0.6)
+            d.line([at(x, 18.4, 2.5), at(x, major ? 26 : 22, 0.4)], width: major ? 0.8 : 0.5, color: CausticLight.brassLit * (major ? 0.9 : 0.5), alpha: a, soft: 0.3)
             if major {
-                l.drawProjected(Text("\(m)m").font(CausticType.readout(6)).foregroundColor(CausticPalette.brass.opacity(0.8)), at: at(x, 32, 0), camera: cam)
+                d.anamorphic("\(m)m", .readout, at: at(x, 34, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 7, color: CausticLight.brassLit * 0.7, alpha: a)
             }
         }
         let raise = scene.irisRaise.value
-        let x = irisDX(cfg)
-        let centre = at(x, 0, 2)
-        let radius = 34.0
-        // The iris pivots up from flat on the floor to upright in the beam.
-        let a = raise * .pi / 2
-        func pt(_ px: Double, _ pz: Double) -> V3 { centre + V3(px, -pz * cos(a) + 0, pz * sin(a) + radius * sin(a)) }
-        var ring: [V3] = []
-        for i in 0...48 {
-            let t = Double(i) / 48 * 2 * .pi
-            ring.append(pt(cos(t) * radius, sin(t) * radius))
+        let f = irisFrame(cfg)
+        // Mounting post.
+        d.add(.cylinder, frame(irisDX(cfg), 0) * CausticMatrix.scale(F3(2, 2, Float(max(1.5, (Self.irisRadius + 4) * raise - Self.irisRadius + 2)))),
+              .brass(polish: 0.3, brushed: 0.6), alpha: a)
+        // Knurled brass housing + 12 blued-steel blades.
+        d.add(.torus(9), f, .brass(polish: 0.25, brushed: 0.2, knurl: 90), alpha: a)
+        let open = raise > 0.5 ? 0.5 : 0.18
+        d.mesh(f, CausticMaterial(kind: .metal, base: F3(0.05, 0.05, 0.06), roughness: 0.32, metallic: 1, brushed: 0.4), alpha: a) { b in
+            for k in 0..<12 {
+                let t0 = Float(k) / 12 * 2 * .pi, t1 = t0 + 2 * .pi / 12 * 1.55
+                let inner = Float(open)
+                let z = Float(k % 2) * 0.012
+                let p0 = F3(cos(t0), sin(t0), z), p1 = F3(cos(t1), sin(t1), z), p2 = F3(cos(t1 - 0.65) * inner, sin(t1 - 0.65) * inner, z)
+                b.tri(p0, p1, p2); b.tri(p0, p2, p1)
+            }
         }
-        c.fill(p.path(ring), with: .color(Color(white: 0.06)))
-        // 12 flat recessed steel/brass petals.
-        let open = raise > 0.5 ? 0.55 : 0.2
-        for b in 0..<12 {
-            let t0 = Double(b) / 12 * 2 * .pi
-            let t1 = t0 + 2 * .pi / 12 * 1.6
-            let inner = radius * open
-            let blade = [pt(cos(t0) * radius, sin(t0) * radius), pt(cos(t1) * radius, sin(t1) * radius),
-                         pt(cos(t1 - 0.6) * inner, sin(t1 - 0.6) * inner)]
-            let path = p.path(blade)
-            c.fill(path, with: .color(Color(white: 0.12 + 0.05 * Double(b % 3))))
-            c.stroke(path, with: .color(CausticPalette.brass.opacity(0.5)), lineWidth: 0.5)
-        }
-        c.stroke(p.polyline(ring), with: .color(CausticPalette.brassLit), lineWidth: 2)
         if raise > 0.5, cfg.enabled {
-            // Fine luminous tether from the end of the mission chain.
+            // The golden tether passes through the aperture.
             let from = at(CausticBenchStation.socketDX[max(0, min(3, cfg.missions.count - 1))] + 20, 0, 18)
-            c.glowStroke(p.line(from, pt(0, 0)), CausticPalette.amber, width: 1, radius: 3, opacity: 0.6)
+            let c = f * F4(0, 0, 0, 1)
+            let centre = V3(Double(c.x), Double(c.y), Double(c.z))
+            let beyond = centre + (centre - from) * (18 / max(1, simd_length(centre - from)))
+            d.line([from, centre, beyond], width: 0.9, color: CausticLight.gold * 1.3, alpha: a, soft: 1.8)
+            d.point(centre, size: 4, color: CausticLight.amber, alpha: a)
         }
-        l.drawProjected(Text(CausticIrisRail.readout(minutes: raise > 0.5 ? Int(scene.irisSlide.value.rounded()) : 0))
-                            .font(CausticType.readout(8.5, weight: .semibold)).foregroundColor(raise > 0.5 ? CausticPalette.gold : CausticPalette.slate),
-                        at: at(625, 48, 0), camera: cam)
+        d.anamorphic(CausticIrisRail.readout(minutes: raise > 0.5 ? Int(scene.irisSlide.value.rounded()) : 0), .readout,
+                     at: at(mid, 50, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 9,
+                     color: raise > 0.5 ? CausticLight.gold * 1.2 : CausticLight.slate, alpha: a, weight: 0.4)
     }
 
-    // MARK: Laser-inscribed plinth
+    // MARK: Laser-inscribed basalt plinth
 
-    private func drawPlinth(_ cfg: AlarmConfig, _ c: inout GraphicsContext, _ l: inout GraphicsContext) {
-        let p = CausticPainter(camera: cam, ctx: c)
-        let y = CausticBenchStation.plinthDY
-        let w = 82.0, d = 13.0, h = 5.0
-        let top = [at(-w, y - d, h), at(w, y - d, h), at(w, y + d, h), at(-w, y + d, h)]
-        let front = [at(-w, y + d, 0), at(w, y + d, 0), at(w, y + d, h), at(-w, y + d, h)]
-        c.fill(p.path(front), with: .color(Color(white: 0.03)))
-        c.fill(p.path(top), with: .color(CausticPalette.obsidian))
-        c.stroke(p.path(top), with: .color(CausticPalette.brass.opacity(0.35)), lineWidth: 0.6)
+    /// The reading bevel the label is inscribed on: (centre, baseline, glyph-down).
+    func plinthPlane() -> (V3, V3, V3) {
+        (at(0, CausticBenchStation.plinthDY + 9, 3.6), V3(1, 0, 0), simd_normalize(V3(0, 8, -6)))
+    }
+
+    private func plinth(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
+        let w = Float(Self.plinthHalf)
+        // Basalt slab with a 37° reading bevel facing the camera.
+        d.mesh(frame(0, CausticBenchStation.plinthDY), .basalt, alpha: a) {
+            $0.extrudeConvexYZ([F2(-10, 0), F2(14, 0), F2(14, 1), F2(6, 7), F2(-10, 7)], x0: -w, x1: w)
+        }
+        let (centre, along, down) = plinthPlane()
         let inscribing = scene.focus == .inscribe
         if cfg.label.isEmpty && !inscribing {
-            // Faint dashed chisel guides.
-            var dash = Path()
-            let a = cam.point(at(-w + 10, y + 7, h)), b = cam.point(at(w - 10, y + 7, h))
-            dash.move(to: a); dash.addLine(to: b)
-            c.stroke(dash, with: .color(CausticPalette.brass.opacity(0.4)), style: StrokeStyle(lineWidth: 0.6, dash: [3, 3]))
-            l.drawProjected(Text("INSCRIBE LABEL").font(CausticType.engraved(7)).foregroundColor(CausticPalette.brass.opacity(0.55)),
-                            at: at(0, y, h), camera: cam)
+            d.anamorphic("INSCRIBE LABEL", .engraved, at: centre, a: along, b: down, points: 7.5, color: CausticLight.brassLit * 0.7,
+                         alpha: a, style: .engraved)
         } else {
             let flash = scene.engraveFlash.map { max(0, 1 - now.timeIntervalSince($0) / 0.5) } ?? 0
             let text = cfg.label.uppercased() + (inscribing ? "▏" : "")
-            l.drawProjected(Text(text).font(CausticType.engraved(9)).foregroundColor(CausticPalette.gold),
-                            at: at(0, y, h), camera: cam)
+            let width = d.anamorphic(text, .engraved, at: centre, a: along, b: down, points: 10, color: CausticLight.gold * 1.2, alpha: a,
+                                     weight: 0.4, maxWidth: 2 * Self.plinthHalf * 1.05)
             if flash > 0 {
                 // The pinpoint laser at the last burned letter.
-                let tipP = cam.point(at(Double(cfg.label.count) * 3.6, y, h))
-                c.glow(Path(ellipseIn: CGRect(x: tipP.x - 4, y: tipP.y - 4, width: 8, height: 8)), CausticPalette.ivory, radius: 4, opacity: flash)
-                var beam = Path(); beam.move(to: CGPoint(x: tipP.x, y: tipP.y - 120)); beam.addLine(to: tipP)
-                c.stroke(beam, with: .color(CausticPalette.amber.opacity(0.6 * flash)), lineWidth: 0.8)
+                let n = simd_normalize(simd_cross(along, down))
+                let s = cam.point(centre)
+                let tip = cam.onPlane(CGPoint(x: s.x + width / 2, y: s.y), normal: n, d: simd_dot(n, centre)) ?? centre
+                d.spark(tip, size: 1.8, fire: CausticLight.ivory, intensity: Float(flash), alpha: a)
+                d.line([tip + V3(0, -40, 120), tip], width: 0.8, color: CausticLight.amber * 1.3, alpha: a * Float(0.7 * flash), soft: 1.5)
             }
         }
     }

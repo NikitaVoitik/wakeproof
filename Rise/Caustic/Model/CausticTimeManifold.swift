@@ -34,6 +34,19 @@ struct CausticTimeManifold: Equatable {
     }
 
     /// Signed cyclic distance b − a in minutes, in −720 ..< 720.
+    /// Vernier loupe gain: at least 12×, and enough that every minute inside
+    /// the loupe is ≥ 14 pt apart even in an empty (compressed) stretch.
+    /// `density` is the un-magnified density at the loupe centre; the loupe's
+    /// soft edge (`loupeHalfWidth`, 0.9 min falloff) is compensated so every
+    /// minute within ±3 of the centre is at least `minSpacing` apart. (A wider gain only spends
+    /// ≈ minSpacing × 10 pt of drum, so no upper cap is needed in practice.)
+    static func loupeGain(density: Double, scale: Double, minSpacing: Double = 14, halfWidth: Double = 5) -> Double {
+        // Weakest lens weight anywhere in the ±3 minutes the loupe reads out.
+        let w0 = 1 / (1 + exp((3 - halfWidth) / 0.9))
+        let needed = (minSpacing / max(density * scale, 1e-3) - 1) / w0 + 1
+        return min(2000, max(12, needed))
+    }
+
     static func cyclic(_ a: Double, _ b: Double) -> Double {
         var d = (b - a).truncatingRemainder(dividingBy: day)
         if d >= day / 2 { d -= day }

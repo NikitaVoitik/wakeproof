@@ -52,6 +52,8 @@ struct CausticGestureState {
     var slowSince: Date?
     var lastMinute: Int = -1
     var isNew = false
+    /// The prism being dialled (for the stationary-hold loupe watchdog).
+    var dialID: UUID?
     var scale: Double = 0.9
 
     // Generic start values
@@ -143,7 +145,9 @@ extension CausticScene {
     func hitTest(_ p: CGPoint, layout: CausticLayout) -> CausticGestureState.Target {
         switch mode {
         case .archive:
-            if p.y < 150 { return .archiveClose }
+            if CausticScene.archiveCloseZone(p, headerBottom: CausticArchiveRenderer(layout: layout, scene: self, records: Array(store.state.history.reversed()), now: Date()).headerBottom) {
+                return .archiveClose
+            }
             if p.x > layout.size.width - 96 { return .archiveEdge }
             return .archiveScroll
         case .bench(let id):
@@ -217,28 +221,49 @@ extension CausticScene {
         case .none:
             break
         }
-        if p.y < layout.size.height * 0.2 { return .benchExit }
         if fuseEnd != nil, near(r.at(0, 100, 0), 44) || near(r.at(0, -100, 0), 44) || near(r.at(100, 0, 0), 44) || near(r.at(-100, 0, 0), 44) { return .fuse }
-        if near(r.at(CausticBenchStation.flintDX, 6, 16), 30) { return .flint }
-        // Rear mirror of the echo cavity.
-        let rear = CausticBenchStation.frontMirrorDX - 44 - (mirrorGap.value - 1) * 30
-        if near(r.at(rear, 0, 30), 46) { return .rearMirror }
-        if near(r.at(r.irisDX(cfg), 0, 34), 52) { return .iris }
-        for i in 0..<4 where near(r.at(CausticBenchStation.socketDX[i], 0, 22), 42) { return .socket(i) }
-        if near(r.at(0, CausticBenchStation.plinthDY, 5), 60), abs(p.y - cam.point(r.at(0, CausticBenchStation.plinthDY, 5)).y) < 22 { return .plinth }
+        // Restricted handle bands; everything else on the open stone pans the bench.
+        let target = Self.benchTarget(p, layout: layout, cfg: cfg, renderer: r, mirrorGap: mirrorGap.value)
+        if target != .benchPan { return target }
+        // The dark horizon above the bridge swipes back up to the overview.
+        let bridgeY = cam.point(r.at(0, CausticBenchStation.bridgeDY, 0)).y
+        if p.y < min(layout.size.height * 0.2, bridgeY - 60) { return .benchExit }
+        return .benchPan
+    }
+
+    /// Bench hit bands (pure: unit-tested). Strings answer only on the brass
+    /// bridge band, the micrometer only inside its two radial ring bands.
+    static func benchTarget(_ p: CGPoint, layout: CausticLayout, cfg: AlarmConfig, renderer r: CausticBenchRenderer,
+                            mirrorGap: Double) -> CausticGestureState.Target {
+        let cam = layout.camera
+        func near(_ w: V3, _ radius: Double) -> Bool {
+            let s = cam.point(w); return hypot(p.x - s.x, p.y - s.y) < radius
+        }
+        if near(r.at(CausticBenchStation.flintDX, CausticBenchStation.flintDY, 10), 30) { return .flint }
+        if near(r.at(CausticBenchStation.rearMirrorDX(gap: mirrorGap), 0, 30), 40) { return .rearMirror }
+        let irisC = r.irisFrame(cfg) * F4(0, 0, 0, 1)
+        if near(V3(Double(irisC.x), Double(irisC.y), Double(irisC.z)), 48) { return .iris }
+        for i in 0..<4 where near(r.at(CausticBenchStation.socketDX[i], 0, 22), 40) { return .socket(i) }
+        let plinth = cam.point(r.at(0, CausticBenchStation.plinthDY, 6))
+        let plinthL = cam.point(r.at(-CausticBenchRenderer.plinthHalf, CausticBenchStation.plinthDY, 6))
+        if abs(p.y - plinth.y) < 20, abs(p.x - plinth.x) < abs(plinth.x - plinthL.x) { return .plinth }
         // The prism body.
-        if near(r.at(0, 0, 40), 50) { return .benchPrism }
-        // Strings in front of / behind the prism.
-        let sx = layout.stringX.map { cam.point(V3($0, layout.benchOrigin.y + 36, -layout.depth)).x }
-        let stringY = cam.point(V3(layout.benchOrigin.x, layout.benchOrigin.y + 36, -layout.depth)).y
-        if abs(p.y - stringY) < 26, p.x > (sx.first ?? 0) - 16, p.x < (sx.last ?? 0) + 16 { return .strings }
-        // Micrometer rings around the base.
-        let centre = cam.point(r.at(0, 0, 0))
-        let outerFront = cam.point(r.at(0, 86, 0)), innerFront = cam.point(r.at(0, 72, 0))
-        let dy = p.y - centre.y
-        if dy > 0 {
-            if abs(p.y - outerFront.y) < 10, abs(p.x - centre.x) < 120 { return .outerRing }
-            if abs(p.y - innerFront.y) < 9, abs(p.x - centre.x) < 110 { return .innerRing }
+        if near(r.at(0, 0, 34), 44) { return .benchPrism }
+        // Strings: only on the bridge band behind the prism.
+        let y = CausticBenchStation.bridgeDY
+        let crest = cam.point(r.at(0, y, r.bridgeLift(0)))
+        let first = cam.point(r.at(layout.stringX[0] - layout.benchOrigin.x, y, 12)).x
+        let last = cam.point(r.at(layout.stringX[6] - layout.benchOrigin.x, y, 12)).x
+        if abs(p.y - crest.y) < 20, p.x > first - 14, p.x < last + 14 { return .strings }
+        // Micrometer rings: explicit radial bands on the stone around the base.
+        let floorZ = layout.drumZ(y: layout.benchOrigin.y)
+        if let w = cam.onPlane(p, normal: V3(0, 0, 1), d: floorZ) {
+            let dx = w.x - layout.benchOrigin.x, dy = w.y - layout.benchOrigin.y
+            let rad = hypot(dx, dy)
+            let outer = CausticBenchRenderer.outerRing
+            if rad > outer - 5, rad < outer + CausticBenchRenderer.outerRingW + 6 { return .outerRing }
+            let inner = CausticBenchRenderer.innerRing
+            if rad > inner - 7, rad < inner + 3 { return .innerRing }
         }
         return .benchPan
     }
@@ -335,7 +360,7 @@ extension CausticScene {
             if dy > 60 { riseToZenith(); gesture.target = .none } else if gesture.axis == 1 { gesture.target = .benchPan; gesture.startValue = pan.value }
         case .benchPan:
             let world = dx / 0.95
-            pan.value = (gesture.startValue - world).clamped(-300, 680)
+            pan.value = (gesture.startValue - world).clamped(CausticBenchStation.panRange.lowerBound, CausticBenchStation.panRange.upperBound)
             pan.target = pan.value
         case .strings:
             strumBench(p, layout: layout)
@@ -407,12 +432,17 @@ extension CausticScene {
                 dragLift[id] = dy / gesture.scale
             }
         case .archiveScroll:
+            // Pulling down past the top of the rack (65 pt overscroll) closes the well.
+            if CausticScene.archiveOverscrollCloses(startScroll: gesture.startValue, dy: dy) {
+                closeArchive(); gesture.target = .none
+                break
+            }
             archiveScroll = gesture.startValue - dy
             clampArchive()
         case .archiveEdge:
             popPlate(at: p, layout: layout)
         case .archiveClose:
-            if dy > 70 { closeArchive(); gesture.target = .none }
+            if dy > 50 { closeArchive(); gesture.target = .none }
         case .ignition:
             break
         default:
@@ -467,8 +497,7 @@ extension CausticScene {
         case .benchPan:
             // Magnetic centre detents softly frame each station.
             let projected = pan.value - Double(v.dx) * 0.25
-            let stations = CausticBenchStation.allCases.map(\.dx)
-            pan.target = stations.min { abs($0 - projected) < abs($1 - projected) } ?? 0
+            pan.target = CausticBenchStation.detent(near: projected, mirrorGap: mirrorGap.value)
         case .benchExit:
             if tap { /* the dark upper horizon: nothing */ }
         case .strings:
@@ -492,8 +521,12 @@ extension CausticScene {
             }
             let notch = Int(mirrorTip.target), gap = Int(mirrorGap.target)
             edit(id) { CausticEcho.apply(notch: notch, to: &$0); $0.backupIntervalMinutes = gap }
+            // Working the cavity centres the mirror corridor (readouts inside the margins).
+            pan.target = CausticBenchStation.echo.dx(gap: mirrorGap.target)
         case .iris:
             guard case .bench(let id) = mode else { break }
+            // Working the iris centres its whole 3m–30m rail.
+            pan.target = CausticBenchStation.iris.dx
             if tap {
                 let raise = irisRaise.target < 0.5
                 irisRaise.target = raise ? 1 : 0
@@ -567,6 +600,7 @@ extension CausticScene {
         gesture.dialStartMinute = prism.minute
         gesture.dialAnchorY = Double(gesture.start.y)
         gesture.lastMinute = Int(prism.minute)
+        gesture.dialID = id
     }
 
     private func dial(_ id: UUID, _ p: CGPoint, layout: CausticLayout, now: Date) {
@@ -592,10 +626,7 @@ extension CausticScene {
         }
         let slow = gesture.slowSince.map { now.timeIntervalSince($0) >= 0.12 } ?? false
         if slow, loupe.target < 2 {
-            loupeMinute = Double(draft[id] ?? Int(gesture.dialStartMinute))
-            loupe.target = 12
-            gesture.dialStartMinute = loupeMinute
-            gesture.dialAnchorY = y
+            engageLoupe(id, y: y)
         } else if !slow, speed > 60, loupe.target > 2 {
             loupe.target = 1
             gesture.dialStartMinute = Double(draft[id] ?? Int(gesture.dialStartMinute))
@@ -604,7 +635,7 @@ extension CausticScene {
         var minute: Int
         if loupe.target > 2 {
             // 12× over a 10-minute slice: individual minutes fan open.
-            let ppm = m.density(loupeMinute) * 12 * gesture.scale
+            let ppm = m.density(loupeMinute) * loupe.target * gesture.scale
             let raw = gesture.dialStartMinute + (y - gesture.dialAnchorY) / max(ppm, 1)
             minute = Int(CausticTimeManifold.wrap(raw.rounded()))
             if abs(CausticTimeManifold.cyclic(loupeMinute, Double(minute))) > 4.5 { loupeMinute = Double(minute) ; gesture.dialStartMinute = Double(minute); gesture.dialAnchorY = y }
@@ -618,6 +649,30 @@ extension CausticScene {
         }
         gesture.lastMinute = minute
         draft[id] = minute
+    }
+
+    /// Opens the Vernier loupe over the dialled minute (gain keeps ≥ 14 pt/min).
+    private func engageLoupe(_ id: UUID, y: Double) {
+        guard let m = gesture.dialManifold else { return }
+        loupeMinute = Double(draft[id] ?? Int(gesture.dialStartMinute))
+        loupe.target = CausticTimeManifold.loupeGain(density: m.density(loupeMinute), scale: gesture.scale)
+        gesture.dialStartMinute = loupeMinute
+        gesture.dialAnchorY = y
+        gesture.slowSince = nil
+        CausticHaptics.shared.escapement(minute: Int(loupeMinute) % 60)
+    }
+
+    /// Runs every frame from `tick`: a thumb held still on a dialled prism for
+    /// 120 ms opens the loupe even though no drag events arrive.
+    func loupeWatchdog(now: Date) {
+        guard touchDown, let id = gesture.dialID, gesture.dialManifold != nil, loupe.target < 2, gutterStress == 0,
+              now.timeIntervalSince(gesture.lastTime) >= 0.12 else { return }
+        switch gesture.target {
+        case .prism where gesture.axis == 2: break           // dialling an existing prism
+        case .floor where gesture.longPressed && embryo?.id == id: break   // dialling a new one
+        default: return
+        }
+        engageLoupe(id, y: Double(gesture.last.y))
     }
 
     private func endDial(_ id: UUID, layout: CausticLayout) {
@@ -659,6 +714,7 @@ extension CausticScene {
         gesture.dialStartMinute = Double(m)
         gesture.dialAnchorY = Double(p.y)
         gesture.lastMinute = m
+        gesture.dialID = c.id
         animate()
     }
 
@@ -867,6 +923,17 @@ extension CausticScene {
     }
 
     // MARK: Archive
+
+    /// The close lip of the well: the whole header (≤ 230 pt) or anything above the first plate.
+    nonisolated static func archiveCloseZone(_ p: CGPoint, headerBottom: Double) -> Bool {
+        Double(p.y) < max(230, headerBottom)
+    }
+
+    /// A downward pull that starts with the rack at its top and overshoots 65 pt closes the well.
+    nonisolated static func archiveOverscrollCloses(startScroll: Double, dy: Double) -> Bool {
+        startScroll - dy < -65 && startScroll <= 0.5
+    }
+
 
     private func popPlate(at p: CGPoint, layout: CausticLayout) {
         let records = Array(store.state.history.reversed())

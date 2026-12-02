@@ -10,7 +10,6 @@ struct CausticChamberView: View {
     @State private var scene = CausticScene(store: AlarmStore.shared)
     @State private var motion = CausticMotion.shared
     @State private var authorization: CausticAuthorization = CausticChamberView.initialAuthorization()
-    @State private var phraseDraft = ""
     @State private var didApplyDebug = false
 
     static func initialAuthorization() -> CausticAuthorization {
@@ -35,8 +34,7 @@ struct CausticChamberView: View {
                         scene.size = size
                         scene.animate()
                     }
-                if scene.archiveT.value > 0.001 { archiveWell(layout, now: now) }
-                doors(layout, now: now)
+                chamber(layout, now: now)
                 instruments(layout)
                 if let pending = store.pendingMission {
                     CausticMissionView(pending: pending, scene: scene)
@@ -68,112 +66,54 @@ struct CausticChamberView: View {
 
     // MARK: Layers
 
-    /// The floor and everything standing on it. While the Archive Well opens the
-    /// floor parts down its centreline like dual precision shutter doors.
+    /// The whole chamber — shell, floor, every instrument, typography and the
+    /// Archive Well below the floor — is one real 3D scene rendered by Metal.
     @ViewBuilder
-    private func doors(_ layout: CausticLayout, now: Date) -> some View {
-        let open = scene.shutterDoors.value
-        if open < 0.001 {
-            floorStack(layout, now: now)
+    private func chamber(_ layout: CausticLayout, now: Date) -> some View {
+        let inWell = scene.shutterDoors.value > 0.001 || scene.mode == .archive
+        ZStack {
+            CausticMetalChamber(list: drawList(layout, now: now))
+                .allowsHitTesting(false)
+            Color.clear
                 .contentShape(Rectangle())
                 .gesture(chamberGesture(layout))
                 .simultaneousGesture(MagnifyGesture().onEnded { v in scene.pinch(v.magnification) })
                 .simultaneousGesture(RotateGesture().onEnded { v in scene.twist(v.rotation.degrees, layout: layout, at: CGPoint(x: layout.size.width / 2, y: layout.size.height / 2)) })
-                .allowsHitTesting(store.pendingMission == nil && !instrumentOpen)
-        } else {
-            let W = layout.size.width
-            ZStack {
-                floorStack(layout, now: now)
-                    .mask(alignment: .leading) { Rectangle().frame(width: W / 2) }
-                    .offset(x: -open * W * 0.52)
-                floorStack(layout, now: now)
-                    .mask(alignment: .trailing) { Rectangle().frame(width: W / 2) }
-                    .offset(x: open * W * 0.52)
-            }
-            .allowsHitTesting(false)
-            // In the well, gestures go to the rack.
-            Color.clear.contentShape(Rectangle()).gesture(chamberGesture(layout))
+                .allowsHitTesting(store.pendingMission == nil && (inWell || !instrumentOpen))
         }
     }
 
-    private func floorStack(_ layout: CausticLayout, now: Date) -> some View {
-        ZStack {
-            floor(layout)
-            Canvas(rendersAsynchronously: false) { ctx, _ in
-                var c = ctx
-                let z = CausticZenithRenderer(layout: layout, scene: scene, now: now)
-                var light = ctx
-                z.drawEngravings(&c)
-                z.drawStrings(&c)
-                z.drawNowLine(&c)
-                z.drawLoupe(&c)
-                z.drawPrisms(&c)
-                z.drawNap(&c)
-                z.drawEmptyCrosshair(&c, breath: scene.breath.value)
-                CausticBenchRenderer(layout: layout, scene: scene, now: now).draw(&c, light: &light)
-                var w = ctx
-                w.opacity = 1 - layout.bench
-                z.drawWalls(&w)
-                z.drawTransients(&c)
-            }
-            Canvas(rendersAsynchronously: false) { ctx, _ in
-                var l = ctx
-                CausticLightRenderer(layout: layout, scene: scene, now: now, authorization: authorization).draw(&l)
-                CausticBenchRenderer(layout: layout, scene: scene, now: now).drawLight(&l)
-            }
-            .layerEffect(ShaderLibrary.causticProjection(.float(0.9), .float(0.5)), maxSampleOffset: CGSize(width: 3, height: 3))
-            .allowsHitTesting(false)
-        }
-    }
-
-    private func floor(_ layout: CausticLayout) -> some View {
+    func drawList(_ layout: CausticLayout, now: Date) -> CausticDrawList {
+        var d = CausticDrawList(camera: layout.camera)
         let W = layout.size.width, H = layout.size.height
-        // Minute of day under 64 evenly spaced rows (the circadian wash follows the manifold).
-        let minutes: [Float] = (0..<64).map { i in
-            let y = H * Double(i) / 63
-            return Float(layout.minute(atScreen: CGPoint(x: W / 2, y: y)) ?? layout.scroll)
+        let R = CausticScene.drumRadius
+        let inset = CausticChamberGeometry.wallInset
+        // On the bench the stone runs on past the glass edge so every station
+        // along the panned light path sits on obsidian (no chamber edge in view).
+        let reach = layout.bench * (1 - scene.missionT.value)
+        d.floorX = Float(inset - reach * 760)...Float(W - inset + reach * 1000)
+        d.drumCentre = F2(Float(H / 2), Float(-layout.depth - R))
+        d.drumRadius = Float(R)
+        let lim = Float(layout.arcLimit + 24)
+        d.floorArc = -lim...lim
+        // Minute of day along the arc (the circadian wash follows the manifold).
+        let base = layout.manifold.position(layout.scroll)
+        d.minutes = (0..<64).map { i in
+            let s = -Double(lim) + 2 * Double(lim) * Double(i) / 63
+            return Float(CausticTimeManifold.wrap(layout.manifold.minute(at: base + s)))
         }
-        var prisms: [Float] = []
-        for p in layout.prisms where p.visible && p.armed && p.tip < 0.9 {
-            if layout.bench > 0.5, !p.focused { continue }
-            if layout.ringingID != nil, !p.ringing { continue }
-            let a = layout.camera.point(layout.floor(x: p.x0, linear: p.linear))
-            let b = layout.camera.point(layout.floor(x: p.x1, linear: p.linear))
-            prisms += [Float(a.x), Float(b.x), Float((a.y + b.y) / 2), Float((1 - p.tip) * (p.ringing ? 2 : 1) * p.rise)]
-            if prisms.count >= 96 { break }
+        d.missionBlack = Float(scene.missionT.value.clamped(0, 1))
+        d.vermilion = layout.ringingID != nil ? 1 : 0
+        d.floorDim = Float(1 - 0.3 * layout.archive)
+        d.doors = F2(Float(scene.shutterDoors.value * W * 0.56), Float(W / 2))
+        CausticZenithRenderer(layout: layout, scene: scene, now: now).build(&d)
+        CausticBenchRenderer(layout: layout, scene: scene, now: now).build(&d)
+        CausticLightRenderer(layout: layout, scene: scene, now: now, authorization: authorization).build(&d)
+        if layout.archive > 0.001 {
+            let records = Array(store.state.history.reversed())
+            CausticArchiveRenderer(layout: layout, scene: scene, records: records, now: now).build(&d)
         }
-        if prisms.isEmpty { prisms = [0, 0, 0, 0] }
-        let fr = layout.floorScreenRect
-        let dim = (1 - layout.archive * 0.6) * (store.pendingMission != nil ? 0.55 : 1)
-        return Rectangle()
-            .fill(Color.black)
-            .colorEffect(ShaderLibrary.causticFloor(
-                .float2(layout.size),
-                .floatArray(minutes),
-                .floatArray(prisms),
-                .float2(CGPoint(x: layout.tilt.x, y: layout.tilt.y)),
-                .float3(scene.heatPoint.x, scene.heatPoint.y, scene.heat.value),
-                .float(dim),
-                .float(layout.ringingID != nil ? 1 : 0),
-                .float4(fr.minX, fr.minY, fr.width, fr.height)))
-    }
-
-    private func archiveWell(_ layout: CausticLayout, now: Date) -> some View {
-        let records = Array(store.state.history.reversed())
-        return ZStack {
-            Canvas { ctx, _ in
-                var c = ctx
-                var l = ctx
-                CausticArchiveRenderer(layout: layout, scene: scene, records: records, now: now).draw(&c, light: &l, geometry: true, text: false)
-            }
-            Canvas { ctx, _ in
-                var c = ctx
-                var l = ctx
-                CausticArchiveRenderer(layout: layout, scene: scene, records: records, now: now).draw(&c, light: &l, geometry: false, text: true)
-            }
-            .layerEffect(ShaderLibrary.causticProjection(.float(0.9), .float(0.5)), maxSampleOffset: CGSize(width: 3, height: 3))
-        }
-        .allowsHitTesting(false)
+        return d
     }
 
     private var instrumentOpen: Bool {
@@ -206,34 +146,25 @@ struct CausticChamberView: View {
             case .etch(let i):
                 ZStack {
                     CausticKeyboardField(active: true, onCharacter: { ch in
-                        guard phraseDraft.count < 80 else { return false }
-                        phraseDraft.append(ch)
+                        guard scene.etchDraft.count < 80 else { return false }
+                        scene.etchDraft.append(ch)
+                        scene.engraveFlash = Date()
                         CausticHaptics.shared.chisel()
+                        scene.animate()
                         return true
                     }, onBackspace: {
-                        if !phraseDraft.isEmpty { phraseDraft.removeLast() }
+                        if !scene.etchDraft.isEmpty { scene.etchDraft.removeLast() }
+                        scene.animate()
                     }, onReturn: {
-                        let phrase = phraseDraft.trimmingCharacters(in: .whitespaces)
+                        let phrase = scene.etchDraft.trimmingCharacters(in: .whitespaces)
                         CausticExtras.update(id) { $0.phrase = phrase.isEmpty ? nil : phrase }
                         CausticHaptics.shared.crystalSwell(steps: 2)
                         scene.setFocus(.closeUp(i))
                     })
                     .frame(width: 1, height: 1)
                     .opacity(0.01)
-                    VStack(spacing: 10) {
-                        Text("ETCH YOUR WAKE-UP PHRASE").font(CausticType.engraved(8)).projectedLight(CausticPalette.brassLit, bloom: 3)
-                        Text(phraseDraft.isEmpty ? "BUILT-IN PHRASES" : phraseDraft + "▏")
-                            .font(CausticType.readout(15, weight: .semibold))
-                            .multilineTextAlignment(.center)
-                            .projectedLight(phraseDraft.isEmpty ? CausticPalette.brass : CausticPalette.gold, bloom: 5)
-                            .padding(.horizontal, 30)
-                        Text("RETURN TO SEAL · EMPTY RESTORES BUILT-IN").font(CausticType.engraved(6)).projectedLight(CausticPalette.brass, bloom: 2)
-                    }
-                    .padding(.top, 150)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .allowsHitTesting(false)
                 }
-                .onAppear { phraseDraft = CausticExtras.get(id).phrase ?? "" }
+                .onAppear { scene.etchDraft = CausticExtras.get(id).phrase ?? "" }
             case .obscura(let i):
                 CausticObscura(onPlate: { image in
                     Task {

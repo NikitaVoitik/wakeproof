@@ -315,6 +315,7 @@ CAUSTIC_SCENES = [
     ("ignition", lambda: ringing_state(chain=CHAIN), {}, 1.6),
     ("nap", lambda: state(typical()), {"RiseScene": "nap", "RiseNapMinutes": 25}, 1.6),
     ("loupe", lambda: state(typical()), {"RiseScene": "loupe"}, 1.6),
+    ("loupe-empty", lambda: state(typical()), {"RiseScene": "loupe-empty"}, 1.8),
     ("create", lambda: state(typical()), {"RiseScene": "create"}, 1.2),
     ("delete", lambda: state(typical()), {"RiseScene": "delete"}, 1.6),
     ("ember", lambda: state(typical()), {"RiseScene": "ember"}, 2.2),

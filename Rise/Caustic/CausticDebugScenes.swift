@@ -6,7 +6,7 @@ import SwiftUI
 enum CausticDebugScenes {
     static let names = [
         "home", "home-empty", "bench", "bench-echo", "bench-sockets", "bench-iris", "turret", "closeup",
-        "inscribe", "etch", "obscura", "slit", "loupe", "nap", "create", "delete", "ember", "fuse",
+        "inscribe", "etch", "obscura", "slit", "loupe", "loupe-empty", "nap", "create", "delete", "ember", "fuse",
         "archive", "archive-pop", "mission", "mission-preview", "finale", "caustic-finale-check", "finale-escaped", "emergency", "check",
     ]
 
@@ -69,11 +69,17 @@ enum CausticDebugScenes {
                     scene.fuseEnd = Date().addingTimeInterval(defaults.object(forKey: "RiseFuseLeft") == nil ? 7 : defaults.double(forKey: "RiseFuseLeft"))
                 default: break
                 }
-            case "loupe":
-                // The vernier loupe: dialling slowly, ×12 around the prism's minute.
-                scene.draft[target.id] = Int(minute) + 2
-                scene.loupeMinute = minute + 2
-                scene.loupe.value = 12; scene.loupe.target = 12
+            case "loupe", "loupe-empty":
+                // The vernier loupe: dialling slowly around the prism's minute (≥ 12×,
+                // and ≥ 14 pt per minute even when dialled into an empty stretch).
+                let m = name == "loupe" ? Int(minute) + 2 : (Int(minute) + 190) % 1440
+                let others = store.configs.filter { $0.id != target.id }.map { Double($0.hour * 60 + $0.minute) }
+                let density = CausticTimeManifold(anchors: others).density(Double(m))
+                let gain = CausticTimeManifold.loupeGain(density: density, scale: 1)
+                scene.draft[target.id] = m
+                scene.loupeMinute = Double(m)
+                if name == "loupe-empty" { scene.centre(on: Double(m)) }
+                scene.loupe.value = gain; scene.loupe.target = gain
             case "nap":
                 let minutes = defaults.object(forKey: "RiseNapMinutes") == nil ? 30 : defaults.integer(forKey: "RiseNapMinutes")
                 let pull = CausticNap.threshold + Double(minutes - 10) * CausticNap.pointsPerMinute + 1

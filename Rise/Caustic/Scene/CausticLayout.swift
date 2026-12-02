@@ -78,8 +78,10 @@ struct CausticLayout {
         let cy = size.height / 2
         benchOrigin = V3(centreX, cy, -depth)
         stringX = (0..<7).map { k in
-            let over = 104 + Double(k) * (size.width - 104 - 40) / 6
-            let benchX = centreX + Double(k - 3) * 24
+            // Zenith: a reserved readout column (x < 116) on the left, then the seven strings.
+            let over = Self.firstStringX + Double(k) * (size.width - Self.firstStringX - 36) / 6
+            // Bench: taut over the brass bridge behind the prism.
+            let benchX = centreX + Double(k - 3) * 26
             return over + (benchX - over) * u
         }
 
@@ -87,8 +89,8 @@ struct CausticLayout {
         let zen = CausticPose.zenith(size: size, depth: depth)
         var pose = zen
         if bench > 0.0001 {
-            let benchPose = CausticPose(pitch: 34, focus: benchOrigin + V3(pan, -24, 0), eyeDistance: 560,
-                                        planeDistance: 30, zoom: 1.85)
+            let benchPose = CausticPose(pitch: 50, focus: benchOrigin + V3(pan, -24, 0), eyeDistance: 560,
+                                        planeDistance: 30, zoom: Self.benchZoom)
             pose = CausticPose.mix(zen, benchPose, bench)
         }
         if scene.dipT.value > 0.0001 {
@@ -107,9 +109,11 @@ struct CausticLayout {
         }
         if archive > 0.0001 {
             // Drop straight down through the parted floor into the well.
+            // The camera sinks through the parted floor until the plate rack sits
+            // just behind the image plane (plates ≈ 1:1, spanning ~86 % of the glass).
             var well = zen
             well.focus = zen.focus + V3(0, 0, -260)
-            well.planeDistance = zen.planeDistance + 260
+            well.planeDistance = 44
             well.eyeDistance = 900
             pose = CausticPose.mix(pose, well, archive)
         }
@@ -149,8 +153,8 @@ struct CausticLayout {
                 x0 = mid - 34; x1 = mid + 34
             }
             if focused {
-                x0 += (centreX - 62 - x0) * u
-                x1 += (centreX + 62 - x1) * u
+                x0 += (centreX - Self.benchPrismHalf - x0) * u
+                x1 += (centreX + Self.benchPrismHalf - x1) * u
             }
             let rise = scene.rise[c.id]?.value ?? 1
             let missionsHeight = Double(c.missions.count) * 3.5
@@ -229,29 +233,54 @@ struct CausticLayout {
     /// Bench x for station offsets; positions unfold from compact (overview) to full bench.
     func benchX(_ dx: Double) -> Double { benchOrigin.x + dx * max(bench, 0.0001) }
 
+    /// A point on the bench, seated on the curved drum (lift = height above the stone).
     func benchPoint(_ dx: Double, _ dy: Double, _ lift: Double) -> V3 {
-        V3(benchOrigin.x + dx, benchOrigin.y + dy, -depth + lift)
+        V3(benchOrigin.x + dx, benchOrigin.y + dy, drumZ(y: benchOrigin.y + dy) + lift)
     }
+
+    static let firstStringX = 122.0
+    static let benchZoom = 1.4
+    static let benchPrismHalf = 54.0
+    /// Zenith readout column (world x): time numerals start here.
+    static let readoutX = 22.0
 }
 
 /// Bench stations along the left-to-right light path (§4 Editing).
 enum CausticBenchStation: CaseIterable {
     case echo, prism, sockets, iris
 
-    var dx: Double {
+    /// Pan detent (world dx) that frames each station; the echo detent follows
+    /// the rear mirror so the whole corridor stays inside the margins.
+    func dx(gap: Double = 3) -> Double {
         switch self {
-        case .echo: -250
+        case .echo: (Self.frontMirrorDX + Self.rearMirrorDX(gap: gap)) / 2 - 10
         case .prism: 0
-        case .sockets: 300
-        case .iris: 600
+        case .sockets: (Self.socketDX[0] + Self.socketDX[3]) / 2
+        case .iris: (Self.irisRail.lowerBound + Self.irisRail.upperBound) / 2
         }
     }
 
-    static let socketDX: [Double] = [150, 250, 350, 450]
-    static let irisDX = 600.0
-    static let rearMirrorBase = -330.0
-    static let frontMirrorDX = -170.0
-    static let flintDX = -86.0
-    static let plinthDY = 74.0
-    static let bridgeDY = -64.0
+    var dx: Double { dx() }
+
+    static let socketDX: [Double] = [138, 228, 318, 408]
+    static let irisRail: ClosedRange<Double> = 500...660
+    static let frontMirrorDX = -134.0
+    static func rearMirrorDX(gap: Double) -> Double { frontMirrorDX - 40 - (gap - 1) * 28 }
+    static let flintDX = -122.0
+    static let flintDY = 112.0
+    static let plinthDY = 150.0
+    static let bridgeDY = -100.0
+    static let panRange: ClosedRange<Double> = -260...620
+
+    /// The magnetic pan detent (station centre) nearest a projected pan.
+    static func detent(near projected: Double, mirrorGap: Double) -> Double {
+        let stations = allCases.map { $0.dx(gap: mirrorGap) }
+        let best = stations.min { abs($0 - projected) < abs($1 - projected) } ?? 0
+        return best.clamped(panRange.lowerBound, panRange.upperBound)
+    }
+
+    /// Iris rail position (world dx) for a wake-check interval in minutes.
+    static func irisDX(minutes m: Double) -> Double {
+        irisRail.lowerBound + (m - 3) / 27 * (irisRail.upperBound - irisRail.lowerBound)
+    }
 }
