@@ -6,16 +6,33 @@ import Foundation
 /// down the corridor.
 struct CausticGait {
     static let band: ClosedRange<Double> = 1.2...2.8
+    /// CMPedometer flushes steps in ~2–3 s batches, so a batch can land just
+    /// after you stop (a pause at a doorway). Steps still count if a walking
+    /// cadence was verified within this many seconds.
+    static let grace: TimeInterval = 2.5
     /// Seconds of history used to measure cadence.
     var window: TimeInterval = 3
     private(set) var samples: [(t: TimeInterval, a: Double)] = []
     private var mean = 0.0
+    /// Sensor time (seconds since boot, the CMLogItem clock) of the last
+    /// sample at which a walking cadence was verified.
+    private(set) var lastWalking: TimeInterval?
 
     mutating func add(time t: TimeInterval, vertical a: Double) {
         // Remove the slow drift so zero-crossings follow the bounce of each step.
         mean += (a - mean) * 0.05
         samples.append((t, a - mean))
         while let first = samples.first, t - first.t > window { samples.removeFirst() }
+        if isWalking { lastWalking = t }
+    }
+
+    /// True while walking, or within `grace` seconds of the last verified
+    /// walking cadence. `now` is on the same clock as the samples
+    /// (`ProcessInfo.systemUptime` ≡ CMDeviceMotion timestamps).
+    func recentlyWalking(at now: TimeInterval) -> Bool {
+        if isWalking { return true }
+        guard let lastWalking else { return false }
+        return now - lastWalking <= Self.grace && now >= lastWalking - 0.001
     }
 
     /// Dominant oscillation frequency from upward zero-crossings with hysteresis.

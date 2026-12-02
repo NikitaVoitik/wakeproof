@@ -22,40 +22,56 @@ struct CausticFocalConstellation: View {
         GeometryReader { geo in
             let size = geo.size
             let tilt = motion.tilt
+            let source = CGPoint(x: 34, y: size.height / 2)
             ZStack {
-                // The laser path from the source prism through every lit lens.
-                Path { path in
-                    let source = CGPoint(x: -10, y: size.height / 2)
+                // Depth shadows each lens casts onto the floor beneath it.
+                ForEach(lenses, id: \.n) { l in
+                    let p = position(l, size: size, tilt: tilt)
+                    let lift = 5 + (1 - l.depth) * 10
+                    Ellipse().fill(.black.opacity(0.75))
+                        .frame(width: l.r * 2.1, height: l.r * 1.7)
+                        .blur(radius: 4 + lift * 0.4)
+                        .scaleEffect(1 - l.depth * 0.18)
+                        .position(x: p.x + lift * 0.55, y: p.y + lift)
+                    if l.n < next {
+                        // The focused pool of light a lit lens throws on the stone.
+                        CausticCausticPool(intensity: 1.5, scale: l.r * 0.5, seed: Double(l.n) * 2.1, color: blaze ? CausticPalette.gold : CausticPalette.candle)
+                            .frame(width: l.r * 2.4, height: l.r * 2.4)
+                            .mask(RadialGradient(colors: [.white, .clear], center: .center, startRadius: l.r * 0.3, endRadius: l.r * 1.2))
+                            .blendMode(.plusLighter)
+                            .position(x: p.x + lift * 0.55, y: p.y + lift)
+                    }
+                }
+                .allowsHitTesting(false)
+
+                // The laser path from the entry prism through every lit lens.
+                let laser = Path { path in
                     path.move(to: source)
                     for n in 1..<next {
                         if let l = lenses.first(where: { $0.n == n }) { path.addLine(to: position(l, size: size, tilt: tilt)) }
                     }
                 }
-                .trim(from: collapse ? 1 : 0, to: 1)
-                .stroke(blaze ? CausticPalette.gold : CausticPalette.candle, style: StrokeStyle(lineWidth: blaze ? 2.4 : 1.2, lineCap: .round, lineJoin: .round))
-                .shadow(color: CausticPalette.candle, radius: blaze ? 10 : 4)
-                .animation(.easeOut(duration: 0.25), value: next)
+                laser.trim(from: collapse ? 1 : 0, to: 1)
+                    .stroke(CausticPalette.candle.opacity(0.45), style: StrokeStyle(lineWidth: blaze ? 9 : 5, lineCap: .round, lineJoin: .round))
+                    .blur(radius: 4)
+                    .animation(.easeOut(duration: 0.25), value: next)
+                laser.trim(from: collapse ? 1 : 0, to: 1)
+                    .stroke(blaze ? CausticPalette.gold : CausticMaterial.moltenGold, style: StrokeStyle(lineWidth: blaze ? 2.2 : 1.1, lineCap: .round, lineJoin: .round))
+                    .animation(.easeOut(duration: 0.25), value: next)
 
                 ForEach(lenses, id: \.n) { l in
-                    let lit = l.n < next
-                    let isNext = l.n == next
-                    let p = position(l, size: size, tilt: tilt)
-                    ZStack {
-                        Circle().fill(RadialGradient(colors: [Color(hex: 0x16140F), Color(hex: 0x050404)], center: .center, startRadius: 0, endRadius: l.r))
-                        Circle().strokeBorder(lit ? CausticPalette.candle : CausticPalette.brass.opacity(0.6), lineWidth: lit ? 2 : 1)
-                        Text("\(l.n)")
-                            .font(.system(size: l.r * 0.75, weight: .semibold, design: .rounded))
-                            .projectedLight(lit ? CausticPalette.gold : CausticPalette.ivory, bloom: lit ? 5 : 2)
-                        if wrong == l.n { Circle().fill(CausticPalette.ember.opacity(0.4)) }
-                    }
-                    .frame(width: l.r * 2, height: l.r * 2)
-                    .shadow(color: isNext ? CausticPalette.candle.opacity(0.5) : .clear, radius: 8)
-                    .scaleEffect(1 - l.depth * 0.18)
-                    .position(p)
-                    .onTapGesture { tap(l.n) }
-                    .accessibilityLabel("Lens \(l.n)")
-                    .accessibilityAddTraits(.isButton)
+                    CausticConcaveLens(n: l.n, r: l.r, lit: l.n < next, isNext: l.n == next, wrong: wrong == l.n, blaze: blaze)
+                        .scaleEffect(1 - l.depth * 0.18)
+                        .position(position(l, size: size, tilt: tilt))
+                        .onTapGesture { tap(l.n) }
+                        .accessibilityLabel("Lens \(l.n)")
+                        .accessibilityAddTraits(.isButton)
                 }
+
+                // The entry prism mounted on the left rim: the laser's source.
+                CausticEntryPrism(lit: true)
+                    .frame(width: 34, height: 58)
+                    .position(x: 14, y: size.height / 2)
             }
             .onAppear { if lenses.isEmpty { scatter(in: size) } }
         }
@@ -76,7 +92,7 @@ struct CausticFocalConstellation: View {
             var best = CGPoint(x: size.width / 2, y: size.height / 2)
             let r = baseR * Double.random(in: 0.85...1.15, using: &rng)
             for _ in 0..<300 {
-                let c = CGPoint(x: Double.random(in: r + 6...(size.width - r - 6), using: &rng), y: Double.random(in: r + 6...(size.height - r - 6), using: &rng))
+                let c = CGPoint(x: Double.random(in: r + 40...(size.width - r - 6), using: &rng), y: Double.random(in: r + 6...(size.height - r - 6), using: &rng))
                 if placed.allSatisfy({ hypot($0.p.x - c.x, $0.p.y - c.y) > $0.r + r + 8 }) { best = c; break }
             }
             placed.append((n, best, Double.random(in: 0...1, using: &rng), r))
@@ -104,5 +120,62 @@ struct CausticFocalConstellation: View {
                 onComplete()
             }
         }
+    }
+}
+
+/// A numbered dark-glass concave lens in a machined brass bezel. The dish is
+/// a recessed glass well (the key light lands on its far wall); a lit lens
+/// glows amber inside, the next one breathes a faint rim light.
+struct CausticConcaveLens: View {
+    let n: Int
+    let r: Double
+    let lit: Bool
+    let isNext: Bool
+    let wrong: Bool
+    let blaze: Bool
+
+    var body: some View {
+        ZStack {
+            // Brass bezel ring.
+            CausticPart(kind: .ring, shape: 0.80, bevel: 3.5, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+                        grain: 0.6, knurl: 0, seed: Double(n) + 20, specular: 1.1)
+            // The concave glass dish.
+            CausticPart(kind: .disc, bevel: r * 0.6, recessed: true, surface: .glass, base: CausticMaterial.obsidian,
+                        tint: lit ? (blaze ? CausticPalette.gold : CausticPalette.candle) : CausticMaterial.glassSheen,
+                        seed: Double(n), emission: lit ? 0.16 : 0, specular: lit ? 1.6 : 1.0)
+                .padding(r * 0.2)
+            // A thin inner seat where the glass meets the bezel.
+            Circle().stroke(.black.opacity(0.8), lineWidth: 1).padding(r * 0.2)
+            Text("\(n)")
+                .font(CausticType.readout(r * 0.62, weight: .semibold))
+                .monospacedDigit()
+                .projectedLight(lit ? (blaze ? CausticPalette.gold : CausticMaterial.moltenGold) : CausticPalette.ivory.opacity(0.85), bloom: lit ? 5 : 2)
+            if wrong {
+                Circle().fill(CausticPalette.ember.opacity(0.45)).padding(r * 0.2).blendMode(.plusLighter)
+            }
+        }
+        .frame(width: r * 2, height: r * 2)
+        .shadow(color: CausticPalette.candle.opacity(isNext ? 0.45 : lit ? 0.3 : 0), radius: 8)
+    }
+}
+
+/// The entry prism clamped to the left rim, where the laser enters the constellation.
+struct CausticEntryPrism: View {
+    var lit: Bool
+
+    var body: some View {
+        ZStack {
+            // Brass clamp.
+            CausticPart(shape: 3, bevel: 3, surface: .brushed, base: CausticMaterial.brassDark, tint: CausticMaterial.brassSpec, seed: 12, specular: 1.2)
+                .frame(width: 12, height: 58)
+                .offset(x: -11)
+            // The prism, apex pointing into the field.
+            CausticFacetCrystal(lit: lit ? 0.85 : 0.2)
+                .frame(width: 30, height: 46)
+                .rotationEffect(.degrees(90))
+                .offset(x: 4)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

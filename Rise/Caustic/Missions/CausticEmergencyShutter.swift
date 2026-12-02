@@ -20,23 +20,51 @@ struct CausticEmergencyShutter: View {
     @State private var ash = 0.0
     @State private var loop: Task<Void, Never>?
     @State private var frozen = false
+    /// The software keyboard (Typing mission) and how much of the screen it covers.
+    private var keyboard: CGFloat { CausticKeyboard.shared.overlap }
 
     private var remaining: Int { max(1, Int(ceil(Self.duration * (1 - progress)))) }
 
+    /// Depth of the interlocking blast-rib teeth on each plate's leading edge.
+    static let tooth: CGFloat = 16
+    /// The plates unlatch and drop onto their track at once (so the etched
+    /// countdown is readable from the first second), then grind closed.
+    static let engage = 0.2
+
+    /// Distance each plate's body has travelled in from its edge.
+    static func travel(progress: Double, height h: CGFloat) -> CGFloat {
+        guard progress > 0 else { return 0 }
+        return (h / 2 - tooth / 2) * (engage + (1 - engage) * progress)
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            let h = geo.size.height
-            ZStack {
-                if progress > 0 || sealed {
-                    louvers(height: h, width: geo.size.width)
+        ZStack {
+            GeometryReader { geo in
+                let w = geo.size.width, h = geo.size.height
+                ZStack(alignment: .topLeading) {
+                    if progress > 0 || sealed {
+                        CausticBlastLouvers(progress: progress, sealed: sealed, remaining: remaining, width: w, height: h)
+                    }
+                    if ash > 0 { CausticAsh(amount: ash) }
                 }
-                if ash > 0 { CausticAsh(amount: ash).allowsHitTesting(false) }
+                .frame(width: w, height: h)
             }
-            .frame(width: geo.size.width, height: h)
+            .ignoresSafeArea()
             .allowsHitTesting(false)
+            // The seal lives flush in the lower-right titanium bezel, or on the
+            // keyboard's rim when the keyboard has risen (Typing): this layer
+            // keeps the keyboard safe area, so the Emergency Stop is always
+            // reachable above it. Gone once the plates are sealed.
+            if !sealed {
+                GeometryReader { geo in
+                    // The keyboard's top edge in this layer's own coordinates.
+                    let top = UIScreen.main.bounds.height - keyboard - geo.frame(in: .global).minY
+                    CausticShutterSeal(held: held, raised: keyboard > 0, width: geo.size.width, bottom: min(geo.size.height, top),
+                                       onPress: { if !held { begin() } }, onRelease: release)
+                }
+                .ignoresSafeArea(.container)
+            }
         }
-        .ignoresSafeArea()
-        .overlay(alignment: .bottomTrailing) { seal.padding(.trailing, 18).padding(.bottom, 26) }
         .onDisappear { loop?.cancel(); CausticHaptics.shared.stopContinuous("shutter") }
         #if DEBUG
         .task {
@@ -55,85 +83,6 @@ struct CausticEmergencyShutter: View {
         #endif
     }
 
-    // MARK: Seal
-
-    private var seal: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(LinearGradient(colors: [CausticPalette.titanium, Color(hex: 0x0E0F11)], startPoint: .top, endPoint: .bottom))
-                .frame(width: 92, height: 48)
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.black, lineWidth: 2))
-            Circle()
-                .fill(RadialGradient(colors: [CausticPalette.ironEdge, CausticPalette.iron], center: .topLeading, startRadius: 0, endRadius: 30))
-                .frame(width: 34, height: 34)
-                .overlay(Circle().strokeBorder(Color.white.opacity(held ? 0.12 : 0.05), lineWidth: 1))
-                .scaleEffect(held ? 0.93 : 1)
-                .offset(x: -22)
-            Text("SHUTTER\n30s")
-                .font(CausticType.engraved(6.5))
-                .multilineTextAlignment(.leading)
-                .engravedCut(CausticPalette.slateDim, lit: 0.2)
-                .offset(x: 18)
-        }
-        .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in if !held { begin() } }
-            .onEnded { _ in release() })
-        .accessibilityElement()
-        .accessibilityLabel("Emergency shutter")
-        .accessibilityHint("Press and hold for 30 seconds to stop the alarm without the mission. It's logged.")
-        .accessibilityAddTraits(.isButton)
-    }
-
-    // MARK: Louvers
-
-    private func louvers(height h: CGFloat, width w: CGFloat) -> some View {
-        let travel = h / 2 * progress
-        return ZStack {
-            plate(width: w, height: travel, top: true)
-                .frame(maxHeight: .infinity, alignment: .top)
-            plate(width: w, height: travel, top: false)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-            if !sealed {
-                Text(String(format: "%02d", remaining))
-                    .font(.system(size: 64, weight: .heavy, design: .serif))
-                    .monospacedDigit()
-                    .foregroundStyle(CausticPalette.ivory)
-                    .shadow(color: .black, radius: 1, y: 1)
-                    .position(x: w / 2, y: max(40, travel - 52))
-                    .contentTransition(.numericText(countsDown: true))
-                    .accessibilityLabel("\(remaining) seconds")
-            }
-        }
-    }
-
-    private func plate(width w: CGFloat, height: CGFloat, top: Bool) -> some View {
-        Canvas { ctx, size in
-            let rect = CGRect(origin: .zero, size: size)
-            ctx.fill(Path(rect), with: .linearGradient(Gradient(colors: top ? [CausticPalette.iron, CausticPalette.ironEdge] : [CausticPalette.ironEdge, CausticPalette.iron]),
-                                                     startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-            // Horizontal louver slats and rivets.
-            var y = top ? size.height : 0.0
-            let step = 34.0
-            while top ? y > 0 : y < size.height {
-                var line = Path(); line.move(to: CGPoint(x: 0, y: y)); line.addLine(to: CGPoint(x: size.width, y: y))
-                ctx.stroke(line, with: .color(.black.opacity(0.8)), lineWidth: 2)
-                ctx.stroke(line.offsetBy(dx: 0, dy: top ? -2 : 2), with: .color(Color.white.opacity(0.05)), lineWidth: 1)
-                for x in stride(from: 18.0, to: size.width, by: 64) {
-                    ctx.fill(Path(ellipseIn: CGRect(x: x, y: y + (top ? -12 : 8), width: 4, height: 4)), with: .color(Color.white.opacity(0.08)))
-                }
-                y += top ? -step : step
-            }
-            // The leading edge crushing the beam: a hot amber line where light is pinched.
-            let edgeY = top ? size.height - 1 : 1
-            var edge = Path(); edge.move(to: CGPoint(x: 0, y: edgeY)); edge.addLine(to: CGPoint(x: size.width, y: edgeY))
-            ctx.stroke(edge, with: .color(CausticPalette.candle.opacity(sealed ? 0 : 0.35 * (1 - progress))), lineWidth: 1.5)
-            _ = rect
-        }
-        .frame(width: w, height: max(0, height))
-        .shadow(color: .black, radius: 10, y: top ? 6 : -6)
-    }
-
     // MARK: Hold logic
 
     private func begin() {
@@ -141,6 +90,8 @@ struct CausticEmergencyShutter: View {
         held = true
         startedAt = Date()
         lastSecond = 30
+        // The plates unlatch and drop onto their track: one heavy ratchet.
+        CausticHaptics.shared.ironRatchet()
         CausticHaptics.shared.startContinuous("shutter", intensity: 0.35, sharpness: 0.12)
         loop?.cancel()
         loop = Task { @MainActor in
@@ -183,6 +134,239 @@ struct CausticEmergencyShutter: View {
         Task {
             try? await Task.sleep(for: .milliseconds(1400))
             onSeal()
+        }
+    }
+}
+
+/// The two cast-iron blast louvers (§4 Emergency Stop): dark anisotropic
+/// cast iron, heavy bevelled blast ribs, interlocking teeth on the leading
+/// edges, a crushed amber rim light pinching along the narrowing slit, and the
+/// countdown etched into the upper plate in warm-ivory rangefinder numerals.
+struct CausticBlastLouvers: View {
+    let progress: Double
+    let sealed: Bool
+    let remaining: Int
+    let width: CGFloat
+    let height: CGFloat
+
+    private static let toothW: CGFloat = 34
+    private static let ribPitch: CGFloat = 38
+    private static let ribH: CGFloat = 24
+
+    var body: some View {
+        let t = CausticEmergencyShutter.travel(progress: progress, height: height)
+        ZStack(alignment: .topLeading) {
+            Canvas { ctx, size in draw(&ctx, size: size, travel: t) }
+                .frame(width: width, height: height)
+            if !sealed {
+                Text(String(format: "%02d", remaining))
+                    .font(CausticType.readout(68, weight: .heavy))
+                    .monospacedDigit()
+                    .causticEtched(CausticPalette.ivory, depth: 1.6)
+                    .contentTransition(.numericText(countsDown: true))
+                    .position(x: width / 2, y: t - Self.ribH - 30)
+                    .accessibilityLabel("\(remaining) seconds")
+            }
+        }
+        .frame(width: width, height: height)
+    }
+
+    private func iron(_ rect: CGRect, bevel: CGFloat, corner: CGFloat, seed: CGFloat, spec: CGFloat = 1) -> GraphicsContext.Shading {
+        .shader(CausticPart.shader(kind: .box, shape: corner, bevel: bevel, surface: .iron, base: CausticMaterial.castIron,
+                                   tint: CausticMaterial.ironSpec, grain: 0.8, seed: seed, specular: spec, rect: rect))
+    }
+
+    private func draw(_ ctx: inout GraphicsContext, size: CGSize, travel t: CGFloat) {
+        let w = size.width, h = size.height
+        let tooth = CausticEmergencyShutter.tooth
+        let gap = max(0, h - 2 * t)                        // light between the plate bodies
+        let crush = sealed ? 0 : Double(1 - gap / h)        // 0 open … 1 crushed
+
+        // The beam squeezed through the narrowing slit (dies when sealed).
+        if !sealed, gap > 0 {
+            let slit = CGRect(x: 0, y: t, width: w, height: gap)
+            ctx.fill(Path(slit), with: .color(CausticPalette.candle.opacity(0.05 + 0.20 * crush)))
+            var glow = ctx
+            glow.addFilter(.blur(radius: 10 + 20 * (1 - crush)))
+            let core = min(gap * 0.35, 3 + 5 * crush)
+            glow.fill(Path(CGRect(x: 0, y: h / 2 - core * 2, width: w, height: core * 4)), with: .color(CausticPalette.candle.opacity(0.35 + 0.45 * crush)))
+            ctx.fill(Path(CGRect(x: 0, y: h / 2 - core / 2, width: w, height: core)), with: .color(CausticPalette.candle.opacity(0.55 + 0.4 * crush)))
+        }
+
+        for top in [true, false] {
+            // Plate body (cast iron, the casting's coarse grain).
+            let body = top ? CGRect(x: 0, y: -40, width: w, height: t + 40) : CGRect(x: 0, y: h - t, width: w, height: t + 40)
+            ctx.fill(Path(body), with: iron(body, bevel: 0.5, corner: 0, seed: top ? 21 : 22, spec: 0.6))
+            // Heavy bevelled blast ribs, counted from the leading edge so they travel with the plate.
+            var k = 0
+            while true {
+                let edge = top ? t - 18 - CGFloat(k) * Self.ribPitch : h - t + 18 + CGFloat(k) * Self.ribPitch
+                let rib = CGRect(x: 10, y: edge - Self.ribH / 2, width: w - 20, height: Self.ribH)
+                if top ? rib.maxY < -2 : rib.minY > h + 2 { break }
+                // The groove between ribs: a dark cut the key light can't reach.
+                let groove = CGRect(x: 0, y: top ? rib.minY - (Self.ribPitch - Self.ribH) : rib.maxY, width: w, height: Self.ribPitch - Self.ribH)
+                ctx.fill(Path(groove), with: .color(.black.opacity(0.55)))
+                ctx.fill(Path(rib), with: iron(rib, bevel: 7, corner: 3, seed: CGFloat(30 + k + (top ? 0 : 50))))
+                k += 1
+            }
+            // Interlocking teeth on the leading edge (offset by one tooth between plates).
+            var x: CGFloat = top ? 0 : Self.toothW
+            while x < w {
+                let r = top ? CGRect(x: x + 2, y: t - 2, width: Self.toothW - 4, height: tooth + 2)
+                            : CGRect(x: x + 2, y: h - t - tooth, width: Self.toothW - 4, height: tooth + 2)
+                ctx.fill(Path(r), with: iron(r, bevel: 5, corner: 2, seed: CGFloat(Int(x) % 97) + (top ? 3 : 7)))
+                // Crushed amber rim light on the tooth's face toward the slit.
+                if !sealed {
+                    let lip = top ? CGRect(x: r.minX + 2, y: r.maxY - 1.2, width: r.width - 4, height: 1.2)
+                                  : CGRect(x: r.minX + 2, y: r.minY, width: r.width - 4, height: 1.2)
+                    ctx.fill(Path(lip), with: .color(CausticPalette.candle.opacity(0.35 + 0.6 * crush)))
+                }
+                x += Self.toothW * 2
+            }
+            // Rim light along the plate body's leading edge between the teeth.
+            if !sealed {
+                let y = top ? t : h - t
+                var edge = Path(); edge.move(to: CGPoint(x: 0, y: y)); edge.addLine(to: CGPoint(x: w, y: y))
+                var g = ctx
+                g.addFilter(.blur(radius: 3 + 3 * crush))
+                g.stroke(edge, with: .color(CausticPalette.candle.opacity(0.25 + 0.65 * crush)), lineWidth: 2 + 2 * crush)
+                ctx.stroke(edge, with: .color(CausticPalette.candle.opacity(0.4 + 0.5 * crush)), lineWidth: 0.8)
+            }
+        }
+        // Recessed iron guide channels the louvers ride in.
+        for x in [CGFloat(0), w - 9] {
+            let r = CGRect(x: x, y: 0, width: 9, height: h)
+            ctx.fill(Path(r), with: .shader(CausticPart.shader(kind: .box, shape: 0, bevel: 3, recessed: true, surface: .iron,
+                                                                base: Color(hex: 0x1A1A1C), tint: CausticMaterial.ironSpec, seed: x, shadow: 3, rect: r)))
+        }
+    }
+}
+
+/// The matte dark-iron Shutter Seal set flush into the lower-right recessed
+/// titanium bezel: an etched recess, a matte circular thumb indentation and
+/// `SHUTTER · 30s` etched dimly so it never tempts a groggy tap. When the
+/// keyboard rises (Typing) the seal rides on the keyboard's titanium rim.
+struct CausticShutterSeal: View {
+    let held: Bool
+    /// True while the keyboard is up: the seal sits on its rim.
+    let raised: Bool
+    let width: CGFloat
+    /// Y of the lowest usable edge (screen bottom, or the keyboard's top).
+    let bottom: CGFloat
+    let onPress: () -> Void
+    let onRelease: () -> Void
+
+    /// The display's corner radius the bezel follows.
+    private static let corner: CGFloat = 55
+    private static let gusset = CGSize(width: 158, height: 118)
+    private static let dimple: CGFloat = 50
+
+    var body: some View {
+        let g = Self.gusset
+        ZStack(alignment: .topLeading) {
+            if raised {
+                rim
+            } else {
+                Canvas { ctx, size in drawGusset(&ctx, size: size) }
+                    .frame(width: g.width, height: g.height)
+                    .position(x: width - g.width / 2, y: bottom - g.height / 2)
+                    .allowsHitTesting(false)
+            }
+            let c = dimpleCentre
+            Text("SHUTTER · 30s")
+                .font(CausticType.engraved(6.5))
+                .tracking(1.2)
+                .causticEtched(CausticPalette.brass.opacity(0.55), depth: 0.6)
+                .position(x: c.x - 70, y: c.y + (raised ? 0 : 22))
+                .allowsHitTesting(false)
+            dimpleView.position(c)
+        }
+        .frame(width: width, height: bottom, alignment: .topLeading)
+    }
+
+    private var dimpleCentre: CGPoint {
+        raised ? CGPoint(x: width - 44, y: bottom - 34) : CGPoint(x: width - 54, y: bottom - 52)
+    }
+
+    private var dimpleView: some View {
+        ZStack {
+            // Matte thumb indentation: a shallow spherical dish in the titanium.
+            // Bead-blasted (stone-like matte) so it reads as a satin dish, not a glossy eye.
+            CausticPart(kind: .disc, bevel: 13, recessed: true, surface: .stone, base: Color(hex: 0x45464A), tint: CausticMaterial.ironSpec,
+                        grain: 0.25, seed: 5, shadow: held ? 6 : 3)
+            // Key light landing on the dish's far (lower-right) wall.
+            Circle()
+                .fill(RadialGradient(colors: [CausticMaterial.ironSpec.opacity(0.16), .clear], center: UnitPoint(x: 0.72, y: 0.74), startRadius: 0, endRadius: 22))
+                .blendMode(.plusLighter)
+            // A fine etched ring around the indentation.
+            Circle().strokeBorder(Color.black.opacity(0.85), lineWidth: 1).padding(-2)
+            Circle().strokeBorder(CausticMaterial.ironSpec.opacity(0.22), lineWidth: 0.6).padding(-3.2)
+        }
+        .frame(width: Self.dimple, height: Self.dimple)
+        .scaleEffect(held ? 0.96 : 1)
+        .brightness(held ? -0.06 : 0)
+        .contentShape(Circle().inset(by: -10))
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { _ in onPress() }
+            .onEnded { _ in onRelease() })
+        .accessibilityElement()
+        .accessibilityLabel("Emergency shutter")
+        .accessibilityHint("Press and hold for 30 seconds to stop the alarm without the mission. It's logged.")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// Titanium rim across the top of the keyboard with a raised boss holding the seal.
+    private var rim: some View {
+        ZStack(alignment: .topLeading) {
+            CausticPart(kind: .box, shape: 0, bevel: 3, surface: .brushed, base: CausticMaterial.titanium, tint: CausticMaterial.ironSpec, grain: 0.5, seed: 14, specular: 0.5)
+                .frame(width: width, height: 8)
+                .position(x: width / 2, y: bottom - 4)
+            CausticPart(kind: .box, shape: 18, bevel: 4, surface: .brushed, base: CausticMaterial.titanium, tint: CausticMaterial.ironSpec, grain: 0.5, seed: 15, specular: 0.5)
+                .frame(width: 176, height: 62)
+                .position(x: width - 88, y: bottom - 31)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func drawGusset(_ ctx: inout GraphicsContext, size: CGSize) {
+        let w = size.width, h = size.height, R = Self.corner
+        // Outer edge = the screen's corner; inner edge = a quarter ellipse.
+        var plate = Path()
+        plate.move(to: CGPoint(x: 0, y: h))
+        plate.addLine(to: CGPoint(x: w - R, y: h))
+        plate.addArc(center: CGPoint(x: w - R, y: h - R), radius: R, startAngle: .degrees(90), endAngle: .degrees(0), clockwise: true)
+        plate.addLine(to: CGPoint(x: w, y: 0))
+        for pt in Self.ellipsePoints(w: w, h: h, inset: 0).reversed() { plate.addLine(to: pt) }
+        plate.closeSubpath()
+        let inner = Self.ellipse(w: w, h: h, inset: 0)
+        // The plate casts a soft shadow onto the chamber floor beside it.
+        var shadow = ctx
+        shadow.addFilter(.blur(radius: 8))
+        shadow.stroke(inner, with: .color(.black.opacity(0.9)), lineWidth: 8)
+        let rect = CGRect(origin: .zero, size: size)
+        ctx.fill(plate, with: .shader(CausticPart.shader(kind: .box, shape: 0, bevel: 0.5, surface: .brushed, base: CausticMaterial.titanium,
+                                                          tint: CausticMaterial.ironSpec, grain: 0.6, seed: 13, specular: 0.45, rect: rect)))
+        // Chamfered inner edge: lit lip, then the dark fall-off.
+        ctx.stroke(inner, with: .color(CausticMaterial.ironSpec.opacity(0.35)), lineWidth: 1)
+        ctx.stroke(inner.offsetBy(dx: 1.2, dy: 1.2), with: .color(.black.opacity(0.6)), lineWidth: 1)
+        // The etched recess line following the plate's curve.
+        let groove = Self.ellipse(w: w, h: h, inset: 12)
+        ctx.stroke(groove, with: .color(.black.opacity(0.75)), lineWidth: 1.1)
+        ctx.stroke(groove.offsetBy(dx: 0.6, dy: 0.8), with: .color(CausticMaterial.ironSpec.opacity(0.18)), lineWidth: 0.6)
+    }
+
+    /// Quarter ellipse centred on the corner from (0, h) up to (w, 0), inset inward.
+    private static func ellipse(w: CGFloat, h: CGFloat, inset: CGFloat) -> Path {
+        var p = Path()
+        p.addLines(ellipsePoints(w: w, h: h, inset: inset))
+        return p
+    }
+
+    private static func ellipsePoints(w: CGFloat, h: CGFloat, inset: CGFloat) -> [CGPoint] {
+        let a = w - inset, b = h - inset
+        return (0...40).map { i in
+            let th = Double(i) / 40 * .pi / 2          // 0 → (w−a, h) … π/2 → (w, h−b)
+            return CGPoint(x: w - a * cos(th), y: h - b * sin(th))
         }
     }
 }

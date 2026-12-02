@@ -28,12 +28,8 @@ struct CausticObscuraMatch: View {
         }
     }
 
-    private var collarColor: Color {
-        closeness < 0.4 ? CausticPalette.ironEdge : closeness < 0.75 ? CausticPalette.candle : CausticPalette.gold
-    }
-
     private var viewport: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: 16) {
             ZStack {
                 CausticViewfinder(rig: rig, lift: 0.45)
                 if let reference {
@@ -46,25 +42,27 @@ struct CausticObscuraMatch: View {
                 }
                 Circle().fill(CausticPalette.gold.opacity(flash))
             }
-            .frame(width: 290, height: 290)
+            .frame(width: 264, height: 264)
             .clipShape(Circle())
             .overlay {
-                // Brass focus collar: graduations rotate with the match score.
-                ZStack {
-                    Circle().strokeBorder(collarColor, lineWidth: 12)
-                        .shadow(color: closeness > 0.75 ? CausticPalette.candle : .clear, radius: 8)
-                    ForEach(0..<36, id: \.self) { i in
-                        Rectangle().fill(Color.black.opacity(0.6)).frame(width: 1, height: 10)
-                            .offset(y: -139).rotationEffect(.degrees(Double(i) * 10 + closeness * 160))
-                    }
-                }
-                .animation(.easeOut(duration: 0.4), value: closeness)
+                // The inner glass edge: a thin vignette where the image meets the barrel.
+                Circle().strokeBorder(RadialGradient(colors: [.clear, .black.opacity(0.7)], center: .center, startRadius: 118, endRadius: 132), lineWidth: 16)
+                    .allowsHitTesting(false)
+            }
+            .padding(42)
+            .background {
+                CausticFocusBarrel(closeness: closeness, locked: locked)
+                    .animation(.easeOut(duration: 0.4), value: closeness)
             }
             .overlay(alignment: .bottomTrailing) {
-                CausticTorchToggle(on: rig.torch) { rig.setTorch(!rig.torch) }.offset(x: 6, y: 6)
+                CausticTorchToggle(on: rig.torch) { rig.setTorch(!rig.torch) }.offset(x: -4, y: -4)
             }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Camera obscura")
+            .accessibilityValue("Match \(Int(closeness * 100)) percent")
             Text(locked ? "SPOT LOCKED" : "MATCH \(Int(closeness * 100))% · NEED \(Int((1 - spec.photoThreshold / 1.2) * 100))%")
-                .font(CausticType.readout(10, weight: .medium))
+                .font(CausticType.readout(11, weight: .semibold))
+                .monospacedDigit()
                 .projectedLight(closeness > 0.75 ? CausticPalette.gold : CausticPalette.ivory.opacity(0.75), bloom: 3)
         }
         .task { await run() }
@@ -109,5 +107,83 @@ struct CausticObscuraMatch: View {
         withAnimation(.easeOut(duration: 0.7).delay(0.1)) { flash = 0 }
         rig.stop()
         Task { try? await Task.sleep(for: .milliseconds(800)); onComplete() }
+    }
+}
+
+/// The knurled brass lens barrel around the obscura viewport. Its grip ring and
+/// engraved focus-distance scale turn against a fixed index as reality comes
+/// into register with the ghost plate; the metal warms from cold iron through
+/// amber to gold.
+struct CausticFocusBarrel: View, Animatable {
+    var closeness: Double
+    var locked: Bool
+
+    var animatableData: Double {
+        get { closeness }
+        set { closeness = newValue }
+    }
+
+    private static let marks: [(String, Double)] = [("∞", 0), ("10", 26), ("5", 50), ("3", 72), ("2", 94), ("1.5", 114), ("1", 134), ("0.7", 156)]
+
+    /// Scale rotation (degrees): the barrel turns as the match climbs.
+    private var turn: Double { -closeness * 150 }
+
+    private var metal: (base: Color, tint: Color) {
+        if closeness < 0.4 { return (Color(hex: 0x3A3733), CausticMaterial.ironSpec) }
+        if closeness < 0.75 { return (CausticMaterial.brassBody, CausticMaterial.brassSpec) }
+        return (Color(hex: 0xA8874A), CausticMaterial.moltenGold)
+    }
+
+    var body: some View {
+        ZStack {
+            // Knurled grip ring.
+            CausticPart(kind: .ring, shape: 0.86, bevel: 5, surface: .brass, base: metal.base, tint: metal.tint,
+                        grain: 0.6, knurl: 96, knurlPhase: closeness * 2.6, seed: 91, specular: 1.0)
+            // A machined step down to the distance scale.
+            Circle().stroke(.black.opacity(0.85), lineWidth: 2).padding(24)
+            // The distance-scale ring, brushed and engraved.
+            CausticPart(kind: .ring, shape: 0.80, bevel: 3, surface: .brass, base: metal.base.opacity(0.95), tint: metal.tint,
+                        grain: 0.5, seed: 92, specular: 0.8)
+                .padding(25)
+            ZStack {
+                ForEach(0..<64, id: \.self) { i in
+                    let major = i % 4 == 0
+                    Rectangle().fill(.black.opacity(0.85))
+                        .frame(width: major ? 1.4 : 0.8, height: major ? 8 : 4)
+                        .overlay(alignment: .trailing) { Rectangle().fill(metal.tint.opacity(0.35)).frame(width: 0.5) }
+                        .offset(y: -151 + (major ? 4 : 2))
+                        .rotationEffect(.degrees(Double(i) * 360 / 64))
+                }
+                ForEach(Self.marks, id: \.0) { mark in
+                    Text(mark.0)
+                        .font(CausticType.readout(10, weight: .bold))
+                        .causticEtched(Color(hex: 0x1A1612), depth: 0.7)
+                        .offset(y: -136)
+                        .rotationEffect(.degrees(mark.1))
+                }
+            }
+            .rotationEffect(.degrees(turn))
+            // Fixed index: an engraved, amber-filled pointer on the stationary inner seat.
+            CausticPart(kind: .ring, shape: 0.94, bevel: 2, surface: .iron, base: CausticMaterial.castIron, tint: CausticMaterial.ironSpec, seed: 93)
+                .padding(40)
+            Triangle()
+                .fill(closeness > 0.75 ? CausticPalette.gold : CausticPalette.candle)
+                .frame(width: 9, height: 7)
+                .shadow(color: CausticPalette.candle, radius: 3)
+                .offset(y: -168)
+        }
+        .frame(width: 348, height: 348)
+        .shadow(color: .black.opacity(0.8), radius: 14, y: 10)
+        .shadow(color: closeness > 0.75 || locked ? CausticPalette.candle.opacity(0.4) : .clear, radius: 10)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private struct Triangle: Shape {
+        func path(in r: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.maxX, y: r.minY)); p.addLine(to: CGPoint(x: r.midX, y: r.maxY))
+            p.closeSubpath(); return p
+        }
     }
 }

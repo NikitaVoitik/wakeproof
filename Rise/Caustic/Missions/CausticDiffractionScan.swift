@@ -45,25 +45,29 @@ struct CausticDiffractionScan: View {
             .frame(height: 150)
             .padding(.horizontal, 22)
 
-            // The diffraction crystal: one glass bar per code, etched in order.
-            HStack(spacing: 10) {
-                ForEach(0..<total, id: \.self) { i in
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(clear ? CausticPalette.gold.opacity(0.18) : Color(white: 0.05))
-                            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(i == index && !clear ? CausticPalette.candle : CausticPalette.brass.opacity(0.5), lineWidth: 1))
-                        if etched.indices.contains(i) {
-                            CausticDiffractionBars(payload: etched[i]).padding(4)
-                        } else if let silhouette = codes.indices.contains(i) ? codes[i] : nil {
-                            // Micro-etched silhouette of the saved code.
-                            CausticDiffractionBars(payload: silhouette, color: CausticPalette.brass.opacity(0.35)).padding(4).shadow(radius: 0)
-                        } else {
-                            Text("ANY CODE").font(CausticType.engraved(6)).projectedLight(CausticPalette.brass, bloom: 1)
+            // The diffraction crystal: one faceted dark-quartz bar per code, etched in order,
+            // seated on a brushed brass rail.
+            ZStack(alignment: .bottom) {
+                CausticPart(shape: 2, bevel: 2, surface: .brushed, base: CausticMaterial.brassDark, tint: CausticMaterial.brassSpec, seed: 111, specular: 1.0)
+                    .frame(height: 7)
+                    .offset(y: 5)
+                HStack(spacing: 10) {
+                    ForEach(0..<total, id: \.self) { i in
+                        CausticQuartzBar(current: i == index && !clear, clear: clear) {
+                            if etched.indices.contains(i) {
+                                CausticDiffractionBars(payload: etched[i])
+                            } else if let silhouette = codes.indices.contains(i) ? codes[i] : nil {
+                                // Micro-etched silhouette of the saved code.
+                                CausticDiffractionBars(payload: silhouette, color: CausticPalette.brass.opacity(0.35))
+                            } else {
+                                Text("ANY CODE").font(CausticType.engraved(6)).engravedCut(CausticPalette.brassLit, lit: 0.3)
+                            }
                         }
+                        .frame(width: total == 1 ? 190 : 96, height: 46)
                     }
-                    .frame(width: total == 1 ? 180 : 92, height: 40)
                 }
             }
+            .padding(.horizontal, 30)
             .accessibilityElement()
             .accessibilityLabel("Codes etched \(etched.count) of \(total)")
         }
@@ -124,5 +128,39 @@ struct CausticDiffractionScan: View {
                 onComplete()
             }
         }
+    }
+}
+
+/// A faceted bar of smoked dark quartz: chamfered ends, a table facet and
+/// crown facets catching the key light, the code etched into its body.
+struct CausticQuartzBar<Content: View>: View {
+    var current: Bool
+    var clear: Bool
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ZStack {
+            CausticPart(kind: .chamfer, shape: 10, bevel: 9, surface: .glass, base: CausticMaterial.quartz,
+                        tint: clear ? CausticPalette.gold : current ? CausticPalette.candle : CausticMaterial.glassSheen,
+                        seed: 112, emission: clear ? 0.16 : 0, specular: current || clear ? 1.6 : 1.0)
+            // Facet lines: table and crown edges.
+            Canvas { ctx, size in
+                let w = size.width, h = size.height, c = 10.0, t = 9.0
+                var table = Path()
+                table.addLines([CGPoint(x: c + t * 0.6, y: t), CGPoint(x: w - c - t * 0.6, y: t), CGPoint(x: w - t, y: c + t * 0.4),
+                                CGPoint(x: w - t, y: h - c - t * 0.4), CGPoint(x: w - c - t * 0.6, y: h - t), CGPoint(x: c + t * 0.6, y: h - t),
+                                CGPoint(x: t, y: h - c - t * 0.4), CGPoint(x: t, y: c + t * 0.4)])
+                table.closeSubpath()
+                ctx.stroke(table, with: .color(CausticMaterial.brassSpec.opacity(0.22)), lineWidth: 0.6)
+                for (a, b) in [(CGPoint(x: c, y: 0), CGPoint(x: c + t * 0.6, y: t)), (CGPoint(x: w - c, y: 0), CGPoint(x: w - c - t * 0.6, y: t)),
+                               (CGPoint(x: c, y: h), CGPoint(x: c + t * 0.6, y: h - t)), (CGPoint(x: w - c, y: h), CGPoint(x: w - c - t * 0.6, y: h - t))] {
+                    var e = Path(); e.move(to: a); e.addLine(to: b)
+                    ctx.stroke(e, with: .color(CausticMaterial.brassSpec.opacity(0.18)), lineWidth: 0.5)
+                }
+            }
+            content.padding(.horizontal, 14).padding(.vertical, 11)
+        }
+        .shadow(color: .black.opacity(0.7), radius: 5, y: 4)
+        .shadow(color: (clear ? CausticPalette.gold : CausticPalette.candle).opacity(clear ? 0.45 : current ? 0.25 : 0), radius: 8)
     }
 }

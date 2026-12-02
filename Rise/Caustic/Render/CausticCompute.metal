@@ -6,7 +6,7 @@ using namespace metal;
 // MARK: Phosphor Ampoule — 100k-particle advection in a sealed vial
 
 struct PhosphorParticle {
-    float2 pos;   // vial space, x −1…1, y −1…1 (y up)
+    float2 pos;   // vial space in units of the inner radius: x −1…1, y −aspect…aspect (y up)
     float2 vel;
     float glow;   // accumulated kinetic luminescence 0…1
     float seed;
@@ -17,7 +17,7 @@ struct PhosphorUniforms {
     float2 impulse;   // high-pass acceleration this frame (jerk)
     float dt;
     float charge;     // mission progress 0…1 (global luminescence)
-    float aspect;     // vial height / width
+    float aspect;     // inner vial height / width (capsule half-length in radii)
     float time;
     float clear;      // 1 = flashed into clear crystal
     float pointSize;
@@ -35,6 +35,16 @@ namespace phosphor {
         float dy = (psi(p + float2(e, 0), t) - psi(p - float2(e, 0), t)) / (2 * e);
         return float2(dx, -dy);
     }
+    /// Signed distance to the blown-glass ampoule's inner wall: a vertical
+    /// capsule of radius 1 whose dome centres sit at ±(aspect − 1), exactly
+    /// the SwiftUI `Capsule()` the liquid is clipped to.
+    float ampoule(float2 p, float aspect, thread float2 &normal) {
+        float h = max(aspect - 1.0, 0.0);
+        float2 q = float2(p.x, p.y - clamp(p.y, -h, h));
+        float l = length(q);
+        normal = l > 1e-5 ? q / l : float2(0, p.y >= 0 ? 1 : -1);
+        return l - 1.0;
+    }
 }
 
 kernel void phosphorStep(device PhosphorParticle *ps [[buffer(0)]],
@@ -44,19 +54,30 @@ kernel void phosphorStep(device PhosphorParticle *ps [[buffer(0)]],
     float energy = length(p.vel);
     // Gravity settles the liquid, impulses slosh it against the walls; the swirl
     // field carries momentum around like a fluid body.
-    float2 acc = u.gravity * 2.2 + u.impulse * (3.5 + p.seed * 2.0);
-    acc += phosphor::curl(p.pos * 1.3 + p.seed, u.time) * min(energy, 2.0) * 3.0;
+    float2 acc = u.gravity * 4.4 + u.impulse * (7.0 + p.seed * 4.0);
+    acc += phosphor::curl(p.pos * 0.9 + p.seed, u.time) * min(energy, 3.0) * 3.0;
     p.vel += acc * u.dt;
     p.vel *= (1.0 - 1.6 * u.dt);
     p.pos += p.vel * u.dt;
 
-    // Rounded vial walls (capsule): reflect with loss and a little splash.
-    float2 half_ = float2(0.92, 0.96);
-    if (abs(p.pos.x) > half_.x) { p.pos.x = sign(p.pos.x) * half_.x; p.vel.x *= -0.35; p.glow += 0.03; }
-    if (abs(p.pos.y) > half_.y) { p.pos.y = sign(p.pos.y) * half_.y; p.vel.y *= -0.35; p.glow += 0.03; }
+    // The curved glass: true capsule SDF. Particles leaving the liquid volume
+    // are projected back onto the wall and bounce off it with loss, so they
+    // slosh around the rounded domes instead of piling into box corners.
+    float margin = 0.015 + 0.01 * p.seed;
+    float2 n;
+    float d = phosphor::ampoule(p.pos, u.aspect, n) + margin;
+    if (d > 0.0) {
+        p.pos -= n * d;
+        float vn = dot(p.vel, n);
+        if (vn > 0.0) {
+            p.vel -= 1.35 * vn * n;           // restitution 0.35
+            p.vel *= 0.94;                     // wall drag
+            p.glow += 0.04 * min(vn, 2.0);     // a splash lights the phosphor
+        }
+    }
 
     // Kinetic luminescence: fast particles ignite, then fade slowly.
-    p.glow = clamp(p.glow + energy * u.dt * 0.9 - u.dt * 0.12, 0.0, 1.0);
+    p.glow = clamp(p.glow + energy * u.dt * 0.5 - u.dt * 0.12, 0.0, 1.0);
     p.glow = max(p.glow, u.charge * (0.35 + 0.65 * p.seed));
     ps[id] = p;
 }
@@ -72,21 +93,49 @@ vertex PhosphorOut phosphorVertex(const device PhosphorParticle *ps [[buffer(0)]
                                   uint vid [[vertex_id]]) {
     PhosphorParticle p = ps[vid];
     PhosphorOut o;
-    o.position = float4(p.pos.x, p.pos.y, 0, 1);
+    o.position = float4(p.pos.x, p.pos.y / max(u.aspect, 1.0), 0, 1);
     o.size = u.pointSize * (0.6 + p.glow);
     o.glow = p.glow * (1.0 - u.clear);
     return o;
 }
 
+// Particles accumulate additively into an rgba16Float light buffer (HDR).
 fragment float4 phosphorFragment(PhosphorOut in [[stage_in]], float2 pc [[point_coord]],
                                  constant PhosphorUniforms &u [[buffer(1)]]) {
     float d = length(pc - 0.5) * 2.0;
     float a = (1.0 - smoothstep(0.2, 1.0, d));
-    // Dormant particles are faint ivory dust; lit ones burn molten candle-amber.
+    // Dormant particles are faint dust; lit ones burn molten candle-amber.
     float3 dormant = float3(0.10, 0.08, 0.05);
-    float3 lit = mix(float3(0.90, 0.56, 0.22), float3(0.98, 0.80, 0.45), in.glow * in.glow);
+    float3 lit = mix(float3(0.90, 0.56, 0.22), float3(0.94, 0.64, 0.26), in.glow * in.glow);
     float3 c = mix(dormant, lit, in.glow);
-    return float4(c * a * (0.25 + in.glow * 0.75), a * 0.6);
+    return float4(c * a * (0.10 + in.glow * 0.30), a);
+}
+
+struct PhosphorResolveOut { float4 position [[position]]; float2 uv; };
+
+vertex PhosphorResolveOut phosphorResolveVertex(uint vid [[vertex_id]]) {
+    float2 p = float2((vid << 1) & 2, vid & 2);
+    PhosphorResolveOut o;
+    o.position = float4(p * 2.0 - 1.0, 0, 1);
+    o.uv = float2(p.x, 1.0 - p.y);
+    return o;
+}
+
+/// Tone-mapping resolve: an exponential soft clip per channel towards a warm
+/// ceiling: candle-amber #F0A442 while the phosphor burns, warm parchment
+/// #DDD2C0 once it flashes clear. Dense overlap saturates into that ceiling,
+/// so no pixel can ever reach white (§3, §8).
+fragment float4 phosphorResolveFragment(PhosphorResolveOut in [[stage_in]],
+                                        texture2d<float> light [[texture(0)]],
+                                        constant PhosphorUniforms &u [[buffer(1)]]) {
+    constexpr sampler s(filter::nearest, address::clamp_to_edge);
+    float3 c = light.sample(s, in.uv).rgb;
+    const float3 candle = float3(0.941, 0.643, 0.259);
+    const float3 parchment = float3(0.867, 0.824, 0.753);
+    float3 cap = mix(candle, parchment, clamp(u.clear, 0.0, 1.0));
+    float3 mapped = cap * (1.0 - exp(-c / cap));
+    float a = clamp(max(mapped.r, max(mapped.g, mapped.b)) / cap.r * 1.15, 0.0, 1.0);
+    return float4(mapped, a);
 }
 
 // MARK: Thermal Capacitor — 2D heat-diffusion PDE
@@ -133,10 +182,12 @@ vertex ThermalVOut thermalVertex(uint vid [[vertex_id]]) {
     return o;
 }
 
-// Blackbody ember ramp #000000 → #5A1408 → #C8472A → #F0A442 → #FFF1CC.
+// Blackbody ember ramp #000000 → #5A1408 → #C8472A → #F0A442 → molten gold.
+// The design's top stop (#FFF1CC) is capped below white at #F5CC85 so the
+// focal hotspot stays luminous molten gold without glare at 6 a.m.
 static float3 blackbody(float t) {
     float3 c0 = float3(0.0), c1 = float3(0.353, 0.078, 0.031), c2 = float3(0.784, 0.278, 0.165),
-           c3 = float3(0.941, 0.643, 0.259), c4 = float3(1.0, 0.945, 0.8);
+           c3 = float3(0.941, 0.643, 0.259), c4 = float3(0.961, 0.800, 0.522);
     t = clamp(t, 0.0, 1.0) * 4.0;
     if (t < 1.0) return mix(c0, c1, t);
     if (t < 2.0) return mix(c1, c2, t - 1.0);
@@ -164,5 +215,9 @@ fragment float4 thermalFragment(ThermalVOut in [[stage_in]],
     float rim = smoothstep(0.92, 1.0, r);
     float3 col = lens + c * (1.0 - u.critical * 0.6) + float3(0.94, 0.72, 0.4) * u.critical * (1.0 - r) * 0.6;
     col += float3(0.48, 0.41, 0.30) * rim * 0.3;
+    // Soft ceiling at molten gold: additive bloom never stacks into white.
+    const float3 ceiling = float3(0.961, 0.800, 0.522);
+    col = ceiling * (1.0 - exp(-col / ceiling * 1.25)) / (1.0 - exp(-1.25));
+    col = min(col, ceiling);
     return float4(col, 1.0);
 }

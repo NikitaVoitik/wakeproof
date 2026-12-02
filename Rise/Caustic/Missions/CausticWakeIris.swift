@@ -11,11 +11,7 @@ struct CausticWakeIris: View {
 
     @State private var deadline: Date = .now.addingTimeInterval(109)
     @State private var twist = 0.0            // degrees, clockwise positive
-    @State private var lastAngle: Double?
     @State private var lastDetent = 0
-    /// Last two-finger rotation seen; while set, the rotate gesture owns the twist.
-    @State private var lastRotation: Double?
-    @State private var dragging = false
     @State private var open = false
     @State private var flood = 0.0
     @State private var side: CGFloat = 340
@@ -42,17 +38,13 @@ struct CausticWakeIris: View {
                         .accessibilityLabel("\(Int(left)) seconds left")
                 }
                 .frame(width: side, height: side)
-                .contentShape(Circle())
-                .gesture(twistGesture, including: open ? .none : .all)
-                .simultaneousGesture(RotateGesture(minimumAngleDelta: .degrees(1)).onChanged { v in
-                    // Two fingers: the rotation's own deltas drive the blades.
-                    let r = v.rotation.degrees
-                    apply(twist + (r - (lastRotation ?? r)))
-                    lastRotation = r
-                }.onEnded { _ in
-                    lastRotation = nil
-                    if !dragging { release() }
-                })
+                .overlay {
+                    // One finger circling, or two fingers twisting, anywhere inside the
+                    // housing; UIKit recognisers run side by side so neither cancels the other.
+                    CausticTwistSurface(enabled: !open,
+                                        onTwist: { d in apply(twist + CausticIrisSpring.resist(delta: d, twist: twist, target: target)) },
+                                        onRelease: release)
+                }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Brass iris")
                 .accessibilityHint("Twist clockwise to confirm you're awake")
@@ -83,84 +75,56 @@ struct CausticWakeIris: View {
     // MARK: Drawing
 
     private func iris(closing: Double, size: CGFloat) -> some View {
-        Canvas { ctx, sz in
-            let c = CGPoint(x: sz.width / 2, y: sz.height / 2)
-            let R = Double(min(sz.width, sz.height)) / 2
-            // Aperture: narrows with time, opens with the twist.
-            let opened = twist / target
-            let r = R * max(0.08, min(0.86, 0.62 - 0.46 * closing + 0.3 * opened))
-            // Warm light pouring through the centre.
-            ctx.fill(Path(ellipseIn: CGRect(x: c.x - r * 1.05, y: c.y - r * 1.05, width: r * 2.1, height: r * 2.1)),
-                     with: .radialGradient(Gradient(colors: [CausticPalette.gold.opacity(0.9), CausticPalette.candle.opacity(0.55), CausticPalette.deepAmber.opacity(0.15)]),
-                                           center: c, startRadius: 0, endRadius: r * 1.05))
-            let e = { (a: Double, rad: Double) in CGPoint(x: c.x + cos(a) * rad, y: c.y + sin(a) * rad) }
-            let spin = twist * .pi / 180 * 0.25
-            for i in 0..<12 {
-                let a = Double(i) / 12 * 2 * .pi + spin - closing * 0.5
-                let reach = acos(min(1, r / R))
-                var blade = Path()
-                blade.move(to: e(a, r))
-                blade.addLine(to: e(a + reach, R))
-                blade.addArc(center: c, radius: R, startAngle: .radians(a + reach), endAngle: .radians(a + reach - 0.95), clockwise: true)
-                blade.addLine(to: e(a - 0.55, r * 1.02))
-                blade.closeSubpath()
-                let shade = 0.55 + 0.25 * (0.5 + 0.5 * cos(a * 2 - 1.1))
-                ctx.fill(blade, with: .linearGradient(Gradient(colors: [Color(hex: 0x2A2419).opacity(0.98), CausticPalette.brass.opacity(shade)]),
-                                                     startPoint: e(a, r), endPoint: e(a + reach, R)))
-                // Lit leading edge of every blade.
-                var edge = Path(); edge.move(to: e(a, r)); edge.addLine(to: e(a + reach, R))
-                ctx.stroke(edge, with: .color(CausticPalette.brassLit.opacity(0.75)), lineWidth: 0.9)
-            }
-            // Bright ring the fingers go inside.
-            ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)),
-                       with: .color(CausticPalette.gold.opacity(0.9)), lineWidth: 1.4)
-            // Outer brass housing with 120° graduations and the twist pointer.
-            ctx.stroke(Path(ellipseIn: CGRect(x: c.x - R + 4, y: c.y - R + 4, width: (R - 4) * 2, height: (R - 4) * 2)),
-                       with: .color(CausticPalette.brassLit), lineWidth: 8)
-            for k in 0...8 {
-                let a = -Double.pi / 2 + Double(k) * detent * .pi / 180
-                var t = Path(); t.move(to: e(a, R - 9)); t.addLine(to: e(a, R + 2))
-                ctx.stroke(t, with: .color(Double(k) * detent <= twist ? CausticPalette.gold : Color.black.opacity(0.7)), lineWidth: k == 8 ? 2.4 : 1.2)
-            }
-            // The brass locking pin travelling around the housing.
-            let pin = e(-Double.pi / 2 + twist * .pi / 180, R - 4)
-            ctx.fill(Path(ellipseIn: CGRect(x: pin.x - 6, y: pin.y - 6, width: 12, height: 12)),
-                     with: .color(open ? CausticPalette.gold : CausticPalette.ivory))
-        }
-        .shadow(color: CausticPalette.candle.opacity(0.45), radius: 18)
-    }
-
-    // MARK: Twist
-
-    private var twistGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { v in
-                dragging = true
-                let c = CGPoint(x: side / 2, y: side / 2)
-                let angle = atan2(v.location.y - c.y, v.location.x - c.x) * 180 / .pi
-                if lastAngle == nil {
-                    // Fingers must go inside the bright ring (not a stray tap on the rim).
-                    let start = hypot(v.startLocation.x - c.x, v.startLocation.y - c.y)
-                    guard start < side * 0.36 else { return }
-                    lastAngle = angle
-                    return
+        ZStack {
+            Canvas { ctx, sz in
+                let c = CGPoint(x: sz.width / 2, y: sz.height / 2)
+                let R = Double(min(sz.width, sz.height)) / 2
+                // Aperture: narrows with time, opens with the twist.
+                let opened = twist / target
+                let r = R * max(0.08, min(0.86, 0.62 - 0.46 * closing + 0.3 * opened))
+                // Warm light pouring through the centre.
+                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r * 1.05, y: c.y - r * 1.05, width: r * 2.1, height: r * 2.1)),
+                         with: .radialGradient(Gradient(colors: [CausticPalette.gold.opacity(0.9), CausticPalette.candle.opacity(0.55), CausticPalette.deepAmber.opacity(0.15)]),
+                                               center: c, startRadius: 0, endRadius: r * 1.05))
+                let e = { (a: Double, rad: Double) in CGPoint(x: c.x + cos(a) * rad, y: c.y + sin(a) * rad) }
+                let spin = twist * .pi / 180 * 0.25
+                for i in 0..<12 {
+                    let a = Double(i) / 12 * 2 * .pi + spin - closing * 0.5
+                    let reach = acos(min(1, r / R))
+                    var blade = Path()
+                    blade.move(to: e(a, r))
+                    blade.addLine(to: e(a + reach, R))
+                    blade.addArc(center: c, radius: R, startAngle: .radians(a + reach), endAngle: .radians(a + reach - 0.95), clockwise: true)
+                    blade.addLine(to: e(a - 0.55, r * 1.02))
+                    blade.closeSubpath()
+                    // Blued-dark brass blades, each lit by the key light across its face.
+                    let n = SIMD3(cos(a + 0.6) * 0.35, sin(a + 0.6) * 0.35, 1.0)
+                    ctx.fill(blade, with: .shader(CausticPart.face(normal: n, grain: 0.3, seed: Double(i) * 1.3, fog: 0, specular: 0.6,
+                                                                  base: Color(hex: 0x4A3D2B), tint: CausticMaterial.brassSpec)))
+                    // A shadow cast by the blade above onto this one.
+                    var shade = Path(); shade.move(to: e(a - 0.55, r * 1.02)); shade.addLine(to: e(a + reach - 0.95, R))
+                    ctx.stroke(shade, with: .color(.black.opacity(0.55)), lineWidth: 3)
+                    // Lit leading edge of every blade.
+                    var edge = Path(); edge.move(to: e(a, r)); edge.addLine(to: e(a + reach, R))
+                    ctx.stroke(edge, with: .color(CausticPalette.brassLit.opacity(0.75)), lineWidth: 0.9)
                 }
-                var d = angle - lastAngle!
-                if d > 180 { d -= 360 }
-                if d < -180 { d += 360 }
-                lastAngle = angle
-                // One finger turns the ring; a second finger hands it to the rotation.
-                if lastRotation == nil { apply(twist + d) }
+                // Bright ring the fingers go inside.
+                ctx.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)),
+                           with: .color(CausticPalette.gold.opacity(0.9)), lineWidth: 1.4)
             }
-            .onEnded { _ in
-                dragging = false
-                if lastRotation == nil { release() }
-            }
+            .frame(width: size * Self.bladeFraction, height: size * Self.bladeFraction)
+            .clipShape(Circle())
+            .shadow(color: CausticPalette.candle.opacity(0.45), radius: 18)
+            CausticIrisHousing(twist: twist, target: target, detent: detent, open: open)
+                .frame(width: size, height: size)
+        }
     }
+
+    /// Blades fill this fraction of the housing's diameter.
+    static let bladeFraction: CGFloat = 0.78
 
     private func apply(_ value: Double) {
         guard !open else { return }
-        // Weighted: progress resists more the further you turn.
         twist = max(0, min(target, value))
         let k = Int(twist / detent)
         if k != lastDetent {
@@ -171,7 +135,6 @@ struct CausticWakeIris: View {
     }
 
     private func release() {
-        lastAngle = nil
         guard !open else { return }
         // The spring pulls the blades back unless the pin locked.
         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { twist = 0 }
@@ -188,6 +151,183 @@ struct CausticWakeIris: View {
         Task {
             try? await Task.sleep(for: .milliseconds(1100))
             onOpen()
+        }
+    }
+}
+
+/// Progressive spring resistance (§6.6): every clockwise degree of finger
+/// travel turns the blades a little less the further they are already turned
+/// (35 % stiffer at the lock); unwinding is never resisted.
+enum CausticIrisSpring {
+    static func resist(delta: Double, twist: Double, target: Double) -> Double {
+        guard delta > 0, target > 0 else { return delta }
+        return delta * (1 - 0.35 * min(max(twist / target, 0), 1))
+    }
+}
+
+/// The iris's machined housing: a knurled brass grip ring, a smooth bezel with
+/// the engraved 120° detent channel (a notch every 15°), and the brass locking
+/// pin riding in it.
+struct CausticIrisHousing: View {
+    let twist: Double
+    let target: Double
+    let detent: Double
+    let open: Bool
+
+    var body: some View {
+        ZStack {
+            CausticPart(kind: .ring, shape: 0.90, bevel: 4, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec,
+                        grain: 0.6, knurl: 140, seed: 171, specular: 1.0)
+            CausticPart(kind: .ring, shape: 0.86, bevel: 4, surface: .brass, base: Color(hex: 0x6E5B3F), tint: CausticMaterial.brassSpec,
+                        grain: 0.5, seed: 172, specular: 0.9)
+                .scaleEffect(0.905)
+            Canvas { ctx, size in
+                let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                let R = size.width / 2
+                let rc = R * 0.835                          // channel radius
+                let e = { (a: Double, rad: Double) in CGPoint(x: c.x + cos(a) * rad, y: c.y + sin(a) * rad) }
+                let a0 = -Double.pi / 2, a1 = a0 + target * .pi / 180
+                // The engraved channel: a dark groove with a lit lower lip.
+                var groove = Path()
+                groove.addArc(center: c, radius: rc, startAngle: .radians(a0 - 0.05), endAngle: .radians(a1 + 0.05), clockwise: false)
+                ctx.stroke(groove, with: .color(.black.opacity(0.9)), style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                ctx.stroke(groove.offsetBy(dx: 0.6, dy: 1.0), with: .color(CausticMaterial.brassSpec.opacity(0.18)), style: StrokeStyle(lineWidth: 0.8, lineCap: .round))
+                // Travelled part of the channel glows with the light the pin lets through.
+                var travelled = Path()
+                travelled.addArc(center: c, radius: rc, startAngle: .radians(a0), endAngle: .radians(a0 + twist * .pi / 180), clockwise: false)
+                ctx.stroke(travelled, with: .color(CausticPalette.candle.opacity(0.55)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                // Detent notches every 15°, the last one the lock.
+                let count = Int(target / detent)
+                for k in 0...count {
+                    let a = a0 + Double(k) * detent * .pi / 180
+                    let passed = Double(k) * detent <= twist + 0.01
+                    var t = Path(); t.move(to: e(a, rc - 9)); t.addLine(to: e(a, rc + 9))
+                    ctx.stroke(t, with: .color(.black.opacity(0.9)), lineWidth: k == count ? 2.6 : 1.6)
+                    ctx.stroke(t.offsetBy(dx: 0.5, dy: 0.7), with: .color((passed ? CausticPalette.gold : CausticMaterial.brassSpec).opacity(passed ? 0.8 : 0.22)),
+                               lineWidth: 0.6)
+                }
+            }
+            // The brass locking pin riding in the channel.
+            CausticPart(kind: .disc, bevel: 4, surface: .brass, base: open ? Color(hex: 0xA8874A) : CausticMaterial.brassBody,
+                        tint: open ? CausticMaterial.moltenGold : CausticMaterial.brassSpec, seed: 173, emission: open ? 0.25 : 0, specular: 1.4)
+                .frame(width: 15, height: 15)
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 2)
+                .shadow(color: open ? CausticPalette.gold : .clear, radius: 6)
+                .offset(y: -(0.835 * 170))
+                .rotationEffect(.degrees(twist))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+/// UIKit twist input for the iris: a one-finger pan reports the angle it
+/// sweeps around the centre, a two-finger rotation reports its own rotation;
+/// both run simultaneously and the rotation owns the twist while it is live.
+/// Touches anywhere inside the housing (bright rim included) are accepted.
+/// `onRelease` fires only once every finger has lifted.
+struct CausticTwistSurface: UIViewRepresentable {
+    var enabled: Bool
+    var onTwist: (Double) -> Void
+    var onRelease: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        view.isMultipleTouchEnabled = true
+        let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pan(_:)))
+        pan.maximumNumberOfTouches = 1
+        let rotate = UIRotationGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.rotate(_:)))
+        for g in [pan, rotate] as [UIGestureRecognizer] {
+            g.delegate = context.coordinator
+            g.cancelsTouchesInView = false
+            view.addGestureRecognizer(g)
+        }
+        context.coordinator.pan = pan
+        context.coordinator.rotation = rotate
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.parent = self
+        view.isUserInteractionEnabled = enabled
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: CausticTwistSurface?
+        weak var pan: UIPanGestureRecognizer?
+        weak var rotation: UIRotationGestureRecognizer?
+        private var lastAngle: Double?
+        private var lastRotation: CGFloat = 0
+        private var rotating = false
+
+        private func active(_ g: UIGestureRecognizer?) -> Bool {
+            guard let g else { return false }
+            return g.state == .began || g.state == .changed
+        }
+
+        @objc func pan(_ g: UIPanGestureRecognizer) {
+            guard let view = g.view else { return }
+            let p = g.location(in: view)
+            let c = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            let angle = atan2(p.y - c.y, p.x - c.x) * 180 / .pi
+            switch g.state {
+            case .began:
+                lastAngle = angle
+            case .changed:
+                // The rotation owns the twist while two fingers are down.
+                if rotating { lastAngle = angle; return }
+                // Too close to the centre the angle is meaningless: track, don't turn.
+                if hypot(p.x - c.x, p.y - c.y) < 14 { lastAngle = angle; return }
+                if let last = lastAngle {
+                    var d = angle - last
+                    if d > 180 { d -= 360 }
+                    if d < -180 { d += 360 }
+                    parent?.onTwist(d)
+                }
+                lastAngle = angle
+            default:
+                lastAngle = nil
+                finishIfIdle(except: g)
+            }
+        }
+
+        @objc func rotate(_ g: UIRotationGestureRecognizer) {
+            switch g.state {
+            case .began:
+                rotating = true
+                lastRotation = g.rotation
+            case .changed:
+                // Per-event change, folded into ±180° so a wrapped reading never flings the blades.
+                let raw = Double(g.rotation - lastRotation)
+                let d = atan2(sin(raw), cos(raw)) * 180 / .pi
+                lastRotation = g.rotation
+                parent?.onTwist(d)
+            default:
+                rotating = false
+                // A finger left down picks up from where it is now, without a jump.
+                if let pan, active(pan), let view = pan.view {
+                    let p = pan.location(in: view)
+                    lastAngle = atan2(p.y - view.bounds.midY, p.x - view.bounds.midX) * 180 / .pi
+                }
+                finishIfIdle(except: g)
+            }
+        }
+
+        private func finishIfIdle(except g: UIGestureRecognizer) {
+            let others = [pan, rotation].compactMap { $0 }.filter { $0 !== g }
+            if !others.contains(where: active) { parent?.onRelease() }
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let view = g.view else { return false }
+            let p = touch.location(in: view)
+            let r = hypot(p.x - view.bounds.midX, p.y - view.bounds.midY)
+            return r <= min(view.bounds.width, view.bounds.height) / 2 * 0.95
         }
     }
 }

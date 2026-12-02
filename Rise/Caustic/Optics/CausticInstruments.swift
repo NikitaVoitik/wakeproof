@@ -1,6 +1,33 @@
 import SwiftUI
 import UIKit
 
+/// Where the software keyboard's top edge is (screen space). Observed from
+/// app-wide notifications by a shared instance that the keyboard field wakes
+/// before it raises the keyboard, so nothing that appears alongside it can
+/// miss the first frame change.
+@MainActor
+@Observable
+final class CausticKeyboard {
+    static let shared = CausticKeyboard()
+    /// Height of the keyboard overlapping the bottom of the screen (0 = hidden).
+    private(set) var overlap: CGFloat = 0
+    @ObservationIgnored private var tokens: [NSObjectProtocol] = []
+
+    private init() {
+        let center = NotificationCenter.default
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { note in
+            let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            MainActor.assumeIsolated {
+                guard let end else { return }
+                CausticKeyboard.shared.overlap = max(0, UIScreen.main.bounds.maxY - end.minY)
+            }
+        })
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { CausticKeyboard.shared.overlap = 0 }
+        })
+    }
+}
+
 /// The dark keyboard that rises out of the lower titanium rim. A hidden UIKit
 /// field (so the keyboard is the dark one and every keystroke can be judged
 /// before it lands); what you type is burned into stone by the scene.
@@ -13,6 +40,7 @@ struct CausticKeyboardField: UIViewRepresentable {
     var strictASCII = false
 
     func makeUIView(context: Context) -> UITextField {
+        _ = CausticKeyboard.shared      // start observing before the keyboard rises
         let f = UITextField(frame: .zero)
         f.keyboardAppearance = .dark
         f.autocorrectionType = .no
@@ -20,7 +48,9 @@ struct CausticKeyboardField: UIViewRepresentable {
         f.spellCheckingType = .no
         f.smartQuotesType = .no
         f.smartDashesType = .no
-        f.returnKeyType = .done
+        // .default: the grey dark-mode Return key. `.done` paints an
+        // electric-blue key into a dark-adapted 6 a.m. room (§8).
+        f.returnKeyType = .default
         f.keyboardType = .asciiCapable
         f.tintColor = .clear
         f.textColor = .clear
@@ -166,46 +196,81 @@ struct CausticSlitAperture: View {
     var mismatch: Bool
 
     @State private var sweep = false
+    /// Stepped baffle depth around the crystal window.
+    private let inset: CGFloat = 22
 
     var body: some View {
         GeometryReader { geo in
+            let window = CGSize(width: geo.size.width - inset * 2, height: geo.size.height - inset * 2)
+            let image = rig.frame.map { CGSize(width: $0.width, height: $0.height) } ?? .zero
             ZStack {
-                CausticViewfinder(rig: rig, lift: 0.4)
-                // The amber laser scan hair (moves only while the slit is live).
-                Rectangle()
-                    .fill(mismatch ? CausticPalette.ember : CausticPalette.amber)
-                    .frame(height: 1.2)
-                    .shadow(color: CausticPalette.amber, radius: 4)
-                    .offset(y: locked ? 0 : (sweep ? geo.size.height * 0.3 : -geo.size.height * 0.3))
-                    .animation(locked ? .easeOut(duration: 0.2) : .easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: sweep)
-                if let code = rig.code {
-                    // Corner tracking brackets projected from Vision's quad.
-                    Path { p in
-                        let pts = code.corners.map { CGPoint(x: $0.x * geo.size.width, y: $0.y * geo.size.height) }
-                        for (i, c) in pts.enumerated() {
-                            let n = pts[(i + 1) % 4], pr = pts[(i + 3) % 4]
-                            p.move(to: CGPoint(x: c.x + (n.x - c.x) * 0.2, y: c.y + (n.y - c.y) * 0.2))
-                            p.addLine(to: c)
-                            p.addLine(to: CGPoint(x: c.x + (pr.x - c.x) * 0.2, y: c.y + (pr.y - c.y) * 0.2))
-                        }
+                // Stepped matte-black optical baffles, each step a recessed, shadowed ledge.
+                CausticPart(shape: 9, bevel: 5, surface: .iron, base: Color(hex: 0x19191A), tint: CausticMaterial.ironSpec, grain: 0.4, seed: 101, specular: 0.7)
+                CausticPart(shape: 7, bevel: 4, recessed: true, surface: .iron, base: Color(hex: 0x111112), tint: CausticMaterial.ironSpec, grain: 0.3, seed: 102, shadow: 4, specular: 0.4)
+                    .padding(8)
+                CausticPart(shape: 5, bevel: 3, recessed: true, surface: .iron, base: Color(hex: 0x0A0A0B), tint: CausticMaterial.ironSpec, grain: 0.2, seed: 103, shadow: 3, specular: 0.3)
+                    .padding(15)
+                // The slit window: live view, laser hair and Vision brackets.
+                ZStack {
+                    CausticViewfinder(rig: rig, lift: 0.4)
+                    // Light falls off into the baffles at the slit's long edges.
+                    VStack {
+                        LinearGradient(colors: [.black.opacity(0.8), .clear], startPoint: .top, endPoint: .bottom).frame(height: window.height * 0.2)
+                        Spacer()
+                        LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom).frame(height: window.height * 0.2)
                     }
-                    .stroke(mismatch ? CausticPalette.ember : CausticPalette.gold, lineWidth: 2)
+                    // The amber laser scan hair (moves only while the slit is live).
+                    Rectangle()
+                        .fill(mismatch ? CausticPalette.ember : CausticPalette.amber)
+                        .frame(height: 1.2)
+                        .shadow(color: CausticPalette.amber, radius: 4)
+                        .offset(y: locked ? 0 : (sweep ? window.height * 0.32 : -window.height * 0.32))
+                        .animation(locked ? .easeOut(duration: 0.2) : .easeInOut(duration: 1.6).repeatForever(autoreverses: true), value: sweep)
+                    if let code = rig.code {
+                        // Corner tracking brackets: Vision's quad (image space) mapped
+                        // through the same aspect-fill crop the viewfinder uses.
+                        Path { p in
+                            let pts = code.corners.map { CausticAspectFill.map($0, image: image, in: window) }
+                            for (i, c) in pts.enumerated() {
+                                let n = pts[(i + 1) % 4], pr = pts[(i + 3) % 4]
+                                p.move(to: CGPoint(x: c.x + (n.x - c.x) * 0.22, y: c.y + (n.y - c.y) * 0.22))
+                                p.addLine(to: c)
+                                p.addLine(to: CGPoint(x: c.x + (pr.x - c.x) * 0.22, y: c.y + (pr.y - c.y) * 0.22))
+                            }
+                        }
+                        .stroke(mismatch ? CausticPalette.ember : CausticPalette.gold, style: StrokeStyle(lineWidth: 2, lineCap: .square))
+                        .shadow(color: mismatch ? CausticPalette.ember : CausticPalette.candle, radius: 3)
+                    }
+                    // The beveled crystal pane set in the slit: only its ground edges and sheen read.
+                    CausticPart(shape: 2, bevel: 7, surface: .glass, base: CausticMaterial.obsidian, tint: CausticMaterial.glassSheen, seed: 104, specular: 1.4)
+                        .blendMode(.plusLighter)
+                    LinearGradient(stops: [.init(color: .clear, location: 0.25), .init(color: CausticMaterial.brassSpec.opacity(0.06), location: 0.4), .init(color: .clear, location: 0.5)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .blendMode(.plusLighter)
+                        .allowsHitTesting(false)
                 }
-                // Matte black optical baffles.
-                VStack {
-                    LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom).frame(height: geo.size.height * 0.22)
-                    Spacer()
-                    LinearGradient(colors: [.black.opacity(0), .black], startPoint: .top, endPoint: .bottom).frame(height: geo.size.height * 0.22)
-                }
+                .frame(width: window.width, height: window.height)
+                .clipShape(RoundedRectangle(cornerRadius: 2))
             }
             .frame(width: geo.size.width, height: geo.size.height)
-            .clipShape(Capsule())
-            .overlay(Capsule().strokeBorder(CausticPalette.ironEdge, lineWidth: 6))
+            .shadow(color: .black.opacity(0.7), radius: 10, y: 6)
             .overlay(alignment: .trailing) {
-                CausticTorchToggle(on: rig.torch) { rig.setTorch(!rig.torch) }.offset(x: 10)
+                CausticTorchToggle(on: rig.torch) { rig.setTorch(!rig.torch) }.offset(x: 14)
             }
         }
         .onAppear { sweep = true }
+    }
+}
+
+/// `.scaledToFill()` geometry: where a normalised (top-left origin) point of
+/// an image lands inside a view the image aspect-fills (centred crop).
+enum CausticAspectFill {
+    static func map(_ p: CGPoint, image: CGSize, in view: CGSize) -> CGPoint {
+        guard image.width > 0, image.height > 0 else { return CGPoint(x: p.x * view.width, y: p.y * view.height) }
+        let scale = max(view.width / image.width, view.height / image.height)
+        let shown = CGSize(width: image.width * scale, height: image.height * scale)
+        let origin = CGPoint(x: (view.width - shown.width) / 2, y: (view.height - shown.height) / 2)
+        return CGPoint(x: origin.x + p.x * shown.width, y: origin.y + p.y * shown.height)
     }
 }
 
@@ -238,12 +303,16 @@ struct CausticTorchToggle: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(Color(white: 0.04))
-            Circle().strokeBorder(CausticPalette.brass, lineWidth: 2)
-            Circle().fill(on ? CausticPalette.candle : CausticPalette.brass.opacity(0.25)).frame(width: 10, height: 10)
+            // Machined brass bezel around a recessed lamp lens.
+            CausticPart(kind: .ring, shape: 0.62, bevel: 3, surface: .brass, base: CausticMaterial.brassBody, tint: CausticMaterial.brassSpec, seed: 7, specular: 1.1)
+            CausticPart(kind: .disc, bevel: 6, recessed: true, surface: .glass, base: CausticMaterial.obsidian,
+                        tint: on ? CausticPalette.candle : CausticMaterial.glassSheen, seed: 8, emission: on ? 0.35 : 0, specular: 1.2)
+                .padding(7)
+            Circle().fill(on ? CausticMaterial.moltenGold : CausticPalette.brass.opacity(0.3)).frame(width: 6, height: 6)
                 .shadow(color: on ? CausticPalette.candle : .clear, radius: 6)
         }
-        .frame(width: 36, height: 36)
+        .frame(width: 40, height: 40)
+        .shadow(color: .black.opacity(0.7), radius: 4, y: 3)
         .contentShape(Circle())
         .onTapGesture { CausticHaptics.shared.snick(); action() }
         .accessibilityLabel(on ? "Torch on" : "Torch off")
