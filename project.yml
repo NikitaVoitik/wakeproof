@@ -1,0 +1,53 @@
+name: Rise
+options:
+  bundleIdPrefix: dev.nikitavoitik
+  deploymentTarget:
+    iOS: "26.1"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    DEVELOPMENT_TEAM: GKBPTA7C7X # free Personal Team (nikitavoitik2006)
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Rise:
+    type: application
+    platform: iOS
+    sources:
+      - path: Rise
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nikitavoitik.rise
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_FILE: Rise/Support/Info.plist
+        INFOPLIST_KEY_CFBundleDisplayName: Rise
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSCameraUsageDescription: Rise uses the camera only during a wake-up mission, to scan the code you registered.
+        INFOPLIST_KEY_NSMotionUsageDescription: Rise counts your steps only during a Walk wake-up mission.
+  RiseTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: RiseTests
+    dependencies:
+      - target: Rise
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nikitavoitik.rise.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Rise.app/Rise"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  Rise:
+    build:
+      targets:
+        Rise: all
+        RiseTests: [test]
+    test:
+      targets:
+        - RiseTests

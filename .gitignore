@@ -1,0 +1,8 @@
+*.xcodeproj/
+build/
+DerivedData/
+.DS_Store
+xcuserdata/
+evals/ui-council/rounds/*/raw/
+evals/ui-council/rounds/
+__pycache__/
