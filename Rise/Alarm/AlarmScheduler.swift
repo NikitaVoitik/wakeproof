@@ -8,6 +8,26 @@ struct RiseMetadata: AlarmMetadata {
     var configID: UUID?
     var mission: MissionKind
     var isBackup: Bool
+    /// A "TEST 10s" run of `configID`'s alarm: opens its real chain, records nothing.
+    var isTest: Bool = false
+
+    init(configID: UUID?, mission: MissionKind, isBackup: Bool, isTest: Bool = false) {
+        self.configID = configID
+        self.mission = mission
+        self.isBackup = isBackup
+        self.isTest = isTest
+    }
+
+    private enum CodingKeys: String, CodingKey { case configID, mission, isBackup, isTest }
+
+    /// Alarms scheduled by older builds have no `isTest`.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configID = try c.decodeIfPresent(UUID.self, forKey: .configID)
+        mission = try c.decode(MissionKind.self, forKey: .mission)
+        isBackup = try c.decodeIfPresent(Bool.self, forKey: .isBackup) ?? false
+        isTest = try c.decodeIfPresent(Bool.self, forKey: .isTest) ?? false
+    }
 }
 
 /// The only place that talks to AlarmKit.
@@ -17,6 +37,8 @@ struct RiseMetadata: AlarmMetadata {
 @MainActor
 enum AlarmScheduler {
     static let testAlarmID = UUID(uuidString: "00000000-0000-4000-8000-0000000007E5")!
+    /// Warm optical amber (#F0A442), the chamber's candle light.
+    static let tint = Color(red: 0xF0 / 255, green: 0xA4 / 255, blue: 0x42 / 255)
     private static let log = Logger(subsystem: "dev.nikitavoitik.rise", category: "scheduler")
     private static var manager: AlarmManager { .shared }
     private static var tail: Task<Void, Never>?
@@ -220,7 +242,7 @@ enum AlarmScheduler {
     static func beginMission(configID: UUID?) {
         let store = AlarmStore.shared
         guard let configID, let config = store.config(id: configID) else {
-            present(PendingMission(configID: nil, steps: [MissionStep(kind: .math)]))
+            present(testMission(for: nil))
             return
         }
         let now = Date()
@@ -243,6 +265,27 @@ enum AlarmScheduler {
             store.mutate { $0.sessions[configID] = WakePlanner.deferForMission(session, now: now) }
             Task { await sync() }
         }
+    }
+
+    /// The test alarm's "Mission" button: that alarm's real chain (or its Dawn
+    /// Gate), as a test run. Touches no session, backup or history.
+    static func beginTestMission(configID: UUID?, store: AlarmStore = .shared) {
+        let mission = testMission(for: configID.flatMap(store.config(id:)))
+        if store === AlarmStore.shared { present(mission) } else { store.pendingMission = mission }
+    }
+
+    /// What a test alarm opens: the alarm's own chain, or a generic Math mission
+    /// when it isn't tied to (or no longer has) a stored alarm.
+    static func testMission(for config: AlarmConfig?) -> PendingMission {
+        guard let config else { return PendingMission(configID: nil, steps: [MissionStep(kind: .math)], isTest: true) }
+        return PendingMission(configID: config.id, steps: config.missionSteps, isTest: true)
+    }
+
+    /// A test run is solved (or escaped): silence the test alarm and nothing else.
+    static func finishTestMission(store: AlarmStore = .shared, clearPending: Bool = true) {
+        if clearPending { store.pendingMission = nil }
+        try? manager.stop(id: testAlarmID)
+        cancel(testAlarmID)
     }
 
     /// "Ring in 20 minutes": a one-shot alarm that removes itself afterwards.
@@ -336,16 +379,35 @@ enum AlarmScheduler {
 
     // MARK: Test
 
-    static func scheduleTestAlarm(in seconds: TimeInterval = 10) async throws {
+    /// "TEST 10s": ring this alarm `seconds` from now with its real label, mission
+    /// button and config, tagged as a test. The test uses its own AlarmKit ID, so
+    /// the alarm's real schedule and backups are left alone, and solving it
+    /// records nothing (see `beginTestMission`). `nil` rings a generic test alarm.
+    static func scheduleTestAlarm(for config: AlarmConfig?, in seconds: TimeInterval = 10, now: Date = Date()) async throws {
         cancel(testAlarmID)
+        let request = testAlarmRequest(for: config)
         let configuration = AlarmManager.AlarmConfiguration<RiseMetadata>.alarm(
-            schedule: .fixed(Date().addingTimeInterval(seconds)),
-            attributes: attributes(title: "Rise test alarm", button: "Mission", mission: .math, configID: nil, isBackup: false),
+            schedule: .fixed(now.addingTimeInterval(seconds)),
+            attributes: attributes(title: request.title, button: request.button, metadata: request.metadata),
             stopIntent: StopAlarmIntent(alarmID: testAlarmID.uuidString),
-            secondaryIntent: StartMissionIntent(alarmID: testAlarmID.uuidString, configID: ""),
+            secondaryIntent: StartMissionIntent(alarmID: testAlarmID.uuidString, configID: config?.id.uuidString ?? "", isTest: true),
             sound: .default
         )
         _ = try await manager.schedule(id: testAlarmID, configuration: configuration)
+    }
+
+    @available(*, deprecated, message: "Test the alarm you're on: scheduleTestAlarm(for:in:).")
+    static func scheduleTestAlarm(in seconds: TimeInterval = 10) async throws {
+        try await scheduleTestAlarm(for: nil, in: seconds)
+    }
+
+    /// What the system shows for a test alarm (pure, for tests).
+    static func testAlarmRequest(for config: AlarmConfig?) -> (title: String, button: String, metadata: RiseMetadata) {
+        guard let config else {
+            return ("Rise test alarm", "Mission", RiseMetadata(configID: nil, mission: .math, isBackup: false, isTest: true))
+        }
+        return ("Test · \(config.displayLabel)", config.mission == .none ? "I'm up" : "Mission",
+                RiseMetadata(configID: config.id, mission: config.mission, isBackup: false, isTest: true))
     }
 
     /// Abort a pending test alarm before it rings.
@@ -388,7 +450,8 @@ enum AlarmScheduler {
                                mission: MissionKind, config: AlarmConfig, isBackup: Bool) async -> Bool {
         let configuration = AlarmManager.AlarmConfiguration<RiseMetadata>.alarm(
             schedule: schedule,
-            attributes: attributes(title: title, button: button, mission: mission, configID: config.id, isBackup: isBackup),
+            attributes: attributes(title: title, button: button,
+                                   metadata: RiseMetadata(configID: config.id, mission: mission, isBackup: isBackup)),
             stopIntent: StopAlarmIntent(alarmID: id.uuidString),
             secondaryIntent: StartMissionIntent(alarmID: id.uuidString, configID: config.id.uuidString),
             sound: .default
@@ -402,11 +465,11 @@ enum AlarmScheduler {
         }
     }
 
-    private static func attributes(title: String, button text: String, mission: MissionKind, configID: UUID?, isBackup: Bool) -> AlarmAttributes<RiseMetadata> {
+    private static func attributes(title: String, button text: String, metadata: RiseMetadata) -> AlarmAttributes<RiseMetadata> {
         let button = AlarmButton(
             text: LocalizedStringResource(stringLiteral: text),
             textColor: .white,
-            systemImageName: mission.systemImage
+            systemImageName: metadata.mission.systemImage
         )
         let alert = AlarmPresentation.Alert(
             title: LocalizedStringResource(stringLiteral: title),
@@ -415,8 +478,8 @@ enum AlarmScheduler {
         )
         return AlarmAttributes(
             presentation: AlarmPresentation(alert: alert),
-            metadata: RiseMetadata(configID: configID, mission: mission, isBackup: isBackup),
-            tintColor: Color(red: 1, green: 0.408, blue: 0.22) // Palette.signal (light)
+            metadata: metadata,
+            tintColor: tint
         )
     }
 

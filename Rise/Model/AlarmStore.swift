@@ -64,6 +64,41 @@ final class AlarmStore {
         } else {
             state = PersistedState()
         }
+        migrateCausticExtras()
+    }
+
+    /// Key of the retired Caustic sidecar (custom phrase, Hard scan codes, empty
+    /// chains), now stored on `AlarmConfig` itself.
+    static let legacyCausticExtrasKey = "rise.caustic.extras.v1"
+
+    private struct LegacyCausticExtra: Decodable {
+        var phrase: String?
+        var extraCodes: [String]?
+        var dawnGate: Bool?
+    }
+
+    /// Fold the old Caustic sidecar into the configs once, then delete it.
+    private func migrateCausticExtras() {
+        guard let data = defaults.data(forKey: Self.legacyCausticExtrasKey) else { return }
+        defer { defaults.removeObject(forKey: Self.legacyCausticExtrasKey) }
+        guard let extras = try? JSONDecoder().decode([UUID: LegacyCausticExtra].self, from: data) else { return }
+        var changed = false
+        for index in state.configs.indices {
+            guard let extra = extras[state.configs[index].id] else { continue }
+            var c = state.configs[index]
+            if c.typingPhrase == nil, let phrase = extra.phrase, !phrase.isEmpty { c.typingPhrase = phrase }
+            if c.scanExtraCodes.isEmpty, let codes = extra.extraCodes, !codes.isEmpty {
+                c.scanExtraCodes = Array(codes.filter { $0 != c.scanPayload }.suffix(AlarmConfig.maxScanCodes - 1))
+            }
+            // The old decoder turned an empty chain back into the default; the
+            // sidecar remembered it was empty. A different chain was set elsewhere and wins.
+            if extra.dawnGate == true, c.missions == AlarmConfig.defaultMissions { c.missions = [] }
+            if c != state.configs[index] {
+                state.configs[index] = c
+                changed = true
+            }
+        }
+        if changed { save() }
     }
 
     var configs: [AlarmConfig] {
@@ -137,7 +172,7 @@ final class AlarmStore {
 
 struct PendingMission: Identifiable, Equatable {
     let id = UUID()
-    /// nil for the "test alarm".
+    /// nil for a generic test alarm that isn't tied to a stored alarm.
     let configID: UUID?
     /// The missions to solve, in order.
     var steps: [MissionStep]
@@ -147,6 +182,12 @@ struct PendingMission: Identifiable, Equatable {
     var isCheck: Bool = false
     /// Trying the mission from the home screen: nothing is cancelled when it's solved.
     var preview: Bool = false
+    /// Opened from a test alarm ("TEST 10s"): the alarm's real chain, but solving
+    /// it only silences the test alarm. No history, no sessions, no backups touched.
+    var isTest: Bool = false
+
+    /// Preview or test: a run that must not touch this morning's alarms or history.
+    var isPractice: Bool { preview || isTest }
 
     var mission: MissionKind { steps.first?.kind ?? .none }
 }
