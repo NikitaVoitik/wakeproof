@@ -54,6 +54,16 @@ struct CausticPhosphorAmpoule: View {
     private var fillScale: some View {
         let innerW = glassW - wall * 2, innerH = glassH - wall * 2
         return ZStack(alignment: .topTrailing) {
+            // The scale is engraved on a dark obsidian strip standing in front of
+            // the chamber beam, so the beam passes behind the numerals, not through them.
+            Rectangle()
+                .fill(Color.black)
+                .frame(width: 26, height: innerH)
+                .blur(radius: 4)
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12),
+                                             .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                                     startPoint: .top, endPoint: .bottom))
+                .position(x: 15, y: capH + wall + innerH / 2)
             ForEach(1...rings, id: \.self) { i in
                 let level = Double(i) / Double(rings)
                 Text("\(Int((level * Double(target)).rounded()))")
@@ -71,8 +81,12 @@ struct CausticPhosphorAmpoule: View {
         let innerW = glassW - wall * 2, innerH = glassH - wall * 2
         return ZStack {
             // The beam crossing behind the vial; it bursts through once clear.
+            // Faded out before the ampoule's edge so it never paints over the fill scale.
             CausticBeam(intensity: clear ? 2.2 : 0.35 + 0.5 * charge)
                 .frame(width: 260)
+                .mask(LinearGradient(stops: [.init(color: .clear, location: 0.2), .init(color: .black, location: 0.28),
+                                             .init(color: .black, location: 0.72), .init(color: .clear, location: 0.8)],
+                                     startPoint: .leading, endPoint: .trailing))
             // Liquid volume: dark phosphor liquid in the inner capsule.
             ZStack {
                 Capsule().fill(Color(hex: 0x060403))

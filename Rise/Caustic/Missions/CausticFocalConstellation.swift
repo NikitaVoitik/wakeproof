@@ -142,8 +142,17 @@ struct CausticConcaveLens: View {
             // The concave glass dish.
             CausticPart(kind: .disc, bevel: r * 0.6, recessed: true, surface: .glass, base: CausticSurfaceMaterial.obsidian,
                         tint: lit ? (blaze ? CausticPalette.gold : CausticPalette.candle) : CausticSurfaceMaterial.glassSheen,
-                        seed: Double(n), emission: lit ? 0.16 : 0, specular: lit ? 1.6 : 1.0)
+                        // No tight point specular: it landed on the far wall right behind the
+                        // numeral. The key light reads as a broad glint on the upper-left rim instead.
+                        seed: Double(n), emission: lit ? 0.16 : 0, specular: 0)
                 .padding(r * 0.2)
+            Circle()
+                .trim(from: 0.53, to: 0.72)
+                .stroke((lit ? CausticPalette.candle : CausticSurfaceMaterial.glassSheen).opacity(lit ? 0.7 : 0.45),
+                        style: StrokeStyle(lineWidth: max(1.5, r * 0.07), lineCap: .round))
+                .blur(radius: r * 0.035)
+                .padding(r * 0.27)
+                .blendMode(.plusLighter)
             // A thin inner seat where the glass meets the bezel.
             Circle().stroke(.black.opacity(0.8), lineWidth: 1).padding(r * 0.2)
             Text("\(n)")

@@ -245,7 +245,8 @@ struct CausticBlastLouvers: View {
 /// The matte dark-iron Shutter Seal set flush into the lower-right recessed
 /// titanium bezel: an etched recess, a matte circular thumb indentation and
 /// `SHUTTER · 30s` etched dimly so it never tempts a groggy tap. When the
-/// keyboard rises (Typing) the seal rides on the keyboard's titanium rim.
+/// keyboard rises (Typing) the seal is recessed flush into the right side of a
+/// continuous full-width titanium bezel bar mating with the keyboard's top edge.
 struct CausticShutterSeal: View {
     let held: Bool
     /// True while the keyboard is up: the seal sits on its rim.
@@ -260,6 +261,9 @@ struct CausticShutterSeal: View {
     private static let corner: CGFloat = 55
     private static let gusset = CGSize(width: 158, height: 118)
     private static let dimple: CGFloat = 50
+    /// The keyboard bezel bar (Typing): full width, flat chamfer lip, no corners.
+    static let barHeight: CGFloat = 52
+    private static let barDimple: CGFloat = 38
 
     var body: some View {
         let g = Self.gusset
@@ -277,6 +281,7 @@ struct CausticShutterSeal: View {
                 .font(CausticType.engraved(6.5))
                 .tracking(1.2)
                 .causticEtched(CausticPalette.brass.opacity(0.55), depth: 0.6)
+                .opacity(raised ? 0.8 : 1)
                 .position(x: c.x - 70, y: c.y + (raised ? 0 : 22))
                 .allowsHitTesting(false)
             dimpleView.position(c)
@@ -285,14 +290,14 @@ struct CausticShutterSeal: View {
     }
 
     private var dimpleCentre: CGPoint {
-        raised ? CGPoint(x: width - 44, y: bottom - 34) : CGPoint(x: width - 54, y: bottom - 52)
+        raised ? CGPoint(x: width - 38, y: bottom - Self.barHeight / 2 + 1) : CGPoint(x: width - 54, y: bottom - 52)
     }
 
     private var dimpleView: some View {
         ZStack {
             // Matte thumb indentation: a shallow spherical dish in the titanium.
             // Bead-blasted (stone-like matte) so it reads as a satin dish, not a glossy eye.
-            CausticPart(kind: .disc, bevel: 13, recessed: true, surface: .stone, base: Color(hex: 0x45464A), tint: CausticSurfaceMaterial.ironSpec,
+            CausticPart(kind: .disc, bevel: raised ? 10 : 13, recessed: true, surface: .stone, base: Color(hex: 0x45464A), tint: CausticSurfaceMaterial.ironSpec,
                         grain: 0.25, seed: 5, shadow: held ? 6 : 3)
             // Key light landing on the dish's far (lower-right) wall.
             Circle()
@@ -302,7 +307,7 @@ struct CausticShutterSeal: View {
             Circle().strokeBorder(Color.black.opacity(0.85), lineWidth: 1).padding(-2)
             Circle().strokeBorder(CausticSurfaceMaterial.ironSpec.opacity(0.22), lineWidth: 0.6).padding(-3.2)
         }
-        .frame(width: Self.dimple, height: Self.dimple)
+        .frame(width: raised ? Self.barDimple : Self.dimple, height: raised ? Self.barDimple : Self.dimple)
         .scaleEffect(held ? 0.96 : 1)
         .brightness(held ? -0.06 : 0)
         .contentShape(Circle().inset(by: -10))
@@ -315,17 +320,46 @@ struct CausticShutterSeal: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    /// Titanium rim across the top of the keyboard with a raised boss holding the seal.
+    /// One continuous machined dark-titanium bar across the full width, its
+    /// flat chamfer lip on top and its lower edge mating with the keyboard; the
+    /// seal is recessed flush into its right side. No boss, no rounded corners.
     private var rim: some View {
-        ZStack(alignment: .topLeading) {
-            CausticPart(kind: .box, shape: 0, bevel: 3, surface: .brushed, base: CausticSurfaceMaterial.titanium, tint: CausticSurfaceMaterial.ironSpec, grain: 0.5, seed: 14, specular: 0.5)
-                .frame(width: width, height: 8)
-                .position(x: width / 2, y: bottom - 4)
-            CausticPart(kind: .box, shape: 18, bevel: 4, surface: .brushed, base: CausticSurfaceMaterial.titanium, tint: CausticSurfaceMaterial.ironSpec, grain: 0.5, seed: 15, specular: 0.5)
-                .frame(width: 176, height: 62)
-                .position(x: width - 88, y: bottom - 31)
+        let h = Self.barHeight, top = bottom - h
+        return ZStack(alignment: .topLeading) {
+            // Soft contact shadow the bar casts up onto the chamber.
+            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                .frame(width: width, height: 14)
+                .position(x: width / 2, y: top - 7)
+            // Bar body: brushed dark titanium, square ends (shape 0), barely bevelled.
+            CausticPart(kind: .box, shape: 0, bevel: 1, surface: .brushed, base: Color(hex: 0x2B2C2F), tint: CausticSurfaceMaterial.ironSpec,
+                        grain: 0.55, seed: 14, specular: 0.35)
+                .frame(width: width, height: h)
+                .position(x: width / 2, y: top + h / 2)
+            Canvas { ctx, size in drawBar(&ctx, size: size) }
+                .frame(width: width, height: h)
+                .position(x: width / 2, y: top + h / 2)
         }
         .allowsHitTesting(false)
+    }
+
+    private func drawBar(_ ctx: inout GraphicsContext, size: CGSize) {
+        let w = size.width, h = size.height
+        let chamfer: CGFloat = 5
+        // Flat chamfer lip, full width: a lit arris, the angled face catching the
+        // key light from above, then a crisp dark break into the flat top.
+        ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: chamfer)),
+                 with: .linearGradient(Gradient(colors: [CausticSurfaceMaterial.ironSpec.opacity(0.42), Color(hex: 0x3A3B3E).opacity(0.9)]),
+                                       startPoint: .zero, endPoint: CGPoint(x: 0, y: chamfer)))
+        ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: 0.8)), with: .color(CausticSurfaceMaterial.ironSpec.opacity(0.6)))
+        ctx.fill(Path(CGRect(x: 0, y: chamfer, width: w, height: 0.8)), with: .color(.black.opacity(0.7)))
+        // Seam where the bar meets the keyboard: a dark parting line with a faint lower lip.
+        ctx.fill(Path(CGRect(x: 0, y: h - 1.2, width: w, height: 1.2)), with: .color(.black.opacity(0.85)))
+        ctx.fill(Path(CGRect(x: 0, y: h - 2.2, width: w, height: 0.6)), with: .color(CausticSurfaceMaterial.ironSpec.opacity(0.12)))
+        // Flush pocket on the right holding the seal: a fine etched outline sunk into the bar face.
+        let pocket = CGRect(x: w - 148, y: chamfer + 4, width: 140, height: h - chamfer - 10)
+        ctx.fill(Path(pocket), with: .color(.black.opacity(0.22)))
+        ctx.stroke(Path(pocket), with: .color(.black.opacity(0.8)), lineWidth: 0.8)
+        ctx.stroke(Path(pocket.offsetBy(dx: 0.6, dy: 0.7)), with: .color(CausticSurfaceMaterial.ironSpec.opacity(0.14)), lineWidth: 0.5)
     }
 
     private func drawGusset(_ ctx: inout GraphicsContext, size: CGSize) {

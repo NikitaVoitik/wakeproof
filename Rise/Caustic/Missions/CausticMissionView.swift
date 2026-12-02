@@ -338,6 +338,14 @@ struct CausticDawnGate: View {
                 gatePrism(lit: f)
                     .frame(width: prismW + 14, height: slotH + 40)
                     .position(x: gateX + prismW / 2, y: slot.midY)
+                    .overlay(alignment: .topLeading) {
+                        // Trapped dawn: before the gate moves, a thin concentrated hairline of
+                        // candle-amber leaks along the seam at the closed prism's left edge.
+                        dawnLeak(height: slot.height - 4)
+                            .position(x: gateX - 5, y: slot.midY)
+                            .opacity(1 - min(1, f * 4))
+                            .allowsHitTesting(false)
+                    }
                     // Global space: the prism moves under the finger, so local translation would feed back.
                     .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
                         .onChanged { v in
@@ -373,6 +381,27 @@ struct CausticDawnGate: View {
         .accessibilityHint("Slide the gate prism to the right to open the dawn beam")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onOpen() }
+    }
+
+    /// The hairline of warm light escaping past the closed gate prism.
+    private func dawnLeak(height: CGFloat) -> some View {
+        ZStack {
+            // Soft spill on the stone and brass either side of the seam.
+            Capsule().fill(CausticPalette.candle.opacity(0.5))
+                .frame(width: 8, height: height + 10)
+                .blur(radius: 5)
+            // Concentrated glow hugging the seam.
+            Capsule().fill(CausticPalette.candle.opacity(0.9))
+                .frame(width: 2.4, height: height)
+                .blur(radius: 1.4)
+            // The hot core: a single hairline, brightest at the slit's centre line.
+            Capsule().fill(LinearGradient(colors: [CausticSurfaceMaterial.moltenGold.opacity(0.25), CausticSurfaceMaterial.moltenGold,
+                                                   CausticSurfaceMaterial.moltenGold.opacity(0.25)],
+                                          startPoint: .top, endPoint: .bottom))
+                .frame(width: 0.9, height: height - 4)
+        }
+        .blendMode(.plusLighter)
+        .accessibilityHidden(true)
     }
 
     /// The brass housing the shutter blade retracts into.
