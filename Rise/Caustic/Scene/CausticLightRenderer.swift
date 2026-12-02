@@ -60,7 +60,7 @@ struct CausticLightRenderer {
                           alpha: a, maxWidth: max(30, room))
             }
             if p.ringing {
-                floorText(&d, "RINGING · TAP THE BEAM", .engraved, x: (p.x0 + p.x1) / 2, linear: lin + 28, points: 8,
+                floorText(&d, "RINGING · TAP THE BEAM", .engraved, x: (p.x0 + p.x1) / 2, linear: lin + p.height * 0.5 + 26, points: 8,
                           color: CausticLight.ember * 1.6, alpha: alpha, anchor: .center)
             }
         }
@@ -100,8 +100,9 @@ struct CausticLightRenderer {
     private func emptyState(_ d: inout CausticDrawList, alpha: Float) {
         guard layout.prisms.isEmpty, scene.embryo == nil else { return }
         let x = (layout.stringX[0] + layout.stringX[6]) / 2
-        floorText(&d, "HOLD STONE TO RAISE A GATE", .engraved, x: x, linear: 46, points: 8.5, color: CausticLight.brassLit * 0.8,
-                  alpha: alpha, anchor: .center)
+        // Projected just above the plane of the strings so they never cut through the words.
+        d.anamorphic("HOLD STONE TO RAISE A GATE", .engraved, at: layout.floor(x: x, linear: 46, lift: 16), a: V3(1, 0, 0),
+                     b: layout.tangent(linear: 46), points: 8.5, color: CausticLight.brassLit * 0.8, alpha: alpha, anchor: .center)
     }
 
     /// Engraved into the bottom titanium bevel, held above the Home Indicator.

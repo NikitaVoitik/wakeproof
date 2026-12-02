@@ -437,7 +437,7 @@ struct CausticZenithRenderer {
             let left = max(0, min(1, e.until.timeIntervalSince(now) / 3))
             let bob = sin(now.timeIntervalSinceReferenceDate * 3) * 1.5
             let c = V3(base.x, base.y, layout.drumZ(y: base.y) + 14 + bob)
-            d.spark(c, size: 4.5, fire: CausticLight.ember * 1.2 + CausticLight.amber * 0.4, intensity: Float(0.6 + 0.6 * left),
+            d.spark(c, size: 8, fire: CausticLight.ember * 1.2 + CausticLight.amber * 0.4, intensity: Float(0.6 + 0.6 * left),
                     alpha: Float(left), spin: now.timeIntervalSinceReferenceDate)
             d.lights.append(.init(position: c.f, radius: 30, color: CausticLight.ember * Float(0.25 * left)))
             // Faint motes rising off the spark.
