@@ -47,7 +47,7 @@ final class WakePlannerTests: XCTestCase {
     func testFreshSessionBackups() throws {
         let s = try XCTUnwrap(WakePlanner.freshSession(for: config(backups: 3, interval: 2), after: date(2026, 12, 2, 1, 0), calendar: calendar))
         XCTAssertEqual(s.occurrence, date(2026, 12, 2, 7, 0))
-        XCTAssertEqual(s.backupDates, [date(2026, 12, 2, 7, 2), date(2026, 12, 2, 7, 4), date(2026, 12, 2, 7, 6)])
+        XCTAssertEqual((0..<3).map(s.backupDate), [date(2026, 12, 2, 7, 2), date(2026, 12, 2, 7, 4), date(2026, 12, 2, 7, 6)])
         XCTAssertEqual(s.end, date(2026, 12, 2, 7, 6))
     }
 
@@ -85,17 +85,14 @@ final class WakePlannerTests: XCTestCase {
         XCTAssertNil(WakePlanner.plan(config: c, existing: nil, now: date(2026, 12, 2, 1, 0), calendar: calendar))
     }
 
-    func testDeferForMissionPushesBackupsAndKeepsMinimum() throws {
+    func testNothingMovesThePlacedBackups() throws {
+        // Opening the mission, solving layers and reopening keep every appointment.
         let c = config(backups: 10)
         let s = try XCTUnwrap(WakePlanner.freshSession(for: c, after: date(2026, 12, 2, 1, 0), calendar: calendar))
-        let now = date(2026, 12, 2, 7, 3, 30) // backups at 07:01..07:03 already rang
-        let d = WakePlanner.deferForMission(s, now: now)
-        XCTAssertEqual(d.backupsStart, now.addingTimeInterval(WakePlanner.missionGrace))
-        XCTAssertEqual(d.count, 7)
-        XCTAssertTrue(d.isActive(at: now))
-
-        let nearlyDone = date(2026, 12, 2, 7, 9, 30) // only 07:10 left
-        XCTAssertEqual(WakePlanner.deferForMission(s, now: nearlyDone).count, WakePlanner.minimumBackupsDuringMission)
+        let now = date(2026, 12, 2, 7, 3, 30)
+        XCTAssertEqual(WakePlanner.plan(config: c, existing: s, now: now, calendar: calendar), s)
+        XCTAssertEqual(s.nextBackup(after: now), date(2026, 12, 2, 7, 4))
+        XCTAssertEqual(s.count, 10)
     }
 
     func testBackupIDsAreStableAndDistinct() {
@@ -120,11 +117,15 @@ final class WakePlannerTests: XCTestCase {
         let s = try XCTUnwrap(WakePlanner.freshSession(for: c, after: date(2026, 12, 2, 1, 0), calendar: calendar))
         XCTAssertNil(s.count)
         XCTAssertNil(s.remainingBackups(at: date(2026, 12, 2, 7, 30)))
-        // Still ringing an hour in.
-        XCTAssertTrue(s.isActive(at: date(2026, 12, 2, 8, 0)))
-        XCTAssertEqual(s.nextBackup(after: date(2026, 12, 2, 8, 0, 10)), date(2026, 12, 2, 8, 1))
-        // But a forgotten phone gives up eventually.
-        XCTAssertFalse(s.isActive(at: date(2026, 12, 2, 7, 0).addingTimeInterval(WakeSession.openEndedLimit + 120)))
+        // No hidden cutoff: the chain goes on as long as something is armed for it.
+        var armed = s
+        for i in 0..<200 { armed.armed[i] = s.backupDate(i) }
+        XCTAssertTrue(armed.isActive(at: date(2026, 12, 2, 9, 30)))
+        XCTAssertEqual(armed.nextBackup(after: date(2026, 12, 2, 8, 0, 10)), date(2026, 12, 2, 8, 1))
+        XCTAssertEqual(armed.nextBackup(after: date(2026, 12, 2, 12, 0, 10)), date(2026, 12, 2, 12, 1), "beyond four hours too")
+        // The real limit is what the system holds: once that runs out it goes quiet (still open).
+        XCTAssertFalse(armed.isActive(at: armed.armedThrough!.addingTimeInterval(120)))
+        XCTAssertTrue(armed.isUnfinished(at: armed.armedThrough!.addingTimeInterval(120)))
     }
 
     func testRollingWindowIsLimitedAndMovesOn() throws {
@@ -137,16 +138,6 @@ final class WakePlannerTests: XCTestCase {
         XCTAssertEqual(Set(later.values), [date(2026, 12, 2, 7, 6), date(2026, 12, 2, 7, 8), date(2026, 12, 2, 7, 10)])
         // IDs stay tied to the position in the chain, so a refill only adds the new tail.
         XCTAssertEqual(Set(early.keys).intersection(later.keys).count, 1)
-    }
-
-    func testDeferKeepsUntilDoneOpen() throws {
-        var c = config()
-        c.backupsUntilDone = true
-        let s = try XCTUnwrap(WakePlanner.freshSession(for: c, after: date(2026, 12, 2, 1, 0), calendar: calendar))
-        let now = date(2026, 12, 2, 7, 3, 30)
-        let d = WakePlanner.deferForMission(s, now: now)
-        XCTAssertNil(d.count)
-        XCTAssertEqual(d.nextBackup(after: now), now.addingTimeInterval(WakePlanner.missionGrace))
     }
 
     func testBudgetGivesEveryoneAFloorThenFillsTheSoonest() {
@@ -220,22 +211,6 @@ final class WakePlannerTests: XCTestCase {
     }
 
     // MARK: History bookkeeping
-
-    func testDeferralKeepsCountOfBackupsThatRang() throws {
-        var c = config()
-        c.backupsUntilDone = true
-        let s = try XCTUnwrap(WakePlanner.freshSession(for: c, after: date(2026, 12, 2, 1, 0), calendar: calendar))
-        let opened = date(2026, 12, 2, 7, 3, 30)          // 07:01, 07:02, 07:03 rang
-        let d = WakePlanner.deferForMission(s, now: opened)
-        XCTAssertEqual(d.rungBefore, 3)
-        XCTAssertEqual(d.startedAt, opened)
-        // Wander off; two more ring after the grace, then a second deferral keeps the first start.
-        let back = opened.addingTimeInterval(WakePlanner.missionGrace + 90)
-        XCTAssertEqual(d.totalRung(at: back), 5)
-        let d2 = WakePlanner.deferForMission(d, now: back)
-        XCTAssertEqual(d2.rungBefore, 5)
-        XCTAssertEqual(d2.startedAt, opened)
-    }
 
     func testOldSavedStateStillLoads() throws {
         let old = #"{"configs":[],"sessions":[],"scheduledMain":[],"scheduledBackups":[]}"#

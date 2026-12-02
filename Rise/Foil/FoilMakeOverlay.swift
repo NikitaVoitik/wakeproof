@@ -17,6 +17,8 @@ struct FoilMakeOverlay: View {
     @State private var stripScroll: CGFloat = 0
     @State private var stripScrollBase: CGFloat?
     @State private var keyboardTop: CGFloat?
+    /// A leaf being carried: its tip follows the finger.
+    @State private var leafDrag: (day: Weekday, offset: CGSize)?
 
     var body: some View {
         if let draft = sheet.draft {
@@ -53,15 +55,19 @@ struct FoilMakeOverlay: View {
             // Leaves lie in the gap, their tips under the thumb, and slide under the faces:
             // never over the writing.
             wedge(a, part: .gap)
-            leaves(draft, a)
+            // Editing backups exposes a clear strip along the gap: the weekday leaves and the hour
+            // comb tuck away so every backup's clock inscription stands clear.
+            if !backupsOpen { leaves(draft, a) }
             wedge(a, part: .faces)
-            graduations(draft, a)
-            face(draft, a, next: next)
-            setEngraving(draft, a)
+            if !backupsOpen { graduations(draft, a) }
+            // While the piece peels, its inscription goes with it: the face no longer carries it.
+            face(draft, a, next: next).opacity(eraseDrag > 2 ? 0 : 1)
+            setEngraving(draft, a).opacity(eraseDrag > 2 ? 0 : 1)
             shim(draft, a)
-            discardTab
+            discardTab(a)
             datedEdge(draft)
-            lips(draft, a)
+            // The secondary lips step aside while the keyboard is up (the label is being typed).
+            if keyboardTop == nil { lips(draft, a) }
             if backupsOpen { accordion(draft, a) }
             if !draft.isNew { erase(draft, a) }
         }
@@ -182,36 +188,40 @@ struct FoilMakeOverlay: View {
         let resolved = draft.resolved(now: sheet.now)
         let dateText = (next ?? Date()).formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
         let up = opensUp(a)
-        var y = up ? a.y - 92 : a.y + 92
+        // The face's own room: it grows away from the held point (upward when it opens up), so the
+        // date, the complete recurrence and the label wrap without reaching the lips.
+        var edge = up ? a.y - 50 : a.y + 50
+        var growsUp = up
         // With the keyboard open the working text rides just above it.
-        if let kb = keyboardTop, y + 46 > kb - 8 { y = kb - 54 }
+        if let kb = keyboardTop, !up || edge > kb - 8 { edge = kb - 8; growsUp = true }
+        let room: CGFloat = 220
         return VStack(alignment: .leading, spacing: 3) {
             Text("\(dateText) · \(FoilText.time(draft.config.hour, draft.config.minute))")
                 .font(.foilMono(26, .light))
                 .engraved()
                 .contentTransition(.numericText())
                 .fixedSize()
-            HStack(spacing: 10) {
-                // The blank inscription on the face: type straight into the foil.
-                TextField("", text: Binding(get: { sheet.draft?.config.label ?? "" },
-                                            set: { v in sheet.updateDraft { $0.config.label = String(v.prefix(32)) } }),
-                          prompt: Text("label").foregroundStyle(FoilInk.boneFaint))
-                    .font(.foil(19, .regular))
-                    .foregroundStyle(FoilInk.amber)
-                    .focused($labelFocused)
-                    .submitLabel(.done)
-                    .frame(width: 180)
-                    .padding(.vertical, 3)
-                    .overlay(alignment: .bottom) { Rectangle().fill(FoilInk.boneFaint).frame(height: 0.5) }
-                    .accessibilityLabel("Label")
-                Text(FoilText.schedule(resolved, now: sheet.now))
-                    .font(.foil(13))
-                    .engraved(sheet.datePrompt ? FoilInk.amber : FoilInk.boneDim)
-                    .lineLimit(1).minimumScaleFactor(0.8)
-            }
+            // The blank inscription on the face: type straight into the foil.
+            TextField("", text: Binding(get: { sheet.draft?.config.label ?? "" },
+                                        set: { v in sheet.updateDraft { $0.config.label = String(v.prefix(32)) } }),
+                      prompt: Text("label").foregroundStyle(FoilInk.boneFaint))
+                .font(.foil(19, .regular))
+                .foregroundStyle(FoilInk.amber)
+                .focused($labelFocused)
+                .submitLabel(.done)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 3)
+                .overlay(alignment: .bottom) { Rectangle().fill(FoilInk.boneFaint).frame(height: 0.5) }
+                .accessibilityLabel("Label")
+            // The complete recurrence, on its own line, wrapping rather than ellipsized.
+            Text(FoilText.schedule(resolved, now: sheet.now))
+                .font(.foil(13))
+                .engraved(sheet.datePrompt ? FoilInk.amber : FoilInk.boneDim)
+                .fixedSize(horizontal: false, vertical: true)
             if sheet.datePrompt {
                 Text("Spent · choose its next date on the dated edge")
-                    .font(.foil(11)).engraved(FoilInk.amber).fixedSize()
+                    .font(.foil(11)).engraved(FoilInk.amber)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
@@ -219,13 +229,13 @@ struct FoilMakeOverlay: View {
             if keyboardTop != nil { RoundedRectangle(cornerRadius: 6).fill(FoilInk.violet.opacity(0.96)) }
         }
         .frame(width: sheet.datedEdge.minX - 24, alignment: .leading)
-        .position(x: 12 + (sheet.datedEdge.minX - 24) / 2, y: y)
+        .frame(height: room, alignment: growsUp ? .bottom : .top)
+        .position(x: 12 + (sheet.datedEdge.minX - 24) / 2, y: growsUp ? edge - room / 2 : edge + room / 2)
     }
 
     private func setEngraving(_ draft: FoilDraft, _ a: CGPoint) -> some View {
         // The original dent, now engraved: press it to seal. (The press itself is read
         // raw by the sheet so its final slip can be kept.)
-        let side: CGFloat = sheet.minutesOpen && a.x > size.width - 130 ? 1 : -1
         return VStack(spacing: 0) {
             Text("Set \(FoilText.time(draft.config.hour, draft.config.minute))")
                 .font(.foilMono(11, .bold)).tracking(0.6)
@@ -235,7 +245,7 @@ struct FoilMakeOverlay: View {
             }
         }
         .fixedSize()
-        .position(x: min(max(a.x + side * 66, 44), size.width - 44), y: a.y)
+        .position(sheet.setEngravingCenter(draft))
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Set \(FoilText.time(draft.config.hour, draft.config.minute))")
@@ -245,13 +255,19 @@ struct FoilMakeOverlay: View {
 
     // MARK: Discard
 
-    private var discardTab: some View {
+    /// The perforation sits top-left, or low on the left when the hand and the face are up there.
+    private func discardTop(_ a: CGPoint) -> CGFloat {
+        a.y < sheet.safeTop + 300 ? lipsY(a) - 70 : sheet.safeTop + 30
+    }
+
+    private func discardTab(_ a: CGPoint) -> some View {
         let pull = discardPull
+        let top = discardTop(a)
         return ZStack(alignment: .topLeading) {
             // Torn edges that come apart as you pull.
             Path { p in
-                p.move(to: CGPoint(x: 0, y: sheet.safeTop + 30))
-                for i in 0..<8 { p.addLine(to: CGPoint(x: CGFloat(i) * 12 + 6, y: sheet.safeTop + 30 + (i % 2 == 0 ? 5 : -2) - pull * 0.3)) }
+                p.move(to: CGPoint(x: 0, y: top))
+                for i in 0..<8 { p.addLine(to: CGPoint(x: CGFloat(i) * 12 + 6, y: top + (i % 2 == 0 ? 5 : -2) - pull * 0.3)) }
             }
             .stroke(FoilInk.boneFaint, lineWidth: 0.8)
             Text("Discard")
@@ -259,7 +275,7 @@ struct FoilMakeOverlay: View {
                 .engraved(pull > 50 ? FoilInk.cut : FoilInk.boneDim)
                 .padding(10)
                 .contentShape(.rect)
-                .offset(x: 14 - pull * 0.6, y: sheet.safeTop + 34 - pull * 0.3)
+                .offset(x: 14 - pull * 0.6, y: top + 4 - pull * 0.3)
                 .gesture(DragGesture(minimumDistance: 4)
                     .onChanged { v in discardPull = max(-v.translation.width, -v.translation.height, 0) }
                     .onEnded { _ in
@@ -346,20 +362,26 @@ struct FoilMakeOverlay: View {
                 let h = hinge(day)
                 // Selected leaves swing so their tips slide beneath the thumb, a few points apart;
                 // the others lie folded against the edge.
-                let j = CGFloat(wanted.firstIndex(of: day) ?? 0), n = CGFloat(max(wanted.count, 1))
-                // The tips end fanned in the open gap right beside the contact, slid under the thumb's edge.
-                let tip = on ? CGPoint(x: a.x + 30 + j * 9, y: a.y - 3 + (j - (n - 1) / 2) * 3)
-                             : CGPoint(x: h.x - 54, y: h.y + 4)
+                // Every selected leaf passes through the same dent: the tips meet in the contact.
+                let rest = on ? CGPoint(x: a.x + 2, y: a.y) : CGPoint(x: h.x - 54, y: h.y + 4)
+                // A carried leaf's tip follows the finger.
+                let drag = leafDrag?.day == day ? leafDrag!.offset : .zero
+                let tip = CGPoint(x: rest.x + drag.width, y: rest.y + drag.height)
                 if sheet.leavesOpen || on {
                     FoilLeaf(hinge: h, tip: tip, name: FoilText.weekdayShort(day), on: on)
                         .animation(.spring(response: 0.4, dampingFraction: 0.78), value: on)
                         .onTapGesture { toggle(day, !on) }
-                        .gesture(DragGesture(minimumDistance: 6).onEnded { v in
-                            let end = CGPoint(x: tip.x + v.translation.width, y: tip.y + v.translation.height)
-                            let nearAnchor = hypot(end.x - a.x, end.y - a.y) < 90
-                            if !on, nearAnchor { toggle(day, true) }
-                            if on, !nearAnchor { toggle(day, false) }
-                        })
+                        .gesture(DragGesture(minimumDistance: 6)
+                            .onChanged { v in leafDrag = (day, v.translation) }
+                            .onEnded { v in
+                                let end = CGPoint(x: rest.x + v.translation.width, y: rest.y + v.translation.height)
+                                let nearAnchor = hypot(end.x - a.x, end.y - a.y) < 90
+                                withAnimation(.spring(response: 0.4, dampingFraction: 0.78)) {
+                                    leafDrag = nil
+                                    if !on, nearAnchor { toggle(day, true) }
+                                    if on, !nearAnchor { toggle(day, false) }
+                                }
+                            })
                         .accessibilityElement()
                         .accessibilityLabel(FoilText.weekdayName(day))
                         .accessibilityValue(on ? "slid under the held point" : "folded against the edge")
@@ -388,7 +410,21 @@ struct FoilMakeOverlay: View {
         let x = min(max(restX + shimDrag, 10), a.x - 34)
         return ZStack(alignment: .topLeading) {
             if inserted {
-                // The slit of daylight under the lifted dent.
+                // The impression's lower lip, lifted off the glass by the plate: a lit rim with its
+                // own shadow, and daylight showing under it.
+                Path { p in
+                    p.move(to: CGPoint(x: a.x - 40, y: a.y + 16))
+                    p.addQuadCurve(to: CGPoint(x: a.x + 40, y: a.y + 16), control: CGPoint(x: a.x, y: a.y + 4))
+                    p.addQuadCurve(to: CGPoint(x: a.x - 40, y: a.y + 16), control: CGPoint(x: a.x, y: a.y + 10))
+                }
+                .fill(LinearGradient(colors: [FoilInk.violet, FoilInk.violetDeep], startPoint: .top, endPoint: .bottom))
+                .overlay(Path { p in
+                    p.move(to: CGPoint(x: a.x - 40, y: a.y + 16))
+                    p.addQuadCurve(to: CGPoint(x: a.x + 40, y: a.y + 16), control: CGPoint(x: a.x, y: a.y + 4))
+                }.stroke(FoilInk.bone.opacity(0.6), lineWidth: 0.8))
+                .shadow(color: .black.opacity(0.8), radius: 2, y: 2)
+                .allowsHitTesting(false)
+                // The slit of daylight under the lifted lip.
                 Capsule()
                     .fill(LinearGradient(colors: [FoilInk.daylight.opacity(0.0), FoilInk.daylight.opacity(0.95), FoilInk.daylight.opacity(0.0)],
                                          startPoint: .leading, endPoint: .trailing))
@@ -523,14 +559,15 @@ struct FoilMakeOverlay: View {
                     }
                 }
             }
-            // The second impression, pulled straight out of the main one.
+            // The second impression, pulled straight out of the main one: with no backups it sits as
+            // a rim on the dent itself (the dent's centre still seals), and the pull starts there.
             Circle()
                 .strokeBorder(FoilInk.bone.opacity(0.8), lineWidth: 1.2)
-                .background(Circle().fill(FoilInk.violetDeep))
-                .frame(width: 20, height: 20)
-                .padding(12)
-                .contentShape(Circle())
-                .position(x: interval.map { x(CGFloat($0)) } ?? a.x + s * 22, y: a.y)
+                .background(Circle().fill(interval == nil ? Color.clear : FoilInk.violetDeep))
+                .frame(width: interval == nil ? 46 : 20, height: interval == nil ? 46 : 20)
+                .padding(interval == nil ? 4 : 12)
+                .contentShape(interval == nil ? AnyShape(FoilAnnulus(inner: 0.42)) : AnyShape(Circle()), eoFill: interval == nil)
+                .position(x: interval.map { x(CGFloat($0)) } ?? a.x, y: a.y)
                 .gesture(DragGesture(minimumDistance: 1)
                     .onChanged { v in
                         let base = CGFloat(state.interval ?? 0) * k
@@ -730,38 +767,100 @@ struct FoilRidgePiece: View {
     let label: String
     var curl: CGFloat = 0
     var body: some View {
-        HStack(spacing: 6) {
-            Text(time).font(.foilMono(13, .semibold))
-            Text(label).font(.foil(12, .medium))
-        }
-        .engraved(FoilInk.bone)
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background {
-            Capsule().fill(LinearGradient(colors: [Color(red: 0.30, green: 0.26, blue: 0.36), FoilInk.violet], startPoint: .top, endPoint: .bottom))
-                .overlay(Capsule().strokeBorder(FoilInk.bone.opacity(0.3), lineWidth: 0.6))
-                .shadow(color: .black.opacity(0.7), radius: 4 + curl * 6, x: 0, y: 2 + curl * 6)
-        }
-        .rotation3DEffect(.degrees(Double(curl) * 28), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.6)
-        .fixedSize()
+        // The inscribed piece itself, torn out of the sheet along its own outline: its dent's
+        // wrinkles on the left, its inscription beside them.
+        FoilPieceFace(time: time, label: label, negative: false)
+            .background {
+                FoilPieceShape()
+                    .fill(LinearGradient(colors: [Color(red: 0.31, green: 0.27, blue: 0.37), FoilInk.violet], startPoint: .top, endPoint: .bottom))
+                    .overlay(FoilPieceShape().stroke(FoilInk.bone.opacity(0.32), lineWidth: 0.7))
+                    .shadow(color: .black.opacity(0.7), radius: 3 + curl * 8, x: 0, y: 2 + curl * 8)
+            }
+            .rotation3DEffect(.degrees(Double(curl) * 32), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.6)
+            .fixedSize()
     }
 }
 
-/// The matching void: a ridge-shaped hole in the sheet showing the carbon beneath.
+/// The piece's exact negative left in the sheet: the same outline cut through to the carbon,
+/// its wrinkles reversed (grooves where the piece has ridges).
 struct FoilVoid: View {
     let label: String
     let time: String
     var body: some View {
-        HStack(spacing: 6) {
-            Text(time).font(.foilMono(13, .semibold))
-            Text(label).font(.foil(12, .medium))
+        FoilPieceFace(time: time, label: label, negative: true)
+            .background {
+                FoilPieceShape().fill(FoilInk.night)
+                    .overlay(FoilPieceShape().stroke(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.35)], startPoint: .top, endPoint: .bottom), lineWidth: 1.2))
+                    .shadow(color: .black, radius: 3, x: 0, y: -1)
+            }
+            .fixedSize()
+    }
+}
+
+/// What the piece carries, laid out identically on the piece and on its negative.
+private struct FoilPieceFace: View {
+    let time: String
+    let label: String
+    let negative: Bool
+    var body: some View {
+        HStack(spacing: 8) {
+            FoilWrinkles(negative: negative).frame(width: 30, height: 30)
+            HStack(spacing: 6) {
+                Text(time).font(.foilMono(13, .semibold))
+                Text(label).font(.foil(12, .medium))
+            }
+            .engraved(FoilInk.bone)
+            .opacity(negative ? 0 : 1)
         }
-        .hidden()
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background {
-            Capsule().fill(FoilInk.night)
-                .overlay(Capsule().strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.35)], startPoint: .top, endPoint: .bottom), lineWidth: 1.2))
-                .shadow(color: .black, radius: 3, x: 0, y: -1)
+        .padding(.leading, 8).padding(.trailing, 16).padding(.vertical, 6)
+    }
+}
+
+/// The dent's wrinkle pattern: concentric, slightly skidded ridges (grooves on the negative).
+private struct FoilWrinkles: View {
+    let negative: Bool
+    var body: some View {
+        Canvas { g, size in
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            for k in 1...5 {
+                let r = CGFloat(k) * 2.8
+                let rect = CGRect(x: c.x - r + CGFloat(k) * 0.4, y: c.y - r * 1.15, width: r * 2, height: r * 2.3)
+                g.stroke(Path(ellipseIn: rect), with: .color(negative ? .black.opacity(0.8) : FoilInk.bone.opacity(0.45)), lineWidth: 0.9)
+                g.stroke(Path(ellipseIn: rect.offsetBy(dx: 0, dy: negative ? -0.7 : 0.7)),
+                         with: .color(negative ? FoilInk.bone.opacity(0.25) : .black.opacity(0.5)), lineWidth: 0.6)
+            }
         }
-        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
+/// The outline the piece tears along: a slightly irregular foil chip.
+struct FoilPieceShape: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX + 10, y: r.minY + 1))
+        p.addLine(to: CGPoint(x: r.midX - 8, y: r.minY))
+        p.addLine(to: CGPoint(x: r.midX + 4, y: r.minY + 2.5))
+        p.addLine(to: CGPoint(x: r.maxX - 9, y: r.minY + 0.5))
+        p.addQuadCurve(to: CGPoint(x: r.maxX - 1, y: r.midY + 2), control: CGPoint(x: r.maxX + 1, y: r.minY + 3))
+        p.addLine(to: CGPoint(x: r.maxX - 4, y: r.maxY - 2))
+        p.addLine(to: CGPoint(x: r.midX + 10, y: r.maxY))
+        p.addLine(to: CGPoint(x: r.midX - 2, y: r.maxY - 2.5))
+        p.addLine(to: CGPoint(x: r.minX + 6, y: r.maxY - 0.5))
+        p.addQuadCurve(to: CGPoint(x: r.minX + 10, y: r.minY + 1), control: CGPoint(x: r.minX - 3, y: r.midY))
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// A ring: the outer circle less an inner one (`inner` as a fraction of the radius), for a grip
+/// that leaves the centre it surrounds pressable.
+struct FoilAnnulus: Shape {
+    var inner: CGFloat
+    func path(in rect: CGRect) -> Path {
+        var p = Path(ellipseIn: rect)
+        let r = rect.insetBy(dx: rect.width * (1 - inner) / 2, dy: rect.height * (1 - inner) / 2)
+        p.addEllipse(in: r)
+        return p
     }
 }

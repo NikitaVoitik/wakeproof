@@ -44,6 +44,19 @@ private struct Spring {
 @Observable
 final class FoilStage {
     private(set) var pose = FoilPose()
+    /// A material point held under a pixel (the planted thumb, the pressed contact): while set, every
+    /// frame's pan is solved so it lands exactly there through roll, slide and zoom.
+    var pin: FoilPin? {
+        didSet {
+            guard pin != oldValue else { return }
+            if pin == nil {
+                // Released: the pan carries on from where the pin held it, then settles.
+                springs[4].value = pose.pan.width; springs[5].value = pose.pan.height
+                start()
+            }
+            pose = pinned(read()); tick &+= 1; redraw()
+        }
+    }
     private(set) var layout = FoilLayout(size: .zero)
     /// Bumped on every rendered frame that moved the pose (for overlays that need it).
     private(set) var tick = 0
@@ -101,6 +114,13 @@ final class FoilStage {
         return p
     }
 
+    private func pinned(_ p: FoilPose) -> FoilPose {
+        guard let pin, layout.size.width > 0 else { return p }
+        var q = p
+        q.pan = p.panPinning(pin.material.position(atFan: p.fan), to: pin.pixel, layout: layout)
+        return q
+    }
+
     /// Moves the pose with the finger: no lag, no spring.
     func set(_ change: (inout FoilPose) -> Void) {
         var p = read()
@@ -109,7 +129,7 @@ final class FoilStage {
         springs[0].set(p.turn); springs[1].set(p.pitch); springs[2].set(p.slide); springs[3].set(p.scale)
         springs[4].set(p.pan.width); springs[5].set(p.pan.height)
         springs[6].set(p.fan); springs[7].set(p.anchorZ)
-        pose = read()
+        pose = pinned(read())
         tick &+= 1
         redraw()
     }
@@ -165,7 +185,7 @@ final class FoilStage {
             for _ in 0..<2 { springs[i].step(dt / 2, response: response) }
             if springs[i].settled { springs[i].snap() } else { allSettled = false }
         }
-        pose = read()
+        pose = pinned(read())
         tick &+= 1
         redraw()
         if allSettled && now >= animateUntil {
@@ -187,7 +207,13 @@ final class FoilStage {
     }
 
     func pick(_ point: CGPoint, completion: @escaping (UInt32) -> Void) {
-        guard let view, let renderer else { completion(0); return }
+        pickMaterial(point) { completion($0.ident) }
+    }
+
+    /// The object and the material point of the visible triangle under `point`.
+    func pickMaterial(_ point: CGPoint, completion: @escaping (FoilPick) -> Void) {
+        // Always delivered after the caller has recorded the touch, like a GPU readback.
+        guard let view, let renderer else { DispatchQueue.main.async { completion(FoilPick(ident: 0, material: nil)) }; return }
         renderer.pick(point, in: view, completion: completion)
     }
 }

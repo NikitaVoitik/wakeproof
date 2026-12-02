@@ -164,7 +164,7 @@ struct FoilHistoryView: View {
 
     /// Where only a count was kept, the count is shown (no positions are invented).
     private var countLabels: some View {
-        ForEach(traces.filter { $0.record.marks == nil && $0.record.backupsRung > 0 }) { t in
+        ForEach(traces.filter { ($0.record.marks ?? []).isEmpty && $0.record.backupsRung > 0 }) { t in
             let e = end(t.record) ?? 0
             Text("\(t.record.backupsRung)×").font(.foilMono(10, .semibold)).engraved(FoilInk.boneDim)
                 .position(x: point(t, e / 2).x + 14, y: point(t, e / 2).y)
@@ -218,11 +218,13 @@ struct FoilHistoryView: View {
             // The wake-up check, only where it was recorded.
             if r.check == .passed, let at = offset(r, .checkPassed) {
                 let p = point(t, at)
-                // Two pressure marks: both impressions kept.
-                g.fill(Path(ellipseIn: CGRect(x: p.x - 8, y: p.y - 6, width: 9, height: 12)), with: .color(FoilInk.night))
-                g.fill(Path(ellipseIn: CGRect(x: p.x - 1, y: p.y - 7, width: 9, height: 12)), with: .color(FoilInk.night))
-                g.stroke(Path(ellipseIn: CGRect(x: p.x - 8, y: p.y - 6, width: 9, height: 12)), with: .color(FoilInk.bone.opacity(0.35)), lineWidth: 0.8)
-                g.stroke(Path(ellipseIn: CGRect(x: p.x - 1, y: p.y - 7, width: 9, height: 12)), with: .color(FoilInk.bone.opacity(0.35)), lineWidth: 0.8)
+                // The paired print, drawn from the saved contacts: last night's (the alarm's own
+                // sealing press) and this morning's confirming touch. A contact that wasn't saved
+                // stays an open outline rather than an invented print.
+                let evening = store.config(id: r.configID)?.touchPrint
+                let morning = marks.first { $0.kind == .checkPassed }?.print
+                Self.drawPrint(g, evening, center: CGPoint(x: p.x - 5, y: p.y), color: FoilInk.bone.opacity(0.5))
+                Self.drawPrint(g, morning, center: CGPoint(x: p.x + 6, y: p.y - 1), color: FoilInk.bone.opacity(0.75))
                 groove(g, Path { q in q.move(to: point(t, e)); q.addLine(to: p) }, width: 1.6, dash: [2, 3])
             } else if r.check == .missed, let missed = offset(r, .checkMissed) {
                 let p = point(t, missed)
@@ -245,15 +247,46 @@ struct FoilHistoryView: View {
         }
     }
 
+    /// A saved contact drawn small: its path (position over time) inside a fingertip outline sized
+    /// from its own radius; absent, an open dashed outline.
+    static func drawPrint(_ g: GraphicsContext, _ print: TouchPrint?, center c: CGPoint, color: Color) {
+        let box: CGFloat = 12
+        guard let print, !print.samples.isEmpty else {
+            g.stroke(Path(ellipseIn: CGRect(x: c.x - 4.5, y: c.y - 6, width: 9, height: 12)), with: .color(color.opacity(0.6)),
+                     style: StrokeStyle(lineWidth: 0.7, dash: [1.5, 1.5]))
+            return
+        }
+        let xs = print.samples.map(\.x), ys = print.samples.map(\.y)
+        let span = max((xs.max()! - xs.min()!), (ys.max()! - ys.min()!), 1e-4)
+        let mx = (xs.max()! + xs.min()!) / 2, my = (ys.max()! + ys.min()!) / 2
+        let k = min(Double(box) * 0.6 / span, 900)
+        let r = CGFloat(min(max((print.samples.map(\.radius).max() ?? 20) / 3.2, 4), 8))
+        g.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r * 1.3, width: r * 2, height: r * 2.6)), with: .color(FoilInk.night))
+        g.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r * 1.3, width: r * 2, height: r * 2.6)), with: .color(color), lineWidth: 0.8)
+        var path = Path()
+        for (i, s) in print.samples.enumerated() {
+            let q = CGPoint(x: c.x + CGFloat((s.x - mx) * k), y: c.y + CGFloat((s.y - my) * k))
+            if i == 0 { path.move(to: q) } else { path.addLine(to: q) }
+        }
+        g.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.1, lineCap: .round, lineJoin: .round))
+    }
+
     private func select(at p: CGPoint) {
         var best: (Pick, CGFloat)?
-        func consider(_ pick: Pick, _ q: CGPoint, _ radius: CGFloat) {
+        /// `priority` points are taken off the distance: a straight emergency cut wins over an
+        /// endpoint at the same place.
+        func consider(_ pick: Pick, _ q: CGPoint, _ radius: CGFloat, priority: CGFloat = 0) {
             let d = hypot(p.x - q.x, p.y - q.y)
-            if d < radius, d < (best?.1 ?? .infinity) { best = (pick, d) }
+            if d < radius, d - priority < (best?.1 ?? .infinity) { best = (pick, d - priority) }
         }
         for t in traces {
             let r = t.record
-            guard let e = end(r) else { continue }
+            guard let e = end(r) else {
+                // A record that kept only a count (`14×`): its date mark and count are selectable.
+                consider(.trace(r.id), point(t, 0), 22)
+                consider(.trace(r.id), CGPoint(x: point(t, 0).x + 14, y: point(t, 0).y), 22)
+                continue
+            }
             // Marks first (they win over the trace they sit on).
             consider(.endpoint(r.id), point(t, e), 18)
             for (i, at) in backupTimes(r).enumerated() { consider(.backup(r.id, i), point(t, at), 14) }
@@ -263,7 +296,7 @@ struct FoilHistoryView: View {
                 consider(.restart(r.id), point(t, (missed + restartEnd) / 2), 22)
                 consider(.restart(r.id), point(t, restartEnd), 16)
             }
-            if r.outcome == .escaped { consider(.emergency(r.id), point(t, offset(r, .emergency) ?? e), 18) }
+            if r.outcome == .escaped { consider(.emergency(r.id), point(t, offset(r, .emergency) ?? e), 22, priority: 12) }
             if best == nil || best!.1 > 10 {
                 let a = point(t, 0), b = point(t, e)
                 let yy = min(max(p.y, a.y), b.y)

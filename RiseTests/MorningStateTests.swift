@@ -62,12 +62,15 @@ final class MorningStateTests: XCTestCase {
         XCTAssertTrue(state.history.isEmpty, "not logged as unfinished while it can still be finished")
         let relaunched = try JSONDecoder().decode(PersistedState.self, from: JSONEncoder().encode(state))
         XCTAssertEqual(relaunched.morning(for: c.id, at: later)?.progress?.solved, 1)
-        // No more ringing: deferral leaves a silent chain alone.
+        // No more ringing.
         let silent = relaunched.unfinished[c.id]!
-        XCTAssertEqual(WakePlanner.deferForMission(silent, now: later), silent)
         XCTAssertTrue(WakePlanner.desiredBackups(configID: c.id, session: silent, now: later).isEmpty)
-        // A day later it's history.
-        state.settle(now: t0.addingTimeInterval(WakePlanner.unfinishedLimit + 1))
+        // No clock expiry: still there the next evening, with its chain and target.
+        state.settle(now: t0.addingTimeInterval(20 * 3600))
+        XCTAssertEqual(state.unfinished[c.id]?.progress?.solved, 1)
+        // Only the alarm's own next ring takes over (and logs it as unfinished).
+        state.sessions[c.id] = WakeSession(occurrence: t0.addingTimeInterval(86400), backupsStart: t0.addingTimeInterval(86400 + 180), count: 3, interval: 180)
+        state.settle(now: t0.addingTimeInterval(86400 + 10))
         XCTAssertNil(state.unfinished[c.id])
         XCTAssertEqual(state.history.last?.outcome, .unfinished)
     }
@@ -93,25 +96,10 @@ final class MorningStateTests: XCTestCase {
         XCTAssertEqual(restarted.attempt, 1)
         XCTAssertNil(restarted.progress, "mission one again")
         XCTAssertFalse(restarted.acceptsConfirmation(at: deadline.addingTimeInterval(5)), "confirmation is closed")
-        XCTAssertEqual(restarted.backupsStart, deadline)
+        XCTAssertEqual(restarted.occurrence, deadline)
+        XCTAssertEqual(restarted.backupsStart, deadline.addingTimeInterval(180), "a genuinely fresh plan")
         XCTAssertEqual(restarted.count, 3)
         XCTAssertTrue(restarted.isActive(at: deadline.addingTimeInterval(5)))
-    }
-
-    func testCheckDeadlineCannotCreep() {
-        let c = config(check: 8)
-        let check = WakePlanner.checkSession(for: c, completedAt: t0)!
-        let ringingCheck = check.occurrence.addingTimeInterval(30)
-        let deferred = WakePlanner.deferForMission(check, now: ringingCheck)
-        XCTAssertEqual(deferred.backupsStart, check.backupsStart)
-        XCTAssertFalse(deferred.acceptsConfirmation(at: check.backupsStart.addingTimeInterval(1)))
-    }
-
-    func testGraceDeferralIsKeptForRingingChains() {
-        // Owner-approved behaviour: opening the mission pushes the next backup ~2 minutes out.
-        let s = ringing(config())
-        let opened = t0.addingTimeInterval(200)
-        XCTAssertEqual(WakePlanner.deferForMission(s, now: opened).backupsStart, opened.addingTimeInterval(WakePlanner.missionGrace))
     }
 
     func testOlderStateWithoutNewFieldsLoads() throws {

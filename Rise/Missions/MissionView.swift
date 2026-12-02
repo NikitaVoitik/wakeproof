@@ -114,7 +114,7 @@ struct MissionView: View {
     private func countdown(session: WakeSession) -> some View {
         let now = Date()
         if let next = session.nextBackup(after: now) {
-            let window = pending.isCheck ? WakePlanner.checkWindow : WakePlanner.missionGrace
+            let window = pending.isCheck ? WakePlanner.checkWindow : session.interval
             let start = min(next.addingTimeInterval(-window), now)
             VStack(alignment: .leading, spacing: 8) {
                 GraceBar(start: start, end: next, light: (config?.dawn ?? .at(minutes: 420)).dimmed(0.8),

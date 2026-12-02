@@ -2,9 +2,9 @@
 import AppIntents
 import Foundation
 
-/// Runs when you tap Stop on the system alarm. iOS launches the app briefly in the
-/// background for this (no background mode needed), so we can re-arm the next
-/// morning even if the app is never opened.
+/// Runs when you tap Stop on the system alarm. It only stops that alarm and notes that it
+/// rang: no scheduling happens here. Every appointment of the morning was handed to
+/// AlarmKit in advance, and Rise reconciles the rest when it is next in the foreground.
 struct StopAlarmIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Stop Alarm"
     static let isDiscoverable = false
@@ -19,14 +19,14 @@ struct StopAlarmIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         if let id = UUID(uuidString: alarmID) {
             try? AlarmManager.shared.stop(id: id)
+            AlarmScheduler.noteRing(alarmID: id)
         }
-        await AlarmScheduler.sync()
         return .result()
     }
 }
 
-/// The "Mission" button on the alarm: silences it, opens the app on the mission,
-/// and pushes the backups out a little so they don't ring mid-mission.
+/// The "Mission" button on the alarm: silences it and opens the app on the mission. The
+/// remaining backups keep the appointments they were placed at.
 struct StartMissionIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Start Wake-up Mission"
     static let isDiscoverable = false
@@ -52,8 +52,13 @@ struct StartMissionIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         if let id = UUID(uuidString: alarmID) {
             try? AlarmManager.shared.stop(id: id)
+            AlarmScheduler.noteRing(alarmID: id)
         }
-        AlarmScheduler.beginMission(configID: UUID(uuidString: configID))
+        if configID.hasPrefix("test:"), let test = UUID(uuidString: String(configID.dropFirst(5))) {
+            AlarmScheduler.beginTest(id: test)
+        } else {
+            AlarmScheduler.beginMission(configID: UUID(uuidString: configID))
+        }
         return .result()
     }
 }

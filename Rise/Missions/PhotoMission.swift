@@ -37,6 +37,24 @@ enum PhotoStore {
         UIImage(contentsOfFile: imageURL(id).path)
     }
 
+    /// An independent copy of a reference (a test keeps its own, so editing the alarm meanwhile
+    /// can't take the photo out from under it). nil when the reference can't be read.
+    static func copy(_ id: String) -> String? {
+        let new = UUID().uuidString
+        do {
+            try FileManager.default.copyItem(at: imageURL(id), to: imageURL(new))
+            try FileManager.default.copyItem(at: printURL(id), to: printURL(new))
+        } catch {
+            delete(new)
+            return nil
+        }
+        return new
+    }
+
+    static func exists(_ id: String) -> Bool {
+        FileManager.default.fileExists(atPath: imageURL(id).path) && FileManager.default.fileExists(atPath: printURL(id).path)
+    }
+
     static func delete(_ id: String) {
         try? FileManager.default.removeItem(at: imageURL(id))
         try? FileManager.default.removeItem(at: printURL(id))

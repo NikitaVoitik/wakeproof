@@ -37,5 +37,17 @@ enum DebugScene {
 
     static var active: Bool { name != nil }
 
+    /// A numeric launch argument (debug builds only).
+    static func double(_ key: String) -> Double? {
+        #if DEBUG
+        // Negative means unset (the capture tool resets every key between scenes).
+        guard UserDefaults.standard.object(forKey: key) != nil else { return nil }
+        let v = UserDefaults.standard.double(forKey: key)
+        return v < 0 ? nil : v
+        #else
+        return nil
+        #endif
+    }
+
     static func `is`(_ scene: String) -> Bool { name == scene }
 }

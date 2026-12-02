@@ -15,6 +15,20 @@ enum FoilDebug {
             case "foil-edge":
                 sheet.stage.set { $0.anchor = CGPoint(x: size.width * 0.5, y: size.height * 0.45) }
                 sheet.settleEdge()
+            case "foil-roll":
+                // Frozen part-way through the edge roll (the two-finger gesture can't be driven).
+                sheet.stage.set { $0.anchor = CGPoint(x: size.width * 0.5, y: size.height * 0.45) }
+                sheet.freezeRoll(DebugScene.double("RiseRoll") ?? 0.45)
+            case "foil-roll-planted":
+                // An off-centre thumb planted, the second finger part-way through the roll.
+                sheet.freezePlantedRoll(thumb: CGPoint(x: size.width * 0.27, y: size.height * 0.56), DebugScene.double("RiseRoll") ?? 0.6)
+            case "foil-pin-minutes":
+                // An off-centre thumb holding the contact while the hour is open, three detents down.
+                let thumb = CGPoint(x: size.width * 0.2, y: size.height * 0.36)
+                sheet.startMaking(at: thumb, isNew: true)
+                sheet.minutesOpen = true
+                sheet.nudge(3)
+                sheet.shownTouches = [thumb]
             case "foil-splay":
                 if let first { sheet.splayFinger = sheet.stage.screen(sheet.dentPoint(first)); sheet.touchedID = first.id }
                 sheet.stage.redraw()
@@ -31,13 +45,18 @@ enum FoilDebug {
                     sheet.leavesOpen = true
                     sheet.updateDraft { $0.config.weekdays = [.monday, .wednesday, .friday]; $0.config.label = "First train" }
                 }
-            case "foil-edit", "foil-off", "foil-loose", "foil-chain", "foil-sample", "foil-peel", "foil-label", "foil-insert":
+            case "foil-edit", "foil-off", "foil-loose", "foil-chain", "foil-sample", "foil-peel", "foil-label", "foil-insert", "foil-chain-photo", "foil-chain-open":
                 guard let first else { return }
                 sheet.edit(first)
                 try? await Task.sleep(for: .milliseconds(500))
                 if scene == "foil-off" { sheet.setShim(true) }
                 if scene == "foil-loose" { sheet.erase() }
-                if scene == "foil-chain" || scene == "foil-sample" || scene == "foil-insert" { sheet.openChain() }
+                if scene == "foil-chain-photo" {
+                    sheet.updateDraft { d in
+                        if !d.config.missions.contains(where: { $0.kind == .photo }) { d.config.missions.append(MissionStep(kind: .photo)) }
+                    }
+                }
+                if ["foil-chain", "foil-sample", "foil-insert", "foil-chain-photo", "foil-chain-open"].contains(scene) { sheet.openChain() }
             case "foil-spent":
                 guard var c = store.configs.last else { return }
                 c.weekdays = []

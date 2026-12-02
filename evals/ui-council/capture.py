@@ -158,8 +158,16 @@ def foil_state(session=None, hist=None, mission=None, chain=None, check=8, photo
 
 def foil_ringing():
     n = now()
-    return foil_state(dict(occurrence=n - 400, backupsStart=n + 100, interval=180, count=3, completed=False, rungBefore=2,
-                           rungTimes=[n - 220, n - 40]))
+    return foil_state(dict(occurrence=n - 400, backupsStart=n - 220, interval=180, count=3, completed=False,
+                           armed={str(i): n - 220 + 180 * i for i in range(3)}, observed={"0": n - 220, "1": n - 40}))
+
+
+def foil_ringing_chain(solved):
+    n = now()
+    chain = [dict(kind="math", difficulty="normal"), dict(kind="typing", difficulty="normal"), dict(kind="none", difficulty="easy")]
+    return foil_state(dict(occurrence=n - 400, backupsStart=n - 220, interval=180, count=3, completed=False,
+                           armed={str(i): n - 220 + 180 * i for i in range(3)}, observed={"0": n - 220},
+                           progress=dict(solved=solved)), chain=chain)
 
 
 def foil_check(ringing):
@@ -179,7 +187,9 @@ def foil_history():
                      dict(kind="checkRang", at=h[2]["ringAt"] + 1260 + 600), dict(kind="checkMissed", at=h[2]["ringAt"] + 1260 + 720),
                      dict(kind="restartDone", at=h[2]["ringAt"] + 1260 + 1100)]
     h[6]["marks"] = [dict(kind="backup", at=h[6]["ringAt"] + 180), dict(kind="checkRang", at=h[6]["ringAt"] + 260 + 480),
-                     dict(kind="checkPassed", at=h[6]["ringAt"] + 260 + 540)]
+                     dict(kind="checkPassed", at=h[6]["ringAt"] + 260 + 540,
+                          print=dict(samples=[dict(x=0.52, y=0.61, radius=23, t=0), dict(x=0.526, y=0.607, radius=24, t=0.08),
+                                              dict(x=0.534, y=0.6, radius=22, t=0.2), dict(x=0.538, y=0.594, radius=17, t=0.31)]))]
     # A second alarm on the same date branches from the same mark.
     extra = dict(h[6]); extra["id"] = "00000000-0000-4000-8000-0000000000aa"; extra["configID"] = B; extra["label"] = "Bins out"
     extra["ringAt"] = h[6]["ringAt"] + 1800; extra["startedAt"] = extra["ringAt"] + 30; extra["doneAt"] = extra["ringAt"] + 150
@@ -191,8 +201,9 @@ def foil_history():
 def foil_mission(kind, diff="normal", step=None, photo=None):
     n = now()
     chain = [dict(kind=kind, difficulty=diff, **(step or {}))]
-    return foil_state(dict(occurrence=n - 300, backupsStart=n + 112, interval=180, count=3, completed=False, rungBefore=2,
-                           rungTimes=[n - 120, n - 10]), chain=chain, photo=photo)
+    return foil_state(dict(occurrence=n - 300, backupsStart=n - 190, interval=180, count=3, completed=False,
+                           armed={str(i): n - 190 + 180 * i for i in range(3)}, observed={"0": n - 190, "1": n - 10}),
+                      chain=chain, photo=photo)
 
 
 FOIL = {"RiseScene": "foil"}
@@ -202,6 +213,9 @@ FOIL_SCENES = [
     ("foil-denied", "Not allowed to ring, said on the sheet", lambda: foil_state(), {"RiseFakeAuthorized": False}, [], 1.8, "dark"),
     ("foil-home", "Face-on: next alarm", lambda: foil_state(), {}, [], 1.5, "dark"),
     ("foil-edge", "Edge-on week", lambda: foil_state(), {"RiseScene": "foil-edge"}, [], 2.2, "dark"),
+    ("foil-roll", "Mid-roll: the week fanning at an intermediate angle", lambda: foil_state(), {"RiseScene": "foil-roll"}, [], 1.8, "dark"),
+    ("foil-roll-planted", "Mid-gesture: off-centre thumb planted, roll at 0.6; the thumb's material point stays under it", lambda: foil_state(), {"RiseScene": "foil-roll-planted"}, [], 1.8, "dark"),
+    ("foil-pin-minutes", "Mid-gesture: off-centre thumb, hour open, three minute detents; the contact stays under the thumb", lambda: foil_state(), {"RiseScene": "foil-pin-minutes"}, [], 1.8, "dark"),
     ("foil-splay", "Coincident folds fanned apart", lambda: foil_state(), {"RiseScene": "foil-splay"}, [], 2.2, "dark"),
     ("foil-ridge", "Touched ridge readout", lambda: foil_state(), {"RiseScene": "foil-ridge"}, [], 1.5, "dark"),
     ("foil-scrub", "Scrubbing the dated edge", lambda: foil_state(), {"RiseScene": "foil-scrub"}, [], 1.5, "dark"),
@@ -217,6 +231,8 @@ FOIL_SCENES = [
     ("foil-chain", "Inside the contact: mission chain", lambda: foil_state(), {"RiseScene": "foil-chain"}, [], 2.2, "dark"),
     ("foil-sample", "Plate sample demonstrating", lambda: foil_state(), {"RiseScene": "foil-sample"}, [], 2.2, "dark"),
     ("foil-insert", "Inside the contact: an impression carried to its insertion point", lambda: foil_state(), {"RiseScene": "foil-insert"}, [], 2.4, "dark"),
+    ("foil-chain-open", "Passing through the contact's crease into the gap (frozen part-way)", lambda: foil_state(), {"RiseScene": "foil-chain-open"}, [], 2.0, "dark"),
+    ("foil-chain-photo", "Photo layer looking out through its own opening (capture in place)", lambda: foil_state(), {"RiseScene": "foil-chain-photo", "RiseFakeCamera": True}, [], 2.4, "dark"),
     ("foil-nap", "Nap corner pulled", lambda: foil_state(), {"RiseScene": "foil-nap"}, [], 1.5, "dark"),
     ("foil-test", "Test in 10 s", lambda: foil_state(), {"RiseScene": "foil-test"}, [], 1.5, "dark"),
     ("foil-crease", "Turned away: Missions unfinished", foil_ringing, {"RiseScene": "foil-crease"}, [], 1.5, "dark"),
@@ -239,7 +255,10 @@ FOIL_SCENES = [
                          ("order", "hard", None, None), ("photo", "normal", None, "debug"), ("scan", "normal", None, None),
                          ("none", "normal", None, None)]
 ] + [
-    ("foil-meet", "Finishing: the two surfaces meet", foil_ringing, {"RiseScene": "finale", "RiseHeld": True}, [], 2.0, "dark"),
+    ("foil-meet", "Finishing: the two surfaces meet (lips touching, the beat)", foil_ringing, {"RiseScene": "finale", "RiseHeld": True}, [], 2.0, "dark"),
+    ("foil-meet-closing", "Finishing: the last release, the gap closing (0.15 s after it)", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.15}, [], 2.0, "dark"),
+    ("foil-meet-gap", "Mid-morning: one of three layers solved, the opposing faces and the gap still open", lambda: foil_ringing_chain(1), {"RiseScene": "mission", "RiseChainStep": 1}, [], 2.2, "dark"),
+    ("foil-meet-after", "After the beat: today's deformation removed, the next impression held", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6}, [], 2.0, "dark"),
 ]
 
 VARIANTS = {
@@ -290,7 +309,7 @@ class Device:
 
 
 def base_values(scene_state, extra):
-    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False,
+    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False, "RiseBeat": -1.0, "RiseRoll": -1.0,
               **HEALTHY, "rise.state.v1": json.dumps(scene_state).encode()}
     values.update(extra)
     return values

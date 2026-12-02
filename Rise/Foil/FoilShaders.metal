@@ -37,6 +37,7 @@ struct FoilUniforms {
     float inkAlpha;       // 0…1 the registered time printed across the pleats
     float inkOn;          // 1 when the ink texture holds a time
     float fan;            // the accordion fanned open by the roll (1 at rest)
+    float4 aperture;      // an opening in today's face: sheet x, y, radius, open 0…1
 };
 
 struct SheetVertex {
@@ -53,6 +54,7 @@ struct SheetOut {
     float face;
     float minute;
     float panel;
+    float baseZ;      // the pleat's undeformed, unfanned depth (material picking)
 };
 
 constant int kMaxDents = 256;
@@ -126,6 +128,7 @@ vertex SheetOut foilSheetVertex(uint vid [[vertex_id]],
     o.face = v.rest.w;
     o.minute = v.info.y;
     o.panel = v.info.w;
+    o.baseZ = v.rest.z;
     return o;
 }
 
@@ -159,6 +162,17 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
                                   texture2d<float> ink [[texture(0)]]) {
     // Turned over for history: only the sheet's own underside, not the pleats behind it.
     if (u.underside > 0.99 && in.panel > 0.5) discard_fragment();
+    // The morning's opening in today's face: the evening print on the face behind shows through,
+    // and the opening's rim is the waking face's own lip.
+    float apertureLip = 0;
+    // Both of today's layers (its face and the night return folded behind it) are opened, so the
+    // evening face's print is what shows through.
+    if (u.aperture.w > 0.001 && in.day < 0.5) {
+        float r = length(in.sheet - u.aperture.xy);
+        float R = u.aperture.z * u.aperture.w;
+        if (r < R) discard_fragment();
+        apertureLip = 1.0 - smoothstep(R, R + 7.0, r);
+    }
     // Registration: each stroke of the time is printed on the pleat it belongs to; every nearer
     // layer is cut through along that stroke, so face-on the numeral reads whole and, turned,
     // the strokes separate into the folded week with true occlusion.
@@ -179,6 +193,12 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
                 solid = 1.0 - cover;
             } else if (abs(layer - mine) < 0.25) {
                 inkCover = cover;
+            } else if (in.face > 0.5) {
+                // A deeper pleat gathered toward the glass can pass in front of the stroke's own
+                // pleat. Wherever it does, it is the visible surface there, so it carries the ink:
+                // the resting time stays whole, and the stroke stays on the material that shows it.
+                float ownerZ = faceDepth(in.sheet, float(owner), -float(owner) * u.gap * u.fan, u, dents);
+                if (in.rest.z > ownerZ - 0.75) inkCover = cover;
             }
         }
         // The cut's lip: a thin dark edge just outside each slit on nearer layers.
@@ -267,7 +287,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     float graze = pow(1.0 - abs(dot(nw, V)), 3.0) * max(dot(nw, L), 0.0);
 
     float3 color;
-    float depthFade = clamp(1.0 + in.world.z / (u.gap * 9.0), 0.25, 1.0);
+    float depthFade = clamp(1.0 + in.world.z / (u.gap * 14.0), 0.5, 1.0);
     if (front) {
         // Topside: smoke-violet foil with dry bone graduations.
         float3 base = mix(float3(0.215, 0.180, 0.275), float3(0.060, 0.052, 0.082), u.night);
@@ -293,6 +313,8 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         color = mix(color, float3(0.10, 0.16, 0.34), clamp(dentField, 0.0, 1.0) * (0.4 + 0.6 * u.underside));
     }
     color *= depthFade;
+    // The opening's rim: a lit lip catching the low light on its inner edge.
+    color = mix(color, color * 0.45 + float3(0.25, 0.22, 0.2) * apertureLip, apertureLip * 0.6);
     if (front && inkCover > 0) {
         // Ink keeps its value face-on whatever pleat holds it; it only dims as its face turns away.
         float3 bone = mix(float3(0.90, 0.86, 0.78), float3(0.60, 0.57, 0.51), u.night);
@@ -304,17 +326,26 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     return out;
 }
 
-// Object-ID picking: dents win where they are pressed, otherwise the panel.
-fragment uint foilSheetID(SheetOut in [[stage_in]],
-                          constant FoilUniforms &u [[buffer(1)]],
-                          constant FoilDent *dents [[buffer(2)]],
-                          texture2d<float> ink [[texture(0)]]) {
+// Object-ID picking: dents win where they are pressed, otherwise the panel. The second target
+// holds the visible surface's material point: sheet x, y (unslid), deformed depth, rest depth.
+struct SheetPick {
+    uint ident [[color(0)]];
+    float4 material [[color(1)]];
+};
+
+fragment SheetPick foilSheetID(SheetOut in [[stage_in]],
+                               constant FoilUniforms &u [[buffer(1)]],
+                               constant FoilDent *dents [[buffer(2)]],
+                               texture2d<float> ink [[texture(0)]]) {
     if (u.inkOn > 0.5 && u.underside < 0.5) {
         float2 k = inkAt(in, u, ink);
         if (k.x * u.inkAlpha > 0.5 && layerOf(in) < float(int(k.y + 0.5)) * 2.0 - 0.25) discard_fragment();
     }
+    SheetPick out;
+    out.material = float4(in.sheet, in.rest.z, in.baseZ);
     uint best = 0x10000u + uint(in.panel + 0.5);
-    if (in.face < 0.5) return best;
+    out.ident = best;
+    if (in.face < 0.5) return out;
     float bestW = 0.22;
     int di = int(in.day + 0.5);
     int nd = min(int(u.dentCount), kMaxDents);
@@ -325,7 +356,8 @@ fragment uint foilSheetID(SheetOut in [[stage_in]],
         float w = exp(-dentR2(in.sheet, d) / 3.2);
         if (w > bestW) { bestW = w; best = d.ident; }
     }
-    return best;
+    out.ident = best;
+    return out;
 }
 
 // MARK: Registered SDF type

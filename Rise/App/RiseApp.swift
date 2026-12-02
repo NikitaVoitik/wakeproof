@@ -9,9 +9,13 @@ struct RiseApp: App {
             ContentView()
                 .environment(AlarmStore.shared)
                 .task {
-                    // Authorization is requested from a user action (banner / first save):
-                    // AlarmKit silently denies prompts fired during launch.
-                    await SigningExpiry.scheduleReminders()
+                    // Nothing is asked at launch (alarms or notifications): permission comes from
+                    // the person's own first action. Reminders already turned on are refreshed.
+                    await SigningExpiry.refreshIfOptedIn()
+                }
+                .task {
+                    // Rings Rise can see while it is in the foreground become observed history.
+                    await AlarmScheduler.observeAlerts()
                 }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in

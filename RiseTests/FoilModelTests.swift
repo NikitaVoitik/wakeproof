@@ -181,18 +181,6 @@ final class FoilModelTests: XCTestCase {
 
     // MARK: History marks
 
-    func testBackupTimesSurviveDeferralAndReachHistory() throws {
-        let start = Date(timeIntervalSince1970: 1_800_000_000)
-        var s = WakeSession(occurrence: start, backupsStart: start.addingTimeInterval(60), count: nil, interval: 60)
-        let opened = start.addingTimeInterval(200)         // +60 and +120 rang, +180 rang
-        s = WakePlanner.deferForMission(s, now: opened)
-        XCTAssertEqual(s.rungTimes, [60, 120, 180].map { start.addingTimeInterval($0) })
-        let later = opened.addingTimeInterval(WakePlanner.missionGrace + 10)
-        XCTAssertEqual(s.rungBackupDates(at: later).count, 4)
-        let back = try JSONDecoder().decode(WakeSession.self, from: JSONEncoder().encode(s))
-        XCTAssertEqual(back, s)
-    }
-
     func testCheckAttemptMarksAreKept() {
         var state = PersistedState()
         let id = UUID()
@@ -203,11 +191,12 @@ final class FoilModelTests: XCTestCase {
         let check = ring.addingTimeInterval(960)
         state.recordCheck(configID: id, .missed, checkAt: check, at: check.addingTimeInterval(600))
         let marks = state.history.last!.marks!
-        XCTAssertEqual(marks.map(\.kind), [.backup, .checkRang, .checkMissed, .restartDone])
+        // The restart's end is recorded when the restarted chain actually finishes, never inferred.
+        XCTAssertEqual(marks.map(\.kind), [.backup, .checkRang, .checkMissed])
         XCTAssertEqual(state.history.last?.check, .missed)
         // The plain call (older callers) still only sets the result.
         state.recordCheck(configID: id, .passed)
-        XCTAssertEqual(state.history.last?.marks?.count, 4)
+        XCTAssertEqual(state.history.last?.marks?.count, 3)
         XCTAssertEqual(FoilText.history(state.history.last!).contains("2 backups") || FoilText.history(state.history.last!).contains("1 backup"), true)
     }
 

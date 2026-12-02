@@ -133,6 +133,9 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
     var wakeCheckMinutes: Int = 0
     /// Payload of the QR/barcode that must be scanned for `.scan`.
     var scanPayload: String?
+    /// The symbology the code was registered with (VNBarcodeSymbology raw value), so its
+    /// geometry can be drawn as observed.
+    var scanSymbology: String?
     /// For one-shot alarms: the exact date it should ring.
     var oneShotDate: Date?
     /// Reference photo for `.photo` (file name stem in PhotoStore).
@@ -157,7 +160,7 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, hour, minute, weekdays, label, enabled, missions, mission, backupsUntilDone,
-             backupCount, backupIntervalMinutes, wakeCheckMinutes, scanPayload, oneShotDate, photoID, isQuick, touchPrint
+             backupCount, backupIntervalMinutes, wakeCheckMinutes, scanPayload, scanSymbology, oneShotDate, photoID, isQuick, touchPrint
     }
 
     /// Tolerates configs saved by older builds (single `mission`, no new fields).
@@ -179,6 +182,7 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
         backupIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .backupIntervalMinutes) ?? 1
         wakeCheckMinutes = try c.decodeIfPresent(Int.self, forKey: .wakeCheckMinutes) ?? 0
         scanPayload = try c.decodeIfPresent(String.self, forKey: .scanPayload)
+        scanSymbology = try? c.decodeIfPresent(String.self, forKey: .scanSymbology)
         oneShotDate = try c.decodeIfPresent(Date.self, forKey: .oneShotDate)
         photoID = try c.decodeIfPresent(String.self, forKey: .photoID)
         isQuick = try c.decodeIfPresent(Bool.self, forKey: .isQuick) ?? false
@@ -199,6 +203,7 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
         try c.encode(backupIntervalMinutes, forKey: .backupIntervalMinutes)
         try c.encode(wakeCheckMinutes, forKey: .wakeCheckMinutes)
         try c.encodeIfPresent(scanPayload, forKey: .scanPayload)
+        try c.encodeIfPresent(scanSymbology, forKey: .scanSymbology)
         try c.encodeIfPresent(oneShotDate, forKey: .oneShotDate)
         try c.encodeIfPresent(photoID, forKey: .photoID)
         if isQuick { try c.encode(isQuick, forKey: .isQuick) }

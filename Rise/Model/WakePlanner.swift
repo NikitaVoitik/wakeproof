@@ -2,11 +2,14 @@ import CryptoKit
 import Foundation
 
 /// One morning's wake-up: the main alarm at `occurrence`, then backups every
-/// `interval` seconds from `backupsStart` until the missions are done.
+/// `interval` seconds from `backupsStart`, exactly where the person placed them.
+/// Nothing moves them: opening the mission, solving a layer or reopening from a
+/// backup keeps every appointment. Completion or an emergency releases the rest.
 ///
-/// `count == nil` means "until done": the chain has no last backup. AlarmKit only
-/// holds a limited number of alarms, so the scheduler keeps a rolling window of
-/// the next few armed and tops it up whenever Rise runs (every Stop runs it).
+/// `count == nil` means "until done": the chain has no last backup. AlarmKit holds a
+/// limited number of alarms, so only the next few are armed at a time (`armed`), and
+/// Rise arms more whenever it is in the foreground. The armed horizon is the real
+/// limit, and it is shown wherever the chain is promised.
 struct WakeSession: Codable, Equatable, Sendable {
     enum Phase: String, Codable, Sendable {
         /// The alarm itself: finish the missions.
@@ -16,9 +19,6 @@ struct WakeSession: Codable, Equatable, Sendable {
         case check
     }
 
-    /// An open-ended chain still gives up eventually, so a forgotten phone doesn't ring all day.
-    static let openEndedLimit: TimeInterval = 4 * 3600
-
     var occurrence: Date
     var backupsStart: Date
     var count: Int?
@@ -27,16 +27,17 @@ struct WakeSession: Codable, Equatable, Sendable {
     var phase: Phase = .mission
     /// When the mission screen first opened this morning (for the history).
     var startedAt: Date?
-    /// Backups that rang before the chain was last pushed out by a mission.
-    var rungBefore: Int = 0
-    /// When those earlier backups rang (for the history map).
-    var rungTimes: [Date] = []
     /// 0 for the first try this morning; +1 each time a missed wake-up check restarts mission one.
     var attempt: Int = 0
-    /// Where this occurrence's chain stands, so a relaunch resumes the same layer and target.
+    /// Where this occurrence's chain stands, so every entry point resumes the same layer and target.
     var progress: MissionProgress?
     /// When a missed wake-up check closed and restarted the chain (this attempt's start).
     var checkMissedAt: Date?
+    /// Backups actually handed to AlarmKit (index -> fire date). Only these can ring.
+    var armed: [Int: Date] = [:]
+    /// Backups whose ring Rise saw (alerting in the foreground, or acted on from the alarm):
+    /// index -> the time it rang.
+    var observed: [Int: Date] = [:]
 
     init(occurrence: Date, backupsStart: Date, count: Int?, interval: TimeInterval, completed: Bool = false, phase: Phase = .mission) {
         self.occurrence = occurrence
@@ -47,7 +48,7 @@ struct WakeSession: Codable, Equatable, Sendable {
         self.phase = phase
     }
 
-    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, rungBefore, rungTimes, attempt, progress, checkMissedAt }
+    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, attempt, progress, checkMissedAt, armed, observed }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -58,33 +59,27 @@ struct WakeSession: Codable, Equatable, Sendable {
         completed = try c.decodeIfPresent(Bool.self, forKey: .completed) ?? false
         phase = try c.decodeIfPresent(Phase.self, forKey: .phase) ?? .mission
         startedAt = try c.decodeIfPresent(Date.self, forKey: .startedAt)
-        rungBefore = try c.decodeIfPresent(Int.self, forKey: .rungBefore) ?? 0
-        rungTimes = (try? c.decodeIfPresent([Date].self, forKey: .rungTimes)) ?? []
         attempt = (try? c.decodeIfPresent(Int.self, forKey: .attempt)) ?? 0
         progress = try? c.decodeIfPresent(MissionProgress.self, forKey: .progress)
         checkMissedAt = try? c.decodeIfPresent(Date.self, forKey: .checkMissedAt)
+        armed = (try? c.decodeIfPresent([Int: Date].self, forKey: .armed)) ?? [:]
+        observed = (try? c.decodeIfPresent([Int: Date].self, forKey: .observed)) ?? [:]
     }
-
-    /// Every backup that has rung this session, with its time, across mission deferrals.
-    func rungBackupDates(at now: Date) -> [Date] {
-        rungTimes + (0..<firedBackups(at: now)).map(backupDate)
-    }
-
-    /// Every backup that has rung this session, across mission deferrals.
-    func totalRung(at now: Date) -> Int { rungBefore + firedBackups(at: now) }
 
     var isOpenEnded: Bool { count == nil }
 
     func backupDate(_ index: Int) -> Date { backupsStart.addingTimeInterval(Double(index) * interval) }
 
-    /// How many backups exist in total (open-ended: up to the give-up point).
-    private var totalBackups: Int {
-        if let count { return max(count, 0) }
-        return max(Int(Self.openEndedLimit / max(interval, 1)), 0)
+    /// The backup index whose appointment is `date` (nil when it isn't one of this chain's).
+    func index(of date: Date) -> Int? {
+        let i = (date.timeIntervalSince(backupsStart) / max(interval, 1)).rounded()
+        guard i >= 0, abs(backupDate(Int(i)).timeIntervalSince(date)) < 1 else { return nil }
+        if let count, Int(i) >= count { return nil }
+        return Int(i)
     }
 
-    /// For fixed chains: every backup. For open-ended ones: up to the give-up point.
-    var backupDates: [Date] { (0..<totalBackups).map(backupDate) }
+    /// How many backups the chain has (open-ended: no limit of its own).
+    private var totalBackups: Int { count.map { max($0, 0) } ?? Int(Int32.max) }
 
     /// The next `limit` backups after `now`, with their index in the chain.
     func upcomingBackups(after now: Date, limit: Int) -> [(index: Int, date: Date)] {
@@ -102,11 +97,15 @@ struct WakeSession: Codable, Equatable, Sendable {
 
     func nextBackup(after now: Date) -> Date? { upcomingBackups(after: now, limit: 1).first?.date }
 
-    /// Backups that have already rung.
+    /// Appointments whose time has come (rung, or due to have rung), as placed.
     func firedBackups(at now: Date) -> Int {
         guard now >= backupsStart else { return 0 }
         return min(Int(now.timeIntervalSince(backupsStart) / max(interval, 1)) + 1, totalBackups)
     }
+
+    /// Armed appointments whose time has passed: the system rang them unless something
+    /// stopped it (their delivery is only known where `observed` says so).
+    func armedPassed(at now: Date) -> [Int: Date] { armed.filter { $0.value <= now } }
 
     /// Backups still to come; nil when the chain is open-ended.
     func remainingBackups(at now: Date) -> Int? {
@@ -114,19 +113,27 @@ struct WakeSession: Codable, Equatable, Sendable {
         return totalBackups - firedBackups(at: now)
     }
 
-    /// When the last alarm of this session rings.
-    var end: Date { totalBackups > 0 ? backupDate(totalBackups - 1) : occurrence }
+    /// The last appointment AlarmKit actually holds for this chain.
+    var armedThrough: Date? { armed.values.max() }
 
-    /// The main alarm (or the check) has rung and isn't dealt with yet.
+    /// When the last alarm of this session rings. Open-ended: the last armed backup (Rise
+    /// arms more whenever it runs), or the planned window before anything is armed.
+    var end: Date {
+        if let count { return count > 0 ? backupDate(count - 1) : occurrence }
+        let window = backupDate(WakePlanner.openEndedWindow - 1)
+        return max(armedThrough ?? window, occurrence)
+    }
+
+    /// The main alarm (or the check) has rung and isn't dealt with yet, and rings are still coming.
     func isActive(at now: Date) -> Bool {
         !completed && occurrence <= now && now <= end.addingTimeInterval(60)
     }
 
-    /// The chain rang and was never finished, and its backups are spent: it stays open, silently,
-    /// until it is finished or the day has clearly moved on.
+    /// The chain rang and was never finished, and its rings are spent: it stays open, silently,
+    /// with its chain and target, until it is finished or stopped (or its alarm's next
+    /// occurrence takes over).
     func isUnfinished(at now: Date) -> Bool {
         !completed && phase == .mission && occurrence <= now && !isActive(at: now)
-            && now < occurrence.addingTimeInterval(WakePlanner.unfinishedLimit)
     }
 
     /// The wake-up check rang and its confirmation window closed without "I'm up".
@@ -147,12 +154,6 @@ struct WakeSession: Codable, Equatable, Sendable {
 
 /// Pure scheduling logic, kept free of AlarmKit so it can be unit-tested.
 enum WakePlanner {
-    /// Seconds you get to finish a mission before the next backup rings.
-    static let missionGrace: TimeInterval = 120
-    /// Backups that stay armed while a mission is in progress, even if the
-    /// original chain was almost used up.
-    static let minimumBackupsDuringMission = 3
-
     static func nextOccurrence(of config: AlarmConfig, after date: Date, calendar: Calendar = .current) -> Date? {
         guard config.repeats else {
             guard let oneShot = config.oneShotDate, oneShot > date else { return nil }
@@ -216,35 +217,18 @@ enum WakePlanner {
         return freshSession(for: config, after: now, calendar: calendar)
     }
 
-    /// Called when the mission screen opens: push the remaining backups out so the
-    /// next one doesn't interrupt the mission, but keep enough of them armed that
-    /// walking away from the mission still gets you woken up.
-    static func deferForMission(_ session: WakeSession, now: Date) -> WakeSession {
-        // A check's confirmation deadline is absolute; a spent chain stays silent.
-        guard session.phase == .mission, session.isActive(at: now) else { return session }
-        var s = session
-        s.rungBefore = session.totalRung(at: now)
-        s.rungTimes = session.rungBackupDates(at: now)
-        if s.startedAt == nil { s.startedAt = now }
-        if let remaining = session.remainingBackups(at: now) {
-            s.count = max(remaining, minimumBackupsDuringMission)
-        }
-        s.backupsStart = now.addingTimeInterval(missionGrace)
-        return s
-    }
-
-    /// How long an unfinished, silent chain stays open for finishing late.
-    static let unfinishedLimit: TimeInterval = 16 * 3600
-
-    /// A lapsed wake-up check: the confirmation closes and mission one returns with a fresh
-    /// backup plan starting at the deadline (the alarms the check already armed). The earlier
-    /// attempt stays in the history; this is attempt + 1.
+    /// A lapsed wake-up check: the confirmation closes and mission one returns with a genuinely
+    /// fresh plan — rung at the deadline (where the check's own backups already ring), then its
+    /// configured backups from one interval later. The earlier attempt stays in the history;
+    /// this is attempt + 1.
     static func restartAfterMissedCheck(_ session: WakeSession, config: AlarmConfig) -> WakeSession {
         let deadline = session.backupsStart
-        var s = WakeSession(occurrence: deadline, backupsStart: deadline, count: backupCount(for: config),
-                            interval: TimeInterval(max(config.backupIntervalMinutes, 1) * 60))
+        let interval = TimeInterval(max(config.backupIntervalMinutes, 1) * 60)
+        var s = WakeSession(occurrence: deadline, backupsStart: deadline.addingTimeInterval(interval),
+                            count: backupCount(for: config), interval: interval)
         s.attempt = session.attempt + 1
         s.checkMissedAt = deadline
+        s.startedAt = deadline
         return s
     }
 
@@ -301,13 +285,16 @@ enum WakePlanner {
 struct MissionProgress: Codable, Equatable, Sendable {
     /// Layers already released.
     var solved: Int = 0
+    /// What the hand had entered on the current layer (digits, the Memory prefix, typed text).
+    var entry: String?
     /// The current layer's target (an equation, a sequence, a layout), encoded by the mission.
     var target: String?
     /// Meaningful partial progress on the current layer (steps walked, cycles shaken, tiles entered).
     var partial: Double?
 
-    init(solved: Int = 0, target: String? = nil, partial: Double? = nil) {
+    init(solved: Int = 0, target: String? = nil, partial: Double? = nil, entry: String? = nil) {
         self.solved = solved
+        self.entry = entry
         self.target = target
         self.partial = partial
     }

@@ -51,14 +51,29 @@ struct PersistedState: Codable {
                 sessions[config.id]?.completed = true
             }
         }
-        for (id, s) in unfinished where !s.isUnfinished(at: now) || sessions[id].map({ $0.occurrence > s.occurrence && $0.isActive(at: now) }) == true {
+        // An unfinished morning stays open until it is finished or stopped; only its own alarm's
+        // next ring takes over from it (and then it goes into the history as unfinished).
+        for (id, s) in unfinished where s.completed || sessions[id].map({ $0.occurrence > s.occurrence && $0.occurrence <= now }) == true {
             unfinished[id] = nil
-            guard let config = configs.first(where: { $0.id == id }) else { continue }
-            if s.attempt > 0 { continue } // the morning is already in the history from its first attempt
-            record(WakeRecord(configID: id, label: config.displayLabel, missions: config.missionSteps,
-                              ringAt: s.occurrence, startedAt: s.startedAt, doneAt: nil,
-                              backupsRung: s.totalRung(at: s.end), outcome: .unfinished))
+            guard !s.completed, let config = configs.first(where: { $0.id == id }) else { continue }
+            if s.attempt > 0 {
+                // The morning is already in the history from its first attempt: this attempt's
+                // rings join it, and its end stays open.
+                for m in Self.ringMarks(s, at: s.end) { mark(configID: id, m) }
+                continue
+            }
+            var r = WakeRecord(configID: id, label: config.displayLabel, missions: config.missionSteps,
+                               ringAt: s.occurrence, startedAt: s.startedAt, doneAt: nil,
+                               backupsRung: s.armedPassed(at: s.end).count, outcome: .unfinished)
+            r.marks = Self.ringMarks(s, at: s.end)
+            record(r)
         }
+    }
+
+    /// The backups a session saw ring, as marks of its attempt (only observed rings carry a time).
+    static func ringMarks(_ s: WakeSession, at now: Date) -> [WakeMark] {
+        s.observed.filter { $0.value <= now }.sorted { $0.key < $1.key }
+            .map { WakeMark(kind: .backup, at: $0.value, attempt: s.attempt) }
     }
 
     /// Writes into whichever morning (ringing or unfinished) the config is in.
@@ -97,12 +112,12 @@ struct PersistedState: Codable {
         // Attempt marks: kept on the same morning, so a restart retains what came before.
         guard let checkAt, let at else { return }
         var marks = history[index].marks ?? []
-        marks.append(WakeMark(kind: .checkRang, at: checkAt))
+        let attempt = sessions[configID]?.attempt ?? 0
+        marks.append(WakeMark(kind: .checkRang, at: checkAt, attempt: attempt))
         if result == .passed {
-            marks.append(WakeMark(kind: .checkPassed, at: at))
+            marks.append(WakeMark(kind: .checkPassed, at: at, attempt: attempt))
         } else {
-            marks.append(WakeMark(kind: .checkMissed, at: checkAt.addingTimeInterval(WakePlanner.checkWindow)))
-            if at > checkAt.addingTimeInterval(WakePlanner.checkWindow) { marks.append(WakeMark(kind: .restartDone, at: at)) }
+            marks.append(WakeMark(kind: .checkMissed, at: checkAt.addingTimeInterval(WakePlanner.checkWindow), attempt: attempt))
         }
         history[index].marks = marks
     }
@@ -148,12 +163,12 @@ final class AlarmStore {
 
     func progress(for id: UUID, now: Date = Date()) -> MissionProgress? { state.morning(for: id, at: now)?.progress }
 
-    /// Keeps the current layer's target and partial progress (same layer only).
-    func saveProgress(for id: UUID, layer: Int, target: String?, partial: Double?, now: Date = Date()) {
+    /// Keeps the current layer's target, partial progress and entered input (same layer only).
+    func saveProgress(for id: UUID, layer: Int, target: String?, partial: Double?, entry: String? = nil, now: Date = Date()) {
         mutate { st in
             st.updateMorning(id, at: now) { s in
                 guard (s.progress?.solved ?? 0) == layer else { return }
-                s.progress = MissionProgress(solved: layer, target: target, partial: partial)
+                s.progress = MissionProgress(solved: layer, target: target, partial: partial, entry: entry)
             }
         }
     }
@@ -229,12 +244,11 @@ final class AlarmStore {
         save()
     }
 
-    /// Configs whose alarm has rung and whose mission is still open.
+    /// Configs whose alarm has rung and whose mission is still open: ringing chains first, then
+    /// silent unfinished ones. Every entry point (launch, Resume, a backup, the week) goes
+    /// through this, so they all reach the same occurrence and attempt.
     func activeSessions(now: Date = Date()) -> [(AlarmConfig, WakeSession)] {
-        configs.compactMap { config in
-            guard let session = state.sessions[config.id], session.isActive(at: now) else { return nil }
-            return (config, session)
-        }
+        openMornings(now: now).filter { !$0.1.checkLapsed(at: now) && $0.1.phase == .mission }
     }
 
     /// Wake-up checks that haven't rung yet.
@@ -264,6 +278,8 @@ struct PendingMission: Identifiable, Equatable {
     var isCheck: Bool = false
     /// Trying the mission from the home screen: nothing is cancelled when it's solved.
     var preview: Bool = false
+    /// A test alarm's own identity (its frozen chain and its AlarmKit alarm).
+    var testID: UUID? = nil
 
     var mission: MissionKind { steps.first?.kind ?? .none }
 }

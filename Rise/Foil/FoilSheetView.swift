@@ -39,10 +39,21 @@ private struct FoilSheetBody: View {
             // resize or re-centre the sheet, keyboard or not.
             FoilCanvas(stage: sheet.stage) { sheet.handle($0) }
                 .overlay(alignment: .topLeading) { overlays }
+                .overlay(alignment: .topLeading) {
+                    // Debug captures of mid-gesture states: the simulated fingertips' outlines.
+                    ForEach(Array(sheet.shownTouches.enumerated()), id: \.offset) { _, p in
+                        Ellipse().strokeBorder(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                            .frame(width: 38, height: 46)
+                            .overlay(Circle().fill(Color.white.opacity(0.8)).frame(width: 3, height: 3))
+                            .position(p)
+                            .allowsHitTesting(false)
+                    }
+                }
                 .ignoresSafeArea()
-            // While a morning is active its emergency edge is exposed in every view of the sheet,
-            // riding above the keyboard when one is open (the face view places its own).
-            if let (config, _) = sheet.activeMorning, sheet.mode != .face, sheet.mode != .edge {
+            // While a morning is outstanding (missions, spent backups, unfinished, the check) one
+            // reserved lower edge carries its emergency stop in every view of the sheet: the week,
+            // the edge, history, editing, the chain and capture, riding above any keyboard.
+            if let (config, _) = sheet.outstandingMorning {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     FoilEmergencyStrip(configID: config.id, compact: true)
@@ -114,6 +125,7 @@ private struct FoilSheetBody: View {
 struct FoilFaceOverlay: View {
     @Bindable var sheet: FoilSheet
     @Environment(AlarmStore.self) private var store
+    @State private var remindersOn = SigningExpiry.remindersOn
 
     var body: some View {
         let size = sheet.size
@@ -121,6 +133,7 @@ struct FoilFaceOverlay: View {
         ZStack(alignment: .topLeading) {
             dateLine
             accessLine
+            signingLine
             if let featured = sheet.featured {
                 Text(FoilText.dayAndLabel(featured.date, label: featured.config.label, now: sheet.now) + (featured.config.enabled ? "" : " · off"))
                     .font(.foil(19, .regular))
@@ -141,12 +154,17 @@ struct FoilFaceOverlay: View {
                 readout(config)
             }
             datedEdge
+            if sheet.culledDents > 0 {
+                Text("\(sheet.culledDents) more impressions than one pass can press · scroll the week")
+                    .font(.foil(10)).engraved(FoilInk.amber)
+                    .position(x: size.width / 2, y: sheet.safeTop + 48)
+                    .allowsHitTesting(false)
+            }
             if let (config, session) = sheet.activeMorning {
                 FoilCrease(sheet: sheet, config: config, session: session)
-                FoilEmergencyStrip(configID: config.id, compact: true)
-                    .frame(width: size.width)
-                    .position(x: size.width / 2, y: size.height - sheet.safeBottom - 30)
-            } else {
+            }
+            // The emergency stop sits on the sheet's one reserved lower edge (FoilSheetBody).
+            if sheet.outstandingMorning == nil {
                 nearEdge
             }
             if let loose = sheet.loose { looseImpression(loose) }
@@ -179,6 +197,25 @@ struct FoilFaceOverlay: View {
             .buttonStyle(.plain)
             .disabled(sheet.access != .denied)
             .position(x: sheet.size.width / 2, y: sheet.safeTop + 28)
+        }
+    }
+
+    /// A provisioned install stops launching when its signature ends. Said quietly at the top
+    /// right once there is an alarm to protect; notification permission is asked only if the
+    /// person taps to be reminded.
+    @ViewBuilder
+    private var signingLine: some View {
+        if let expiry = SigningExpiry.expirationDate, !remindersOn, !store.configs.isEmpty, sheet.mode == .face {
+            Button {
+                Task { remindersOn = await SigningExpiry.enableReminders() }
+            } label: {
+                Text("Ends \(expiry.formatted(.dateTime.weekday(.abbreviated).day())) · remind me")
+                    .font(.foil(10, .semibold)).engraved(FoilInk.amber.opacity(0.85))
+                    .fixedSize().frame(minWidth: 44, minHeight: 30)
+            }
+            .buttonStyle(.plain)
+            .position(x: sheet.size.width - 70, y: sheet.safeTop + 26)
+            .accessibilityHint("Asks to send a notification two days and one day before Rise needs reinstalling.")
         }
     }
 
@@ -233,7 +270,7 @@ struct FoilFaceOverlay: View {
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
             let root = sheet.dentPoint(c)
             let off = splay[c.id] ?? 0
-            let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: -14)
+            let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
             let rootScreen = sheet.stage.screen(root, z: -14)
             ZStack(alignment: .topLeading) {
                 if abs(off) > 1 {
@@ -282,7 +319,7 @@ struct FoilFaceOverlay: View {
         for c in store.configs where showAll || !c.enabled {
             let off = splay[c.id] ?? 0
             let root = sheet.dentPoint(c)
-            let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: -14)
+            let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
             let twins = sheet.coincident(c)
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
             wanted.append((c.id, CGPoint(x: min(max(apex.x + 34, bounds.minX), bounds.maxX),
@@ -325,12 +362,14 @@ struct FoilFaceOverlay: View {
         // Just below the impression, else above it, else at either end of the free band: the first
         // place that covers no engraved name and no fanned tip.
         let taken = labelRects()
-        let preferred = p.y + 74 + tall
+        // Inscribed on the face right beside its ridge (level with it), moving off only as far as
+        // it must to clear another engraving.
+        let preferred = p.y
         let candidates = stride(from: free.minY + tall, through: max(free.maxY - tall, free.minY + tall), by: 8)
             .sorted { abs($0 - preferred) < abs($1 - preferred) }
         let y = candidates.first { cy in
             let r = CGRect(x: x - half, y: cy - tall, width: half * 2, height: tall * 2)
-            return !taken.contains { $0.intersects(r) } && abs(cy - p.y) > tall + 20
+            return !taken.contains { $0.intersects(r) }
         } ?? min(max(preferred, free.minY + tall), free.maxY - tall)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -341,8 +380,6 @@ struct FoilFaceOverlay: View {
             Text(c.enabled ? "On · hold the ridge to open it" : "Off · shim in · hold to open").font(.foil(11)).opacity(0.6)
         }
         .engraved()
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(FoilInk.violetDeep.opacity(0.55), in: .rect(cornerRadius: 10))
         .fixedSize()
         .position(x: x, y: y)
         .onTapGesture { sheet.clearReadout() }

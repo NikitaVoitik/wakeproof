@@ -332,7 +332,7 @@ struct ContentView: View {
         Task {
             do {
                 await AlarmScheduler.requestAuthorization()
-                try await AlarmScheduler.scheduleTestAlarm()
+                try await AlarmScheduler.scheduleTestAlarm(id: UUID())
                 withAnimation { testScheduled = true }
                 try? await Task.sleep(for: .seconds(15))
             } catch {}

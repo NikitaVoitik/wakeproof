@@ -21,12 +21,32 @@ enum SigningExpiry {
         expirationDate.map { $0.timeIntervalSince(now) }
     }
 
+    private static let optedInKey = "rise.expiry.remind"
+    static var remindersOn: Bool { UserDefaults.standard.bool(forKey: optedInKey) }
+
+    /// At launch: refresh the reminders only if the person already turned them on. Nothing is
+    /// asked here — the first thing on a clean sheet is setting their own alarm.
+    static func refreshIfOptedIn() async {
+        guard remindersOn, expirationDate != nil else { return }
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else { return }
+        await schedule()
+    }
+
+    /// The person asked to be reminded: only now is notification permission requested.
+    @discardableResult
+    static func enableReminders() async -> Bool {
+        guard expirationDate != nil else { return false }
+        let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+        UserDefaults.standard.set(granted, forKey: optedInKey)
+        if granted { await schedule() }
+        return granted
+    }
+
     /// Local notifications 2 days and 1 day before expiry (no push / paid account needed).
-    static func scheduleReminders() async {
+    private static func schedule() async {
         guard let expiry = expirationDate, DebugScene.fakeExpiryHours == nil else { return }
         let center = UNUserNotificationCenter.current()
-        let granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-        guard granted else { return }
         let ids = ["rise.expiry.48h", "rise.expiry.24h"]
         center.removePendingNotificationRequests(withIdentifiers: ids)
         for (id, hoursBefore) in zip(ids, [48.0, 24.0]) {
@@ -41,4 +61,7 @@ enum SigningExpiry {
             try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
         }
     }
+
+    /// Old entry point (the Reedglass UI's expiry sheet): the person asked, so this may prompt.
+    static func scheduleReminders() async { await enableReminders() }
 }

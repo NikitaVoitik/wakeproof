@@ -35,6 +35,8 @@ struct FoilGPUUniforms {
     var inkAlpha: Float = 1
     var inkOn: Float = 0
     var fan: Float = 1
+    /// An opening in today's face: sheet x, y, radius, how open (0 closed … 1).
+    var aperture: SIMD4<Float> = .zero
 }
 
 struct FoilGlyphInstance: Equatable {
@@ -103,13 +105,78 @@ struct FoilPose: Equatable {
         return CGPoint(x: half.x + (Double(w.x) - half.x) * k, y: half.y + (Double(w.y) - half.y) * k)
     }
 
-    /// Screen point -> sheet point on the front face (inverse of `project` for z = 0).
-    func unproject(_ s: CGPoint, layout: FoilLayout) -> CGPoint {
-        // Only exact for turn = pitch = 0, which is when the sheet is touched to set times.
-        let x = (s.x - anchor.x - pan.width) / scale + anchor.x
-        let y = (s.y - anchor.y - pan.height) / scale + anchor.y - slide
-        return CGPoint(x: x, y: y)
+    /// Screen point -> the sheet point (unslid) on the sheet-space plane of depth `z` that projects
+    /// there, at any turn, pitch, scale and slide: the eye ray through the pixel meets the plane.
+    func unproject(_ s: CGPoint, z: Double, layout: FoilLayout) -> CGPoint? {
+        let half = SIMD2(layout.size.width / 2, layout.size.height / 2)
+        let eye = FoilLayout.eye
+        let inv = matrix.inverse
+        // World points on the ray: W(ζ) = (half + (s − half)(eye − ζ)/eye, ζ); sheet points are affine in ζ.
+        func sheet(_ zeta: Double) -> SIMD3<Double> {
+            let f = (eye - zeta) / eye
+            let w = SIMD4<Float>(Float(half.x + (s.x - half.x) * f), Float(half.y + (s.y - half.y) * f), Float(zeta), 1)
+            let p = inv * w
+            return SIMD3(Double(p.x), Double(p.y), Double(p.z))
+        }
+        let a = sheet(0), b = sheet(100)
+        let dz = (b.z - a.z) / 100
+        guard abs(dz) > 1e-9 else { return nil }
+        let zeta = (z - a.z) / dz
+        guard zeta < eye - 40 else { return nil }
+        let p = sheet(zeta)
+        return CGPoint(x: p.x, y: p.y - slide)
     }
+
+    /// The pan that lands sheet point `m` (unslid, at depth m.z) exactly on `pixel`, everything else
+    /// of the pose unchanged. Pan translates the world before perspective, so this is closed-form.
+    func panPinning(_ m: SIMD3<Double>, to pixel: CGPoint, layout: FoilLayout) -> CGSize {
+        var p = self
+        p.pan = .zero
+        let w = p.matrix * SIMD4<Float>(Float(m.x), Float(m.y + slide), Float(m.z), 1)
+        let k = FoilLayout.eye / max(FoilLayout.eye - Double(w.z), 40)
+        let half = SIMD2(layout.size.width / 2, layout.size.height / 2)
+        return CGSize(width: (pixel.x - half.x) / k + half.x - Double(w.x),
+                      height: (pixel.y - half.y) / k + half.y - Double(w.y))
+    }
+}
+
+/// A point of the foil itself, read from the visible surface under a finger: where it lies on the
+/// sheet, its depth there, and its pleat's rest depth, so the depth can follow the fan.
+struct FoilMaterialPoint: Equatable {
+    var sheet: CGPoint
+    /// Deformed depth when read, at `fan`.
+    var z: Double
+    /// The pleat's rest depth before fanning (0 on the front face).
+    var baseZ: Double
+    var fan: Double
+
+    /// Its depth with the accordion fanned to `f` (pleat depths scale with the fan; dents ride along).
+    func z(atFan f: Double) -> Double { z + (f - fan) * baseZ }
+    func position(atFan f: Double) -> SIMD3<Double> { SIMD3(sheet.x, sheet.y, z(atFan: f)) }
+}
+
+/// What a pick found under a pixel: the object, and the material point on the visible triangle.
+struct FoilPick: Equatable {
+    var ident: UInt32
+    var material: FoilMaterialPoint?
+
+    init(ident: UInt32, material: FoilMaterialPoint?) {
+        self.ident = ident
+        self.material = material
+    }
+
+    /// Decodes the ID pass's material texel: sheet x, y, deformed depth, rest depth (rest depth 1e30: nothing drawn).
+    init(ident: UInt32, texel m: SIMD4<Float>, fan: Double) {
+        self.ident = ident
+        material = m.w > 1e29 || ident == 0 ? nil
+            : FoilMaterialPoint(sheet: CGPoint(x: Double(m.x), y: Double(m.y)), z: Double(m.z), baseZ: Double(m.w), fan: fan)
+    }
+}
+
+/// A material point held under a pixel: every frame the pose's pan is solved so it lands there.
+struct FoilPin: Equatable {
+    var material: FoilMaterialPoint
+    var pixel: CGPoint
 }
 
 extension simd_float4x4 {
@@ -140,6 +207,8 @@ struct FoilFrame {
     var inkAlpha: Double = 1
     var night: Double = 0
     var underside: Double = 0
+    /// An opening in today's face over the evening print (the morning's meeting).
+    var aperture: SIMD4<Float> = .zero
 }
 
 // MARK: Renderer
@@ -172,8 +241,9 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
     /// Called before each draw so the stage can supply the current frame.
     var provideFrame: (() -> FoilFrame)?
 
-    private var pendingPicks: [(CGPoint, (UInt32) -> Void)] = []
+    private var pendingPicks: [(CGPoint, (FoilPick) -> Void)] = []
     private var idTexture: MTLTexture?
+    private var materialTexture: MTLTexture?
     private var idDepth: MTLTexture?
 
     init?(device: MTLDevice) {
@@ -206,6 +276,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         id.vertexFunction = library.makeFunction(name: "foilSheetVertex")
         id.fragmentFunction = library.makeFunction(name: "foilSheetID")
         id.colorAttachments[0].pixelFormat = .r32Uint
+        id.colorAttachments[1].pixelFormat = .rgba32Float
         id.depthAttachmentPixelFormat = .depth32Float
 
         let on = MTLDepthStencilDescriptor()
@@ -241,8 +312,9 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         view.delegate = self
     }
 
-    /// Reads the object under `point` (screen points) from the ID buffer.
-    func pick(_ point: CGPoint, in view: MTKView, completion: @escaping (UInt32) -> Void) {
+    /// Reads the object under `point` (screen points) from the ID buffer, with the visible
+    /// surface's material point there.
+    func pick(_ point: CGPoint, in view: MTKView, completion: @escaping (FoilPick) -> Void) {
         pendingPicks.append((point, completion))
         view.setNeedsDisplay()
     }
@@ -267,6 +339,12 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
     private func uniforms(_ f: FoilFrame, idPass: Bool) -> FoilGPUUniforms {
         var u = FoilGPUUniforms()
         u.model = f.pose.matrix
+        // The low sideways light follows most of the roll, so turned faces stay grazed rather
+        // than falling into shadow; the lit lips and dark gaps between them carry the shape.
+        let base = SIMD3<Float>(-0.82, -0.25, 0.52)
+        let a = Float(f.pose.turn) * 0.8
+        let rotated = SIMD3<Float>(base.x * cos(a) + base.z * sin(a), base.y, -base.x * sin(a) + base.z * cos(a))
+        u.light = SIMD4(rotated, 0)
         u.viewSize = SIMD2(Float(layout.size.width), Float(layout.size.height))
         u.eye = Float(FoilLayout.eye)
         u.gap = Float(FoilLayout.gap)
@@ -280,6 +358,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         u.underside = Float(f.underside)
         u.inkAlpha = Float(f.inkAlpha)
         u.fan = Float(f.pose.fan)
+        u.aperture = f.aperture
         u.inkOn = f.glyphs.isEmpty || inkTexture == nil ? 0 : 1
         return u
     }
@@ -327,7 +406,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         command.commit()
     }
 
-    private func encodePicks(_ picks: [(CGPoint, (UInt32) -> Void)], command: MTLCommandBuffer, view: MTKView,
+    private func encodePicks(_ picks: [(CGPoint, (FoilPick) -> Void)], command: MTLCommandBuffer, view: MTKView,
                              vertexBuffer: MTLBuffer, indexBuffer: MTLBuffer, dents: [FoilGPUDent], u: FoilGPUUniforms, ink: MTLTexture?) {
         // Quarter resolution is plenty for a fingertip.
         let scale = 0.5 * view.contentScaleFactor
@@ -341,13 +420,21 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
             dd.usage = .renderTarget
             dd.storageMode = .private
             idDepth = device.makeTexture(descriptor: dd)
+            let md = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
+            md.usage = .renderTarget
+            md.storageMode = .private
+            materialTexture = device.makeTexture(descriptor: md)
         }
-        guard let idTexture, let idDepth else { return }
+        guard let idTexture, let idDepth, let materialTexture else { return }
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = idTexture
         pass.colorAttachments[0].loadAction = .clear
         pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[1].texture = materialTexture
+        pass.colorAttachments[1].loadAction = .clear
+        pass.colorAttachments[1].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1e30)
+        pass.colorAttachments[1].storeAction = .store
         pass.depthAttachment.texture = idDepth
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.clearDepth = 1
@@ -370,19 +457,28 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         enc.endEncoding()
 
         guard let readback = device.makeBuffer(length: 4 * picks.count, options: .storageModeShared),
+              let matback = device.makeBuffer(length: 16 * picks.count, options: .storageModeShared),
               let blit = command.makeBlitCommandEncoder() else { return }
         for (i, (point, _)) in picks.enumerated() {
             let x = min(max(Int(point.x * scale), 0), w - 1), y = min(max(Int(point.y * scale), 0), h - 1)
             blit.copy(from: idTexture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: x, y: y, z: 0),
                       sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: readback, destinationOffset: 4 * i,
                       destinationBytesPerRow: 4, destinationBytesPerImage: 4)
+            blit.copy(from: materialTexture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: x, y: y, z: 0),
+                      sourceSize: MTLSize(width: 1, height: 1, depth: 1), to: matback, destinationOffset: 16 * i,
+                      destinationBytesPerRow: 16, destinationBytesPerImage: 16)
         }
         blit.endEncoding()
         let completions = picks.map(\.1)
+        let fan = Double(u.fan)
         command.addCompletedHandler { _ in
-            let ids = (0..<completions.count).map { readback.contents().load(fromByteOffset: 4 * $0, as: UInt32.self) }
+            let results = (0..<completions.count).map { i -> FoilPick in
+                let id = readback.contents().load(fromByteOffset: 4 * i, as: UInt32.self)
+                let m = matback.contents().load(fromByteOffset: 16 * i, as: SIMD4<Float>.self)
+                return FoilPick(ident: id, texel: m, fan: fan)
+            }
             DispatchQueue.main.async {
-                for (done, id) in zip(completions, ids) { done(id) }
+                for (done, r) in zip(completions, results) { done(r) }
             }
         }
     }

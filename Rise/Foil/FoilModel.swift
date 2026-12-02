@@ -285,6 +285,16 @@ enum FoilDefaults {
     static func napMinutes(forDistance distance: Double) -> Int {
         min(max(napRange.lowerBound + Int(distance / 3), napRange.lowerBound), napRange.upperBound)
     }
+
+    /// Pushing the lip this far back past +10 retracts it.
+    static let napRetract = 18.0
+
+    /// A grab continues from the latched pull; the result is kept to the +90 end (and may go
+    /// negative only as far as the retract threshold).
+    static func napLatch(base: Double, pull: Double) -> Double {
+        let maxDistance = Double(napRange.upperBound - napRange.lowerBound) * 3 + 2
+        return min(max(base + pull, -napRetract - 1), maxDistance)
+    }
 }
 
 /// The chain a test alarm runs (AlarmKit's test alarm carries no config).
@@ -292,16 +302,25 @@ enum FoilTestError: Error { case notAllowed }
 
 enum FoilTestChain {
     private static let key = "foil.testChain"
-    private static let snapshotKey = "foil.testSnapshot"
+    private static let snapshotPrefix = "foil.test."
 
-    /// The full alarm a test proves (its photo reference and code included), frozen at Test.
-    static func saveSnapshot(_ config: AlarmConfig?, defaults: UserDefaults = .standard) {
-        if let config { defaults.set(try? JSONEncoder().encode(config), forKey: snapshotKey) }
-        else { defaults.removeObject(forKey: snapshotKey) }
+    /// The full alarm a test proves (its photo reference and code included), frozen at Test
+    /// under that test's own identity. The photo is an independent copy.
+    static func saveSnapshot(_ config: AlarmConfig, id: UUID, defaults: UserDefaults = .standard) {
+        var c = config
+        if let photo = c.photoID { c.photoID = PhotoStore.copy(photo) }
+        defaults.set(try? JSONEncoder().encode(c), forKey: snapshotPrefix + id.uuidString)
     }
 
-    static func snapshot(defaults: UserDefaults = .standard) -> AlarmConfig? {
-        defaults.data(forKey: snapshotKey).flatMap { try? JSONDecoder().decode(AlarmConfig.self, from: $0) }
+    static func snapshot(id: UUID?, defaults: UserDefaults = .standard) -> AlarmConfig? {
+        guard let id else { return nil }
+        return defaults.data(forKey: snapshotPrefix + id.uuidString).flatMap { try? JSONDecoder().decode(AlarmConfig.self, from: $0) }
+    }
+
+    /// Forgets a finished or withdrawn test (and its photo copy).
+    static func discard(id: UUID, defaults: UserDefaults = .standard) {
+        if let photo = snapshot(id: id, defaults: defaults)?.photoID { PhotoStore.delete(photo) }
+        defaults.removeObject(forKey: snapshotPrefix + id.uuidString)
     }
 
     static func save(_ steps: [MissionStep], defaults: UserDefaults = .standard) {
@@ -355,28 +374,44 @@ enum FoilText {
         return label.isEmpty ? day : "\(day) · \(label)"
     }
 
-    /// The morning inscription: "First train · Backup 2 of 3 rang · next 06:52".
+    /// The morning inscription: "First train · Backup 2 of 3 rang · next 06:52". Counts the
+    /// appointments as they were placed; a chain the system hasn't fully armed says so.
     static func morning(label: String, session: WakeSession?, now: Date) -> String {
         guard let session else { return label }
         var parts = [label]
-        let rung = session.totalRung(at: now)
+        let rung = session.firedBackups(at: now)
         if session.phase == .check {
             parts.append("Wake-up check")
         } else if rung > 0 {
             if let count = session.count {
-                parts.append("Backup \(rung) of \(max(count + session.rungBefore, rung)) rang")
+                parts.append("Backup \(rung) of \(count) rang")
             } else {
                 parts.append("Backup \(rung) rang")
             }
         }
         if let next = session.nextBackup(after: now) { parts.append("next \(time(next))") }
+        parts.append(contentsOf: armedLimit(session, now: now).map { [$0] } ?? [])
         return parts.joined(separator: " · ")
+    }
+
+    /// The real scheduling limit, when the system holds fewer rings than the chain promises.
+    static func armedLimit(_ session: WakeSession, now: Date) -> String? {
+        guard !session.armed.isEmpty else { return nil }
+        let armedAhead = session.armed.values.filter { $0 > now }.count
+        if session.count == nil {
+            return session.armedThrough.map { "armed through \(time($0)) · Rise arms more when open" }
+        }
+        if let remaining = session.remainingBackups(at: now), armedAhead < remaining {
+            return "\(armedAhead) of \(remaining) still armed · open Rise to arm the rest"
+        }
+        return nil
     }
 
     /// "8 min to finish · 2 backups · check passed 07:00 · no emergency stop"
     static func history(_ r: WakeRecord) -> String {
         var parts: [String] = []
-        let backups = r.marks?.filter { $0.kind == .backup }.count ?? r.backupsRung
+        let seen = r.marks?.filter { $0.kind == .backup }.count
+        let backups = max(seen ?? 0, r.backupsRung)
         switch r.outcome {
         case .escaped:
             parts.append("Stopped after \(r.upAfter.map(WakeRecord.duration) ?? "—")")
@@ -385,7 +420,8 @@ enum FoilText {
         case .done:
             parts.append("\(r.upAfter.map(WakeRecord.duration) ?? "—") to finish")
         }
-        parts.append(backups == 0 ? "no backups" : "\(backups) backup\(backups == 1 ? "" : "s")")
+        parts.append(backups == 0 ? "no backups" : "\(backups) backup\(backups == 1 ? "" : "s")"
+                     + (seen.map { $0 < backups ? " (\($0) seen ringing)" : "" } ?? ""))
         if let check = r.check {
             let at = r.marks?.first(where: { $0.kind == (check == .passed ? .checkPassed : .checkMissed) })?.at
             parts.append("check \(check == .passed ? "passed" : "missed")\(at.map { " " + time($0) } ?? "")")

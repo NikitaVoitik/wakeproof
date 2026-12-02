@@ -76,11 +76,17 @@ struct WakeMark: Codable, Equatable, Hashable, Sendable {
     /// Where on the screen the contact was, normalized 0…1 (the confirming touch of a check).
     var x: Double? = nil
     var y: Double? = nil
+    /// Which attempt of the morning it belongs to (0 the first; +1 after each missed check).
+    var attempt: Int? = nil
+    /// The confirming touch itself (both impressions of "I'm up"), when it was recorded.
+    var print: TouchPrint? = nil
 
-    init(kind: Kind, at: Date, x: Double? = nil, y: Double? = nil) {
+    init(kind: Kind, at: Date, x: Double? = nil, y: Double? = nil, attempt: Int? = nil, print: TouchPrint? = nil) {
         self.kind = kind
         self.at = at
         self.x = x
         self.y = y
+        self.attempt = attempt
+        self.print = print
     }
 }
