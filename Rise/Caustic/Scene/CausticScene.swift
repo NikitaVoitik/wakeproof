@@ -1,0 +1,331 @@
+import QuartzCore
+import SwiftUI
+
+/// The single unified scene graph (§7.8): one obsidian chamber, one camera
+/// driven by critically damped springs between poses
+/// (ZenithOverview ↔ BenchMacro ↔ MissionFocus ↔ WakeIris ↔ ArchiveWell).
+/// No navigation stack, no sheets: every change of view is a camera move.
+///
+/// A display link runs only while something is actually moving (a spring, the
+/// drum's flywheel, a live countdown) and is torn down the moment everything
+/// settles, so an untouched chamber is a static frame.
+@MainActor
+@Observable
+final class CausticScene {
+    enum Mode: Equatable {
+        case zenith
+        case bench(UUID)
+        case archive
+    }
+
+    /// Sub-states of the bench (all inside the same camera).
+    enum Focus: Equatable {
+        case none
+        case closeUp(Int)     // a mission crystal brought close for difficulty
+        case turret(Int)      // 9-crystal turret risen around a socket
+        case obscura(Int)     // camera obscura (photo reference) live
+        case slit(Int)        // laser slit (scan reference) live
+        case etch(Int)        // laser-etching a custom typing phrase
+        case inscribe         // laser-burning the label
+    }
+
+    let store: AlarmStore
+    var mode: Mode = .zenith
+    var focus: Focus = .none
+    var size: CGSize = .zero
+
+    // MARK: Camera springs (550 ms swoop ≈ ω 11)
+    var benchT = CausticSpring(0, omega: 11)
+    var archiveT = CausticSpring(0, omega: 7.5)
+    var missionT = CausticSpring(0, omega: 9)
+    var dipT = CausticSpring(0, omega: 10)
+    var closeT = CausticSpring(0, omega: 11)
+    var pan = CausticSpring(0, omega: 10)
+    /// Bench target kept while rising back out, so the swoop is continuous.
+    var benchID: UUID?
+
+    // MARK: The drum (cylindrical 24 h floor)
+    var scroll: Double
+    var flywheel: Double = 0          // minutes per second
+    var scrollSpring: CausticSpring?  // centring
+
+    // MARK: Vernier loupe
+    var loupe = CausticSpring(1, omega: 18)
+    var loupeMinute: Double = 0
+
+    // MARK: Per-prism animation
+    var tip: [UUID: CausticSpring] = [:]
+    var rise: [UUID: CausticSpring] = [:]
+    /// Minutes being dialled, before release commits them.
+    var draft: [UUID: Int] = [:]
+    /// A prism being created (not yet in the store).
+    var embryo: AlarmConfig?
+
+    // MARK: Touch effects
+    var heat = CausticSpring(0, omega: 7)
+    var heatPoint: CGPoint = .zero
+    var touchDown = false
+
+    // MARK: Nap
+    var napPull = CausticSpring(0, omega: 14)
+    var napMinutes: Int?
+
+    // MARK: Deletion
+    var gutterStress: Double = 0
+    var dragLift: [UUID: Double] = [:]          // extra screen-y pull of a grabbed prism
+    var dust: (point: CGPoint, start: Date, color: Color)?
+    var ember: (config: AlarmConfig, point: CGPoint, until: Date)?
+
+    // MARK: Bench machinery
+    var fuseEnd: Date?
+    var flint = CausticSpring(0, omega: 16)
+    var turretAngle = CausticSpring(0, omega: 12)
+    var turretRise = CausticSpring(0, omega: 12)
+    var turretSelection = 0
+    var mirrorTip = CausticSpring(0, omega: 12)     // echo cavity count notch (animated)
+    var mirrorGap = CausticSpring(0, omega: 12)     // echo cavity interval (animated)
+    var irisRaise = CausticSpring(0, omega: 12)
+    var irisSlide = CausticSpring(0, omega: 12)
+    var socketGlide: [Int: CausticSpring] = [:]
+    var crystalDrag: (from: Int, dx: Double)?
+    var dissolving: (socket: Int, start: Date)?
+    var difficultyLift = CausticSpring(0, omega: 14)
+    var stringFlash: [Int: Date] = [:]
+    var engraveFlash: Date?
+    var strumLast: Int?
+    var strumValue: Bool?
+
+    // MARK: Archive
+    var archiveScroll: Double = 0
+    var archiveVelocity: Double = 0
+    var popped: UUID?
+    var popT = CausticSpring(0, omega: 14)
+    var shutterDoors = CausticSpring(0, omega: 7)
+
+    // MARK: Mission takeover
+    var ignitionFlash = CausticSpring(0, omega: 6)
+
+    /// Bumped every tick so time-based effects (dust, fuse) redraw.
+    var frame: Int = 0
+
+    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var lastTick: CFTimeInterval = 0
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored var gesture = CausticGestureState()
+    @ObservationIgnored var heartbeatTask: Task<Void, Never>?
+    /// Tap on the bottom rim engraving (alarm permission / settings).
+    @ObservationIgnored var rimTapped: (() -> Void)?
+    /// The empty-state crosshair breathes once into stillness.
+    var breath = CausticSpring(0, omega: 3)
+
+    static let depth = 120.0
+    static let drumRadius = 900.0
+
+    init(store: AlarmStore) {
+        self.store = store
+        let now = Date()
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: now)
+        let nowMinute = Double((parts.hour ?? 0) * 60 + (parts.minute ?? 0))
+        // Rest centred on the next upcoming alarm (§4); empty chamber: on now.
+        if let next = store.configs.filter(\.enabled).compactMap({ c in WakePlanner.nextOccurrence(of: c, after: now).map { (c, $0) } }).min(by: { $0.1 < $1.1 })?.0 {
+            scroll = Double(next.hour * 60 + next.minute)
+        } else {
+            scroll = nowMinute
+        }
+        for c in store.configs { tip[c.id] = CausticSpring(c.enabled ? 0 : 1, omega: 13) }
+    }
+
+    // MARK: Clock (settles to rest)
+
+    func kick() {
+        guard link == nil else { return }
+        let proxy = CausticLinkProxy(scene: self)
+        let l = CADisplayLink(target: proxy, selector: #selector(CausticLinkProxy.tick(_:)))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        link = l
+        lastTick = CACurrentMediaTime()
+    }
+
+    fileprivate func tick(_ l: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        let dt = min(1.0 / 30, max(1.0 / 240, now - lastTick))
+        lastTick = now
+        var moving = false
+        func step(_ s: inout CausticSpring) { if !s.settled { s.step(dt); moving = true } else if s.value != s.target { s.snap() } }
+
+        step(&benchT); step(&archiveT); step(&missionT); step(&dipT); step(&closeT); step(&pan)
+        step(&loupe); step(&heat); step(&napPull); step(&flint); step(&turretAngle); step(&turretRise)
+        step(&mirrorTip); step(&mirrorGap); step(&irisRaise); step(&irisSlide); step(&difficultyLift)
+        step(&popT); step(&shutterDoors); step(&ignitionFlash); step(&breath)
+        for k in Array(tip.keys) { if var s = tip[k] { step(&s); tip[k] = s } }
+        for k in Array(rise.keys) { if var s = rise[k] { step(&s); rise[k] = s } }
+        for k in Array(socketGlide.keys) { if var s = socketGlide[k] { step(&s); socketGlide[k] = s } }
+
+        // Drum flywheel: heavy weighted inertia, then a gentle stop.
+        if var s = scrollSpring {
+            s.step(dt)
+            scroll = CausticTimeManifold.wrap(s.value)
+            if s.settled { scrollSpring = nil } else { scrollSpring = s }
+            moving = true
+        } else if abs(flywheel) > 0.4, !touchDown {
+            scroll = CausticTimeManifold.wrap(scroll + flywheel * dt)
+            flywheel *= pow(0.12, dt)   // heavy flywheel: ~1.2 s glide
+            moving = true
+        } else {
+            flywheel = 0
+        }
+
+        if abs(archiveVelocity) > 0.5, !touchDown {
+            archiveScroll += archiveVelocity * dt
+            archiveVelocity *= pow(0.08, dt)
+            clampArchive()
+            moving = true
+        }
+
+        // Transients and live countdowns (the only continuous motion allowed).
+        let date = Date()
+        if let d = dust, date.timeIntervalSince(d.start) < 1.4 { moving = true } else if dust != nil { dust = nil }
+        if let e = ember, date < e.until { moving = true } else if ember != nil { ember = nil; moving = true }
+        if let f = fuseEnd {
+            if date < f { moving = true } else { fuseEnd = nil }
+        }
+        if let d = dissolving, date.timeIntervalSince(d.start) < 0.6 { moving = true } else if dissolving != nil { dissolving = nil }
+        if !stringFlash.isEmpty {
+            stringFlash = stringFlash.filter { date.timeIntervalSince($0.value) < 0.6 }
+            moving = true
+        }
+        if let e = engraveFlash { if date.timeIntervalSince(e) < 0.5 { moving = true } else { engraveFlash = nil } }
+        if touchDown { moving = true }
+
+        frame &+= 1
+        if !moving {
+            link?.invalidate()
+            link = nil
+        }
+    }
+
+    /// Re-arm the clock after any state change that should animate.
+    func animate() { kick() }
+
+    // MARK: Store plumbing
+
+    func config(_ id: UUID) -> AlarmConfig? { store.config(id: id) }
+
+    /// Every physical manipulation writes straight into the store; AlarmKit is
+    /// synced shortly after the hand lets go.
+    func edit(_ id: UUID, _ body: (inout AlarmConfig) -> Void) {
+        guard var c = store.config(id: id) else { return }
+        body(&c)
+        store.upsert(c)
+        scheduleSync()
+    }
+
+    func scheduleSync(requestAuthorization: Bool = false) {
+        syncTask?.cancel()
+        syncTask = Task {
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled else { return }
+            if requestAuthorization { await AlarmScheduler.requestAuthorization() }
+            await AlarmScheduler.sync()
+        }
+    }
+
+    // MARK: Camera transitions
+
+    func enterBench(_ id: UUID) {
+        guard let c = store.config(id: id) ?? (embryo?.id == id ? embryo : nil) else { return }
+        benchID = id
+        mode = .bench(id)
+        focus = .none
+        // Bring the drum round so the prism sits on the meridian, then swoop.
+        centre(on: Double(c.hour * 60 + c.minute))
+        benchT.target = 1
+        pan.target = 0
+        let notch = CausticEcho.notch(for: c)
+        mirrorTip.value = Double(notch); mirrorTip.target = Double(notch)
+        mirrorGap.value = Double(CausticEcho.interval(for: c)); mirrorGap.target = mirrorGap.value
+        irisRaise.value = c.wakeCheckMinutes > 0 ? 1 : 0; irisRaise.target = irisRaise.value
+        irisSlide.value = Double(c.wakeCheckMinutes > 0 ? c.wakeCheckMinutes : 10); irisSlide.target = irisSlide.value
+        CausticHaptics.shared.stoneThud(0.5)
+        animate()
+    }
+
+    func riseToZenith() {
+        guard case .bench = mode else { return }
+        mode = .zenith
+        focus = .none
+        benchT.target = 0
+        dipT.target = 0
+        closeT.target = 0
+        turretRise.target = 0
+        pan.target = 0
+        animate()
+    }
+
+    func openArchive() {
+        guard mode == .zenith else { return }
+        mode = .archive
+        shutterDoors.target = 1
+        archiveT.target = 1
+        archiveScroll = 0
+        popped = nil
+        CausticHaptics.shared.stoneThud(0.9)
+        animate()
+    }
+
+    func closeArchive() {
+        guard mode == .archive else { return }
+        mode = .zenith
+        archiveT.target = 0
+        shutterDoors.target = 0
+        popT.target = 0
+        popped = nil
+        CausticHaptics.shared.stoneThud(0.7)
+        animate()
+    }
+
+    func centre(on minute: Double) {
+        let d = CausticTimeManifold.cyclic(scroll, minute)
+        var s = CausticSpring(scroll, omega: 9)
+        s.target = scroll + d
+        scrollSpring = s
+        flywheel = 0
+        animate()
+    }
+
+    func setFocus(_ f: Focus) {
+        focus = f
+        switch f {
+        case .none:
+            dipT.target = 0; closeT.target = 0; turretRise.target = 0
+        case .inscribe, .etch:
+            dipT.target = 1
+            if case .etch = f { closeT.target = 1 } else { closeT.target = 0 }
+        case .closeUp, .obscura, .slit:
+            closeT.target = 1; dipT.target = 0
+        case .turret:
+            turretRise.target = 1; closeT.target = 0.35
+        }
+        animate()
+    }
+
+    // MARK: Archive
+
+    func clampArchive() {
+        let count = Double(store.state.history.count)
+        let maxScroll = max(0, count * 34 - (size.height * 0.55))
+        if archiveScroll < 0 { archiveScroll = 0; archiveVelocity = 0 }
+        if archiveScroll > maxScroll { archiveScroll = maxScroll; archiveVelocity = 0 }
+    }
+}
+
+/// CADisplayLink retains its target; the proxy breaks the cycle.
+private final class CausticLinkProxy: NSObject {
+    weak var scene: CausticScene?
+    init(scene: CausticScene) { self.scene = scene }
+    @MainActor @objc func tick(_ l: CADisplayLink) {
+        guard let scene else { l.invalidate(); return }
+        scene.tick(l)
+    }
+}

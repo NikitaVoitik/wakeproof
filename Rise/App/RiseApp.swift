@@ -30,7 +30,7 @@ struct RiseApp: App {
     @MainActor
     private func openPendingMission() -> Bool {
         let store = AlarmStore.shared
-        guard !DebugScene.active, store.pendingMission == nil,
+        guard !DebugScene.active, !CausticDesign.ignitionOverrideOnLaunch, store.pendingMission == nil,
               let (config, _) = store.activeSessions().first else { return false }
         AlarmScheduler.beginMission(configID: config.id)
         return true

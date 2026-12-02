@@ -19,6 +19,15 @@ struct ContentView: View {
     @AppStorage("rise.onboarded") private var onboarded = false
 
     var body: some View {
+        if CausticDesign.isActive {
+            CausticChamberView()
+        } else {
+            reedglassBody
+        }
+    }
+
+    @ViewBuilder
+    private var reedglassBody: some View {
         @Bindable var store = store
         let now = Date()
         let live = store.activeSessions(now: now)

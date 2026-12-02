@@ -348,6 +348,11 @@ enum AlarmScheduler {
         _ = try await manager.schedule(id: testAlarmID, configuration: configuration)
     }
 
+    /// Abort a pending test alarm before it rings.
+    static func cancelTestAlarm() {
+        cancel(testAlarmID)
+    }
+
     // MARK: AlarmKit plumbing
 
     private static func submit(_ job: Job) async -> Bool {
