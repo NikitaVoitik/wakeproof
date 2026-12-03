@@ -37,6 +37,8 @@ struct FoilGPUUniforms {
     var fan: Float = 1
     /// An opening in today's face: sheet x, y, radius, how open (0 closed … 1).
     var aperture: SIMD4<Float> = .zero
+    /// The week opened around a contact: sheet x, y, local fan 0…1, hinge open 0…1.
+    var roll: SIMD4<Float> = .zero
 }
 
 struct FoilGlyphInstance: Equatable {
@@ -83,8 +85,14 @@ struct FoilPose: Equatable {
     var pan: CGSize = .zero
     /// Depth of the touched surface point: pivots happen about the actual contact, not the glass.
     var anchorZ: Double = 0
-    /// How far the accordion is fanned open (1 at rest): pleat depths are multiplied by it.
+    /// A uniform multiplier on pleat depths (1: the week's own spacing).
     var fan: Double = 1
+    /// The week opened around a contact (0 closed … 1): the local fan and the crease of each contact.
+    var roll: Double = 0
+    /// The hinge through the contact (0 flat … 1 every layer turned through its quarter bend).
+    var open: Double = 0
+    /// The contact the week opens around (sheet point, unslid).
+    var rollCenter: CGPoint = .zero
 
     var matrix: simd_float4x4 {
         let a = SIMD3<Float>(Float(anchor.x), Float(anchor.y), Float(anchorZ))
@@ -140,19 +148,24 @@ struct FoilPose: Equatable {
     }
 }
 
-/// A point of the foil itself, read from the visible surface under a finger: where it lies on the
-/// sheet, its depth there, and its pleat's rest depth, so the depth can follow the fan.
+/// A point of the foil itself: where it lies on the sheet and which layer it belongs to (a day's face,
+/// or +½ its night return), with the mesh row's rest depth. Its current position is never cached:
+/// `FoilDeform` evaluates it under the current pose and dents every frame.
 struct FoilMaterialPoint: Equatable {
     var sheet: CGPoint
-    /// Deformed depth when read, at `fan`.
-    var z: Double
-    /// The pleat's rest depth before fanning (0 on the front face).
-    var baseZ: Double
-    var fan: Double
+    /// Day pleat (0 = today), +0.5 on that day's night return.
+    var layer: Double
+    /// The mesh row's undeformed depth (−day·gap on a face).
+    var restZ: Double
 
-    /// Its depth with the accordion fanned to `f` (pleat depths scale with the fan; dents ride along).
-    func z(atFan f: Double) -> Double { z + (f - fan) * baseZ }
-    func position(atFan f: Double) -> SIMD3<Double> { SIMD3(sheet.x, sheet.y, z(atFan: f)) }
+    init(sheet: CGPoint, layer: Double = 0, restZ: Double? = nil) {
+        self.sheet = sheet
+        self.layer = layer
+        self.restZ = restZ ?? -(layer.rounded(.down)) * FoilLayout.gap - (layer.truncatingRemainder(dividingBy: 1) > 0.25 ? FoilLayout.gap / 2 : 0)
+    }
+
+    var day: Int { Int(layer.rounded(.down)) }
+    var isFace: Bool { layer.truncatingRemainder(dividingBy: 1) < 0.25 }
 }
 
 /// What a pick found under a pixel: the object, and the material point on the visible triangle.
@@ -165,18 +178,99 @@ struct FoilPick: Equatable {
         self.material = material
     }
 
-    /// Decodes the ID pass's material texel: sheet x, y, deformed depth, rest depth (rest depth 1e30: nothing drawn).
-    init(ident: UInt32, texel m: SIMD4<Float>, fan: Double) {
+    /// Decodes the ID pass's material texel: sheet x, y, rest depth, layer (layer 1e30: nothing drawn).
+    init(ident: UInt32, texel m: SIMD4<Float>) {
         self.ident = ident
         material = m.w > 1e29 || ident == 0 ? nil
-            : FoilMaterialPoint(sheet: CGPoint(x: Double(m.x), y: Double(m.y)), z: Double(m.z), baseZ: Double(m.w), fan: fan)
+            : FoilMaterialPoint(sheet: CGPoint(x: Double(m.x), y: Double(m.y)), layer: Double(m.w), restZ: Double(m.z))
     }
 }
 
-/// A material point held under a pixel: every frame the pose's pan is solved so it lands there.
+/// A material point held under a pixel: every frame its current deformation is evaluated and the
+/// pose's pan solved so it lands there.
 struct FoilPin: Equatable {
     var material: FoilMaterialPoint
     var pixel: CGPoint
+}
+
+/// CPU mirror of the vertex shader's `deformSheet` (FoilShaders.metal): the same local fan, crease,
+/// gathering and hinge, so pins and inscriptions sit on the material the GPU draws.
+enum FoilDeform {
+    static let hingeRadius = 12.0
+
+    static func squash(_ pose: FoilPose) -> Double { 1 - 0.75 * pose.roll }
+
+    static func dentR2(_ p: SIMD2<Double>, _ d: FoilGPUDent, xs: Double) -> Double {
+        var v = p - SIMD2(Double(d.pos.x + d.splay), Double(d.pos.y))
+        v.x *= xs
+        let skid = SIMD2(Double(d.skid.x), Double(d.skid.y))
+        let sk = simd_length(skid)
+        let dir = sk > 0.5 ? skid / sk : SIMD2(1, 0)
+        let along = simd_dot(v, dir) - sk * 0.35
+        let perp = simd_dot(v, SIMD2(-dir.y, dir.x))
+        let sa = Double(d.radius) + sk * 0.6, sp = Double(d.radius)
+        return along * along / (sa * sa) + perp * perp / (sp * sp)
+    }
+
+    static func faceDepth(_ p: SIMD2<Double>, day: Double, z: Double, xs: Double, dents: [FoilGPUDent]) -> Double {
+        let di = Int(day + 0.5)
+        var out = z
+        for d in dents.prefix(FoilRenderer.maxDents) {
+            let applies = di < 32 && (d.dayMask >> UInt32(di)) & 1 != 0
+            let r2 = dentR2(p, d, xs: di == 0 ? 1 : xs)
+            let shim = Double(d.shim)
+            if applies {
+                let spread = 1 + day / 1.6
+                let w = exp(-r2 / (2 * spread * spread)) * Double(d.pull)
+                let tip = -Double(d.depth) * (1 - 0.55 * shim) - Double(di) * 0.6
+                out += (tip - out) * w
+            } else if di == 0 {
+                out += -Double(d.depth) * 0.45 * exp(-r2 * 0.5) * (1 - 0.55 * shim)
+            }
+        }
+        return out
+    }
+
+    static func localFan(_ p: SIMD2<Double>, pose: FoilPose) -> Double {
+        let e = pose.roll
+        guard e > 0 else { return 1 }
+        let v = p - SIMD2(pose.rollCenter.x, pose.rollCenter.y)
+        let k = exp(-simd_dot(v, v) / (2 * 170 * 170))
+        return 1 + (0.2 + 0.36 * k - 1) * e
+    }
+
+    /// The material point's current position (sheet space, before the slide), and how far past the
+    /// hinge's bend it has been rolled away (> 0: out of sight).
+    static func position(_ m: FoilMaterialPoint, pose: FoilPose, dents: [FoilGPUDent]) -> (p: SIMD3<Double>, cut: Double) {
+        let xy = SIMD2(Double(m.sheet.x), Double(m.sheet.y))
+        let day = Double(m.day)
+        let gap = FoilLayout.gap
+        let faceZ = -day * gap
+        let off = m.restZ - faceZ
+        let F = localFan(xy, pose: pose) * pose.fan
+        let zFace = faceDepth(xy, day: day, z: faceZ * F, xs: squash(pose), dents: dents)
+        let z = m.isFace ? zFace : zFace + off * F * (1 + (0.12 - 1) * pose.roll)
+        var p = SIMD3(xy.x, xy.y, z)
+        var cut = -1.0
+        if pose.open > 0.001 {
+            let hu = pose.rollCenter.x - xy.x
+            if hu > 0 {
+                let rb = hingeRadius
+                let tm = pose.open * Double.pi / 2
+                let th = min(hu / rb, tm)
+                let beyond = max(hu - rb * th, 0)
+                p.x = pose.rollCenter.x - rb * sin(th) - beyond * cos(tm)
+                p.z = z - rb * (1 - cos(th)) - beyond * sin(tm)
+                cut = beyond - (1 - pose.open) * 900
+            }
+        }
+        return (p, cut)
+    }
+
+    /// Where the material point is on the glass now.
+    static func screen(_ m: FoilMaterialPoint, pose: FoilPose, dents: [FoilGPUDent], layout: FoilLayout) -> CGPoint {
+        pose.project(position(m, pose: pose, dents: dents).p, layout: layout)
+    }
 }
 
 extension simd_float4x4 {
@@ -218,7 +312,7 @@ struct FoilFrame {
 @MainActor
 final class FoilRenderer: NSObject, MTKViewDelegate {
     /// Every alarm gets its dent (plus drafts, roots and morning contacts); no render cap below this.
-    static let maxDents = 256
+    nonisolated static let maxDents = 256
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private var sheetPipeline: MTLRenderPipelineState!
@@ -359,6 +453,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         u.inkAlpha = Float(f.inkAlpha)
         u.fan = Float(f.pose.fan)
         u.aperture = f.aperture
+        u.roll = SIMD4(Float(f.pose.rollCenter.x), Float(f.pose.rollCenter.y), Float(f.pose.roll), Float(f.pose.open))
         u.inkOn = f.glyphs.isEmpty || inkTexture == nil ? 0 : 1
         return u
     }
@@ -470,12 +565,11 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         }
         blit.endEncoding()
         let completions = picks.map(\.1)
-        let fan = Double(u.fan)
         command.addCompletedHandler { _ in
             let results = (0..<completions.count).map { i -> FoilPick in
                 let id = readback.contents().load(fromByteOffset: 4 * i, as: UInt32.self)
                 let m = matback.contents().load(fromByteOffset: 16 * i, as: SIMD4<Float>.self)
-                return FoilPick(ident: id, texel: m, fan: fan)
+                return FoilPick(ident: id, texel: m)
             }
             DispatchQueue.main.async {
                 for (done, r) in zip(completions, results) { done(r) }
@@ -560,7 +654,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
                 }
             }
         }
-        let cols = 64
+        let cols = 192
         let x0 = -0.35 * layout.size.width, x1 = 1.35 * layout.size.width
         var verts: [FoilSheetVertex] = []
         verts.reserveCapacity(rows.count * (cols + 1))
@@ -677,7 +771,7 @@ final class FoilGlyphAtlas {
     /// different pleats; from the resting eye they register into one time.
     /// `pleats` are the day pleats the strokes may live on (the featured alarm's days), so turning
     /// the sheet finds the time folded into the days it rings. The colon's two points take
-    /// pleats far apart, so they separate at visibly different depths.
+    /// pleats of neighbouring layers, so they separate at different depths and both stay in view.
     func layout(_ text: String, origin: CGPoint, width: CGFloat, pleats: [Int] = Array(0..<7)) -> [FoilGlyphInstance] {
         let pleats = pleats.isEmpty ? [0] : pleats
         let chars = Array(text)
@@ -700,7 +794,9 @@ final class FoilGlyphAtlas {
                 let h = CGFloat(v1 - v0) * Self.cell.height * k
                 let pleat: Int
                 if c == ":" {
-                    pleat = s == 0 ? pleats[0] : pleats[pleats.count - 1]
+                    // The two points on neighbouring layers of the alarm's days: opened, both stay in
+                    // view at different depths beside the hinge.
+                    pleat = s == 0 ? pleats[0] : pleats[min(1, pleats.count - 1)]
                 } else {
                     pleat = pleats[(i * 2 + s * 3 + 1) % pleats.count]
                 }

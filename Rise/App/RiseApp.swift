@@ -17,26 +17,47 @@ struct RiseApp: App {
                     // Rings Rise can see while it is in the foreground become observed history.
                     await AlarmScheduler.observeAlerts()
                 }
+                .task(id: scenePhase == .active) {
+                    // While Rise is open (only then), the stored mornings follow the clock: a
+                    // chain going quiet, a check's window closing, an open-ended chain needing
+                    // more appointments armed. Settled synchronously at each, then re-armed.
+                    guard scenePhase == .active else { return }
+                    await Self.followDeadlines()
+                }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             // Only on foreground: cheap, and it catches edits made while away.
             guard phase == .active else { return }
-            // Mission first, straight from stored state: it must be on screen before
-            // AlarmKit is consulted. beginMission syncs behind it.
-            if !openPendingMission() {
-                Task { await AlarmScheduler.sync() }
-            }
+            // The clock first, synchronously, then the morning straight from stored state: it
+            // must be on screen before AlarmKit is consulted. beginMission syncs behind it.
+            AlarmStore.shared.settle(now: Date())
+            openPendingMission()
+            Task { await AlarmScheduler.sync() }
         }
     }
 
-    /// Opening Rise while backups are still coming means you're here for the
-    /// mission: go straight to it instead of making you find the button.
+    /// Opening Rise while a morning is open (ringing, its check ringing, or spent and silent) goes
+    /// straight to that morning, at its layer, with its target and input.
     @MainActor
-    private func openPendingMission() -> Bool {
+    private func openPendingMission() {
         let store = AlarmStore.shared
-        guard !DebugScene.active, store.pendingMission == nil,
-              let (config, _) = store.activeSessions().first else { return false }
-        AlarmScheduler.beginMission(configID: config.id)
-        return true
+        guard !DebugScene.active, store.pendingMission == nil, store.state.entry(at: Date()) != nil else { return }
+        AlarmScheduler.beginMission(configID: nil, morning: store.state.entry(at: Date())?.morning)
+    }
+
+    /// Sleeps until the next stored deadline (at most a minute at a time), then settles and syncs.
+    @MainActor
+    private static func followDeadlines() async {
+        while !Task.isCancelled {
+            let now = Date()
+            let next = AlarmStore.shared.state.nextDeadline(after: now)
+            let wait = min(max((next ?? now.addingTimeInterval(60)).timeIntervalSince(now), 0.5), 60)
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled else { return }
+            if let next, Date() >= next {
+                AlarmStore.shared.settle(now: Date())
+                await AlarmScheduler.sync()
+            }
+        }
     }
 }

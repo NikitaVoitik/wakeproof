@@ -40,10 +40,12 @@ final class FoilRound3Tests: XCTestCase {
         XCTAssertEqual(FoilSheet.unresolvedLayer(c, exists: { _ in false }), 1)
     }
 
-    func testAScanLayerNeedsItsCode() {
+    func testAScanLayerAcceptsAnyReadableCodeByDefault() {
         var c = AlarmConfig()
         c.missions = [MissionStep(kind: .scan)]
-        XCTAssertEqual(FoilSheet.unresolvedLayer(c), 0)
+        // Nothing to register before sealing: any readable code wakes you.
+        XCTAssertNil(FoilSheet.unresolvedLayer(c))
+        XCTAssertNil(c.registeredCode)
         c.scanPayload = "96385074"
         XCTAssertNil(FoilSheet.unresolvedLayer(c))
     }

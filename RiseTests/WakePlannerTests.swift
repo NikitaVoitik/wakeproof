@@ -163,7 +163,7 @@ final class WakePlannerTests: XCTestCase {
         let check = try XCTUnwrap(WakePlanner.checkSession(for: c, completedAt: done))
         XCTAssertEqual(check.phase, .check)
         XCTAssertEqual(check.occurrence, date(2026, 12, 2, 7, 14))
-        XCTAssertEqual(check.backupsStart, date(2026, 12, 2, 7, 16))
+        XCTAssertEqual(check.confirmBy, date(2026, 12, 2, 7, 16))
 
         // Before it rings it is kept (not replaced by tomorrow's alarm), but not active.
         let before = date(2026, 12, 2, 7, 10)

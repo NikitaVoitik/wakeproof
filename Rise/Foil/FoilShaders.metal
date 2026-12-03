@@ -38,6 +38,7 @@ struct FoilUniforms {
     float inkOn;          // 1 when the ink texture holds a time
     float fan;            // the accordion fanned open by the roll (1 at rest)
     float4 aperture;      // an opening in today's face: sheet x, y, radius, open 0…1
+    float4 roll;          // the week opened around a contact: sheet x, y, local fan 0…1, hinge open 0…1
 };
 
 struct SheetVertex {
@@ -55,14 +56,19 @@ struct SheetOut {
     float minute;
     float panel;
     float baseZ;      // the pleat's undeformed, unfanned depth (material picking)
+    float cut;        // > 0: past the hinge's kept bend (opened away)
+    float bend;       // 0…1 along the quarter bend at the hinge
 };
 
 constant int kMaxDents = 256;
 
 // Anisotropic distance (in radii) from a dent, stretched along its skid.
-static float dentR2(float2 xy, constant FoilDent &d) {
+// `xs` < 1 while the week is opened: each contact creases across the sheet, so the pleats it
+// gathers are pinched at its minute all along the hinge.
+static float dentR2(float2 xy, constant FoilDent &d, float xs) {
     float2 c = d.pos + float2(d.splay, 0);
     float2 v = xy - c;
+    v.x *= xs;
     float sk = length(d.skid);
     float2 dir = sk > 0.5 ? d.skid / sk : float2(1, 0);
     float along = dot(v, dir) - sk * 0.35;
@@ -73,17 +79,18 @@ static float dentR2(float2 xy, constant FoilDent &d) {
 }
 
 // Depth of a face of day `day` at sheet point xy, starting from rest depth z.
-static float faceDepth(float2 xy, float day, float z, constant FoilUniforms &u, constant FoilDent *dents) {
+static float faceDepth(float2 xy, float day, float z, float xs, constant FoilUniforms &u, constant FoilDent *dents) {
     int di = int(day + 0.5);
     float out = z;
     int n = min(int(u.dentCount), kMaxDents);
     for (int i = 0; i < n; i++) {
         constant FoilDent &d = dents[i];
         bool applies = ((d.dayMask >> uint(di)) & 1u) != 0u;
-        float r2 = dentR2(xy, d);
+        // Today's face keeps each impression round (it is the face read face-on); the deeper days crease.
+        float r2 = dentR2(xy, d, di == 0 ? 1.0 : xs);
         if (applies) {
             // Deeper pleats are gathered through a wider cone: a long diagonal toward the glass.
-            float spread = 1.0 + abs(z) / (u.gap * u.fan * 1.6);
+            float spread = 1.0 + day / 1.6;
             float w = exp(-r2 / (2.0 * spread * spread)) * d.pull;
             float tip = -d.depth * (1.0 - 0.55 * d.shim) - float(di) * 0.6;
             out = mix(out, tip, w);
@@ -105,30 +112,84 @@ static float4 project(float3 w, constant FoilUniforms &u) {
     return float4(ndc * wv, zc * wv, wv);
 }
 
+static float squash(constant FoilUniforms &u) { return 1.0 - 0.75 * u.roll.z; }
+
+// The local fan: around the roll's contact the pleats open to a readable spacing (about a third of
+// the resting gap); away from it the week stays closed, so no stair of slabs forms.
+static float localFan(float2 xy, constant FoilUniforms &u) {
+    float e = u.roll.z;
+    if (e <= 0.0) return 1.0;
+    float2 v = xy - u.roll.xy;
+    float k = exp(-dot(v, v) / (2.0 * 170.0 * 170.0));
+    return mix(1.0, 0.2 + 0.36 * k, e);
+}
+
+struct Deformed {
+    float3 p;      // sheet space, deformed (before slide)
+    float restZ;   // the face-on resting depth (dents only): where the registered ink is printed
+    float cut;
+    float bend;
+};
+
+// Every point of the foil, in one place (FoilDeform mirrors this on the CPU for pins and labels).
+static Deformed deformSheet(float4 rest, float day, constant FoilUniforms &u, constant FoilDent *dents) {
+    Deformed o;
+    float2 xy = rest.xy;
+    float faceZ = -day * u.gap;
+    float off = rest.z - faceZ;                    // 0 on the face, behind it on its night return and folds
+    float F = localFan(xy, u) * u.fan;
+    float e = u.roll.z;
+    float xs = squash(u);
+    float zFace = faceDepth(xy, day, faceZ * F, xs, u, dents);
+    float zRest = e > 0.0 || u.fan != 1.0 ? faceDepth(xy, day, faceZ, 1.0, u, dents) : zFace;
+    bool face = rest.w > 0.5;
+    // The night return rides close behind its own day while the week is opened: one lip per day.
+    float z = face ? zFace : zFace + off * F * mix(1.0, 0.12, e);
+    o.restZ = face ? zRest : zRest + off;
+    o.p = float3(xy, z);
+    o.cut = -1.0;
+    o.bend = 0.0;
+    float open = u.roll.w;
+    if (open > 0.001) {
+        // The hinge through the contact: past it every layer turns back through a quarter bend,
+        // and what lies beyond the bend is rolled away out of sight.
+        float hu = u.roll.x - xy.x;
+        if (hu > 0.0) {
+            float rb = 12.0;
+            float tm = open * 1.5707963;
+            float th = min(hu / rb, tm);
+            float beyond = max(hu - rb * th, 0.0);
+            o.p.x = u.roll.x - rb * sin(th) - beyond * cos(tm);
+            o.p.z = z - rb * (1.0 - cos(th)) - beyond * sin(tm);
+            o.bend = th / 1.5707963;
+            o.cut = beyond - (1.0 - open) * 900.0;
+        }
+    }
+    return o;
+}
+
 vertex SheetOut foilSheetVertex(uint vid [[vertex_id]],
                                 const device SheetVertex *verts [[buffer(0)]],
                                 constant FoilUniforms &u [[buffer(1)]],
                                 constant FoilDent *dents [[buffer(2)]]) {
     SheetVertex v = verts[vid];
-    float3 p = v.rest.xyz;
-    p.z *= u.fan;
     // Dents are pressed into the sheet itself; sliding carries them (and the graduations) along.
-    float2 xy = v.rest.xy;
-    if (v.rest.w > 0.5) {
-        p.z = faceDepth(xy, v.info.x, v.rest.z * u.fan, u, dents);
-    }
+    Deformed d = deformSheet(v.rest, v.info.x, u, dents);
+    float3 p = d.p;
     p.y += u.slideY;
     float4 w = u.model * float4(p, 1.0);
     SheetOut o;
     o.position = project(w.xyz, u);
     o.world = w.xyz;
-    o.sheet = xy;
-    o.rest = p;
+    o.sheet = v.rest.xy;
+    o.rest = float3(v.rest.x, v.rest.y + u.slideY, d.restZ);
     o.day = v.info.x;
     o.face = v.rest.w;
     o.minute = v.info.y;
     o.panel = v.info.w;
     o.baseZ = v.rest.z;
+    o.cut = d.cut;
+    o.bend = d.bend;
     return o;
 }
 
@@ -162,6 +223,8 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
                                   texture2d<float> ink [[texture(0)]]) {
     // Turned over for history: only the sheet's own underside, not the pleats behind it.
     if (u.underside > 0.99 && in.panel > 0.5) discard_fragment();
+    // Rolled away past the hinge's bend.
+    if (in.cut > 0.0) discard_fragment();
     // The morning's opening in today's face: the evening print on the face behind shows through,
     // and the opening's rim is the waking face's own lip.
     float apertureLip = 0;
@@ -178,7 +241,11 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     // the strokes separate into the folded week with true occlusion.
     float inkCover = 0;
     float slitLip = 0;
+    float blind = 0;   // a stroke that lives deeper, left as a blind impression once the week opens
     float solid = 1;   // < 1 inside a slit: alpha-to-coverage antialiases the cut
+    // Opened, the slits close: each stroke stays on its own material, and the nearer layers keep
+    // only a blind impression of it instead of a black stencil.
+    float heal = smoothstep(0.05, 0.4, u.roll.z);
     if (u.inkOn > 0.5 && u.underside < 0.5) {
         float2 k = inkAt(in, u, ink);
         float aa = max(fwidth(k.x) * 0.8, 0.004);
@@ -189,32 +256,35 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         if (cover > 0.001) {
             if (layer < mine - 0.25) {
                 // A nearer layer: cut through. Coverage keeps the slit edge antialiased under MSAA.
-                if (cover > 0.985) discard_fragment();
-                solid = 1.0 - cover;
+                float c2 = cover * (1.0 - heal);
+                if (c2 > 0.985) discard_fragment();
+                solid = 1.0 - c2;
+                blind = cover * heal;
             } else if (abs(layer - mine) < 0.25) {
                 inkCover = cover;
-            } else if (in.face > 0.5) {
+            } else if (in.face > 0.5 && heal < 0.5) {
                 // A deeper pleat gathered toward the glass can pass in front of the stroke's own
                 // pleat. Wherever it does, it is the visible surface there, so it carries the ink:
                 // the resting time stays whole, and the stroke stays on the material that shows it.
-                float ownerZ = faceDepth(in.sheet, float(owner), -float(owner) * u.gap * u.fan, u, dents);
+                float ownerZ = faceDepth(in.sheet, float(owner), -float(owner) * u.gap, 1.0, u, dents);
                 if (in.rest.z > ownerZ - 0.75) inkCover = cover;
             }
         }
         // The cut's lip: a thin dark edge just outside each slit on nearer layers.
-        if (layer < mine - 0.25) slitLip = max(slitLip, smoothstep(0.5 - aa * 4.0, 0.5, k.x) * u.inkAlpha);
+        if (layer < mine - 0.25) slitLip = max(slitLip, smoothstep(0.5 - aa * 4.0, 0.5, k.x) * u.inkAlpha * (1.0 - heal));
     }
     float3 nw;
     float ridges = 0;
     float dentField = 0;
     float hi = 0;
     float shim = 0;
+    float xs = in.day < 0.5 ? 1.0 : squash(u);
     if (in.face > 0.5) {
         // Analytic normal from the height field: smooth at any magnification.
         float e = 0.75 / max(u.zoom, 0.2);
-        float z0 = faceDepth(in.sheet, in.day, 0, u, dents);
-        float zx = faceDepth(in.sheet + float2(e, 0), in.day, 0, u, dents);
-        float zy = faceDepth(in.sheet + float2(0, e), in.day, 0, u, dents);
+        float z0 = faceDepth(in.sheet, in.day, 0, xs, u, dents);
+        float zx = faceDepth(in.sheet + float2(e, 0), in.day, 0, xs, u, dents);
+        float zy = faceDepth(in.sheet + float2(0, e), in.day, 0, xs, u, dents);
         float3 local = normalize(float3(-(zx - z0) / e, -(zy - z0) / e, 1.0));
 
         // Graduations: minute ridges, buckling into whorls around each touch.
@@ -228,7 +298,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
             constant FoilDent &d = dents[i];
             bool applies = ((d.dayMask >> uint(di)) & 1u) != 0u || di == 0;
             if (!applies) continue;
-            float r2 = dentR2(in.sheet, d);
+            float r2 = dentR2(in.sheet, d, xs);
             float w = exp(-r2 / 4.5);
             dentField = max(dentField, exp(-r2 * 0.5) * abs(d.depth) / 10.0);
             hi = max(hi, d.highlight * exp(-r2 / 3.0));
@@ -252,6 +322,11 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         local = normalize(local + float3(-g * 0.9, 0));
         nw = normalize((u.model * float4(local, 0)).xyz);
         if (!front) nw = -nw;
+        if (in.bend > 0.001) {
+            // Turning through the hinge's bend: the geometric normal carries the curl.
+            nw = normalize(cross(dfdx(in.world), dfdy(in.world)));
+            if (nw.z < 0) nw = -nw;
+        }
     } else {
         // Returns and midnight folds: geometric normal, turned toward the eye.
         nw = normalize(cross(dfdx(in.world), dfdy(in.world)));
@@ -265,7 +340,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         for (int i = 0; i < nd; i++) {
             constant FoilDent &d = dents[i];
             if (((d.dayMask >> uint(di)) & 1u) == 0u || d.pull < 0.01) continue;
-            float r2 = dentR2(in.sheet, d);
+            float r2 = dentR2(in.sheet, d, xs);
             float spread = 1.0 + float(di) * 0.65;
             float ring = exp(-r2 / (2.0 * spread * spread)) - exp(-r2 / (0.7 * spread * spread));
             contact = max(contact, max(ring, 0.0) * d.pull * (di > 0 || in.face < 0.5 ? 1.0 : 0.5));
@@ -313,6 +388,14 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         color = mix(color, float3(0.10, 0.16, 0.34), clamp(dentField, 0.0, 1.0) * (0.4 + 0.6 * u.underside));
     }
     color *= depthFade;
+    // The hinge's bends: today's is the one lit midnight bend, the deeper days' are its lips.
+    if (in.bend > 0.001) {
+        float crest = sin(min(in.bend, 1.0) * 3.14159);
+        float lit = (in.day < 0.5 && in.face > 0.5) ? 0.42 : 0.16;
+        color += float3(0.95, 0.90, 1.0) * crest * lit * (1.0 - u.night * 0.5);
+    }
+    // A deeper stroke left on a nearer layer as a blind impression.
+    color *= 1.0 - 0.22 * blind;
     // The opening's rim: a lit lip catching the low light on its inner edge.
     color = mix(color, color * 0.45 + float3(0.25, 0.22, 0.2) * apertureLip, apertureLip * 0.6);
     if (front && inkCover > 0) {
@@ -339,10 +422,12 @@ fragment SheetPick foilSheetID(SheetOut in [[stage_in]],
                                texture2d<float> ink [[texture(0)]]) {
     if (u.inkOn > 0.5 && u.underside < 0.5) {
         float2 k = inkAt(in, u, ink);
-        if (k.x * u.inkAlpha > 0.5 && layerOf(in) < float(int(k.y + 0.5)) * 2.0 - 0.25) discard_fragment();
+        if (u.roll.z < 0.2 && k.x * u.inkAlpha > 0.5 && layerOf(in) < float(int(k.y + 0.5)) * 2.0 - 0.25) discard_fragment();
     }
+    if (in.cut > 0.0) discard_fragment();
     SheetPick out;
-    out.material = float4(in.sheet, in.rest.z, in.baseZ);
+    // The material point: sheet x, y, the mesh row's rest depth, and its layer (day, +½ on its return).
+    out.material = float4(in.sheet, in.baseZ, in.day + (in.face > 0.5 ? 0.0 : 0.5));
     uint best = 0x10000u + uint(in.panel + 0.5);
     out.ident = best;
     if (in.face < 0.5) return out;
@@ -353,7 +438,7 @@ fragment SheetPick foilSheetID(SheetOut in [[stage_in]],
         constant FoilDent &d = dents[i];
         bool applies = ((d.dayMask >> uint(di)) & 1u) != 0u || di == 0;
         if (!applies || d.ident == 0u) continue;
-        float w = exp(-dentR2(in.sheet, d) / 3.2);
+        float w = exp(-dentR2(in.sheet, d, squash(u)) / 3.2);
         if (w > bestW) { bestW = w; best = d.ident; }
     }
     out.ident = best;

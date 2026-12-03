@@ -19,7 +19,7 @@ struct StopAlarmIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         if let id = UUID(uuidString: alarmID) {
             try? AlarmManager.shared.stop(id: id)
-            AlarmScheduler.noteRing(alarmID: id)
+            AlarmScheduler.noteRing(alarmID: id, evidence: .stopped)
         }
         return .result()
     }
@@ -52,7 +52,7 @@ struct StartMissionIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         if let id = UUID(uuidString: alarmID) {
             try? AlarmManager.shared.stop(id: id)
-            AlarmScheduler.noteRing(alarmID: id)
+            AlarmScheduler.noteRing(alarmID: id, evidence: .opened)
         }
         if configID.hasPrefix("test:"), let test = UUID(uuidString: String(configID.dropFirst(5))) {
             AlarmScheduler.beginTest(id: test)

@@ -207,7 +207,7 @@ final class FoilModelTests: XCTestCase {
         r.marks = [WakeMark(kind: .backup, at: ring.addingTimeInterval(180)), WakeMark(kind: .backup, at: ring.addingTimeInterval(360)),
                    WakeMark(kind: .checkPassed, at: ring.addingTimeInterval(1020))]
         let text = FoilText.history(r)
-        XCTAssertTrue(text.hasPrefix("8 min to finish · 2 backups · check passed "))
+        XCTAssertTrue(text.hasPrefix("8 min to finish · 2 backups seen ringing · check passed "), text)
         XCTAssertTrue(text.hasSuffix("no emergency stop"))
         r.outcome = .escaped
         XCTAssertTrue(FoilText.history(r).hasPrefix("Stopped after 8 min"))

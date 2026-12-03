@@ -55,6 +55,14 @@ enum PhotoStore {
         FileManager.default.fileExists(atPath: imageURL(id).path) && FileManager.default.fileExists(atPath: printURL(id).path)
     }
 
+    /// The reference decodes: its picture reads as an image and its feature print unarchives.
+    static func readable(_ id: String) -> Bool {
+        guard let image = UIImage(contentsOfFile: imageURL(id).path), image.cgImage != nil,
+              let data = try? Data(contentsOf: printURL(id)),
+              (try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data)) != nil else { return false }
+        return true
+    }
+
     static func delete(_ id: String) {
         try? FileManager.default.removeItem(at: imageURL(id))
         try? FileManager.default.removeItem(at: printURL(id))

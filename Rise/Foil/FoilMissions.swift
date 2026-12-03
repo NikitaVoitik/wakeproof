@@ -30,8 +30,7 @@ struct FoilMissionLayer: View {
         case .walk: FoilWalk(step: step, memory: memory, onSolved: onSolved)
         case .order: FoilOrder(step: step, memory: memory, onSolved: onSolved)
         case .photo: FoilPhoto(step: step, photoID: step.photoID ?? config?.photoID ?? "", onSolved: onSolved)
-        case .scan: FoilScan(step: step, expected: config?.scanPayload,
-                             symbology: config?.scanSymbology.map { VNBarcodeSymbology(rawValue: $0) } ?? .qr, onSolved: onSolved)
+        case .scan: FoilScan(step: step, expected: config?.registeredCode, onSolved: onSolved)
         case .none: FoilHold(step: step, print: config?.touchPrint, progress: $holdProgress, onSolved: onSolved)
         case .substitute(_, _):
             FoilMath(step: MissionStep(kind: .math, difficulty: step.difficulty), memory: memory, onSolved: onSolved)
@@ -106,77 +105,64 @@ struct FoilBump: Equatable {
     var height: CGFloat
     /// Elliptical/rectangular extent (memory tiles, the equals bar): 1 = round.
     var aspect: CGFloat = 1
+    /// Drawn out along a skid (a dragged contact): the bump runs from `center` to `center + skid`.
+    var skid: CGVector = .zero
+    /// Whether its outline is drawn as a lit/shadowed rim (a skid's grooves have none).
+    var rim = true
+
+    /// Distance from (x, y) to the bump's spine in its own (aspect-scaled) radii: squared, and per axis.
+    func r2(_ x: CGFloat, _ y: CGFloat) -> (r2: CGFloat, dx: CGFloat, dy: CGFloat) {
+        var cx = center.x, cy = center.y
+        if skid != .zero {
+            let l2 = skid.dx * skid.dx + skid.dy * skid.dy
+            let t = max(0, min(1, ((x - center.x) * skid.dx + (y - center.y) * skid.dy) / l2))
+            cx += skid.dx * t; cy += skid.dy * t
+        }
+        let dx = (x - cx) / (radius * aspect), dy = (y - cy) / radius
+        return (dx * dx + dy * dy, dx, dy)
+    }
 }
 
-/// The continuous ridged surface every mission is made of: one set of graduations that
-/// bends over blisters and into hollows, lit from the low sideways light.
+/// How the sheet's graduations run across the glass behind a mission: the stage's pose maps a
+/// point of the waking face (sheet coordinates) to the screen and back. Flat by default.
+struct FoilRuling: Equatable {
+    var pose = FoilPose()
+    var layout = FoilLayout(size: .zero)
+
+    func screen(_ sheet: CGPoint) -> CGPoint { pose.project(SIMD3(sheet.x, sheet.y, 0), layout: layout) }
+    func sheet(_ screen: CGPoint) -> CGPoint? { pose.unproject(screen, z: 0, layout: layout) }
+
+    /// The sheet y of graduation `k` (ten minutes of the folded day apart, 00:00 at −44).
+    static func rule(_ k: Int) -> CGFloat { -44 + CGFloat(k) * FoilField.sheetPitch }
+}
+
+extension EnvironmentValues {
+    @Entry var foilRuling = FoilRuling()
+}
+
+/// The continuous ridged surface every mission is made of: the sheet's own graduations, in the
+/// sheet's material coordinates (they run exactly where the foil's lines run behind, at whatever
+/// angle the stage holds it), bending over blisters and into hollows, lit from the low light.
 struct FoilField: View {
     var bumps: [FoilBump]
-    /// The sheet's own graduation pitch (ten minutes of the folded day), so the field's ridges
-    /// are the same lines as the foil around it.
-    var spacing: CGFloat = FoilField.sheetPitch
     var tint: Color = FoilInk.bone
     /// How far the ridges run past the target area before fading into the sheet's own lines.
     var bleed: CGFloat = 40
     @State private var origin: CGPoint = .zero
+    @Environment(\.foilRuling) private var ruling
 
     static var sheetPitch: CGFloat { (UIScreen.main.bounds.height + 88) / 144 }
 
     var body: some View {
         Canvas { g, size in
+            // Bumps are given in the view's own coordinates; the canvas starts `bleed` earlier.
             let shifted = bumps.map { b -> FoilBump in
                 var b = b
                 b.center = CGPoint(x: b.center.x + bleed, y: b.center.y + bleed)
                 return b
             }
-            func field(_ x: CGFloat, _ y: CGFloat) -> (dy: CGFloat, shade: CGFloat) {
-                var dy: CGFloat = 0, shade: CGFloat = 0
-                for b in shifted where b.height != 0 {
-                    let dx = (x - b.center.x) / (b.radius * b.aspect), ddy = (y - b.center.y) / b.radius
-                    let r2 = dx * dx + ddy * ddy
-                    guard r2 < 6 else { continue }
-                    let e = exp(-r2 * r2 * 0.55)          // flat-topped: a blister, not a bump
-                    dy += b.height * (y - b.center.y) * 0.34 * e
-                    shade += b.height * (-dx * 0.55 - ddy * 0.8) * e * 1.4
-                }
-                return (dy, shade)
-            }
-            let step: CGFloat = 5
-            // In phase with the sheet's lines (00:00 sits 44 pt above the glass).
-            let top = origin.y - bleed
-            var y: CGFloat = ((-44 - top).truncatingRemainder(dividingBy: spacing) + spacing).truncatingRemainder(dividingBy: spacing)
-            while y < size.height {
-                var x: CGFloat = 0
-                var prev = CGPoint(x: 0, y: y + field(0, y).dy)
-                while x < size.width {
-                    let nx = min(x + step, size.width)
-                    let f = field(nx, y)
-                    let p = CGPoint(x: nx, y: y + f.dy)
-                    var seg = Path()
-                    seg.move(to: prev)
-                    seg.addLine(to: p)
-                    let o = 0.13 + max(min(f.shade, 1), -1) * 0.12
-                    g.stroke(seg, with: .color(tint.opacity(max(o, 0.03))), lineWidth: 0.9)
-                    prev = p
-                    x = nx
-                }
-                y += spacing
-            }
-            // The lit rim and the shadowed rim of each blister or hollow.
-            for b in shifted where abs(b.height) > 0.02 {
-                let rect = CGRect(x: b.center.x - b.radius * b.aspect, y: b.center.y - b.radius,
-                                  width: b.radius * 2 * b.aspect, height: b.radius * 2)
-                let shape = b.aspect == 1 ? Path(ellipseIn: rect) : Path(roundedRect: rect, cornerRadius: b.radius * 0.45)
-                let lit = b.height > 0
-                g.stroke(shape, with: .linearGradient(
-                    Gradient(colors: [tint.opacity(lit ? 0.32 * Double(b.height) : 0), .black.opacity(Double(abs(b.height)) * 0.6)]),
-                    startPoint: CGPoint(x: rect.minX, y: rect.minY), endPoint: CGPoint(x: rect.maxX, y: rect.maxY)),
-                    lineWidth: 1.6)
-                if !lit {
-                    g.fill(shape, with: .radialGradient(Gradient(colors: [.black.opacity(Double(-b.height) * 0.45), .clear]),
-                                                        center: b.center, startRadius: 0, endRadius: b.radius * 1.1))
-                }
-            }
+            FoilField.draw(in: &g, size: size, bumps: shifted, tint: tint, ruling: ruling,
+                           origin: CGPoint(x: origin.x - bleed, y: origin.y - bleed))
         }
         .padding(-bleed)
         // The ridges fade out over the bleed into the sheet's own lines: no rectangular edge.
@@ -196,6 +182,90 @@ struct FoilField: View {
         .onGeometryChange(for: CGPoint.self) { $0.frame(in: .global).origin } action: { origin = $0 }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    /// How far the material moves a graduation passing (x, y) across itself, and its light.
+    static func displacement(_ x: CGFloat, _ y: CGFloat, bumps: [FoilBump]) -> (d: CGFloat, shade: CGFloat) {
+        var d: CGFloat = 0, shade: CGFloat = 0
+        for b in bumps where b.height != 0 {
+            let (r2, dx, ddy) = b.r2(x, y)
+            guard r2 < 6 else { continue }
+            let e = exp(-r2 * r2 * 0.55)          // flat-topped: a blister, not a bump
+            d += b.height * ddy * b.radius * 0.34 * e
+            shade += b.height * (-dx * 0.55 - ddy * 0.8) * e * 1.4
+        }
+        return (d, shade)
+    }
+
+    /// The graduation polylines crossing a canvas whose top-left sits at `origin` on the glass,
+    /// in canvas coordinates, before any displacement: each runs along one sheet graduation.
+    static func graduations(size: CGSize, ruling: FoilRuling, origin g0: CGPoint) -> [[CGPoint]] {
+        let corners = [CGPoint(x: 0, y: 0), CGPoint(x: size.width, y: 0), CGPoint(x: 0, y: size.height), CGPoint(x: size.width, y: size.height)]
+            .compactMap { ruling.sheet(CGPoint(x: g0.x + $0.x, y: g0.y + $0.y)) }
+        guard corners.count == 4 else { return [] }
+        let sx0 = (corners.map(\.x).min() ?? 0) - 10, sx1 = (corners.map(\.x).max() ?? 0) + 10
+        let sy0 = corners.map(\.y).min() ?? 0, sy1 = corners.map(\.y).max() ?? 0
+        var out: [[CGPoint]] = []
+        var k = Int(((sy0 + 44) / sheetPitch).rounded(.down))
+        while FoilRuling.rule(k) <= sy1 {
+            let sy = FoilRuling.rule(k)
+            k += 1
+            guard sy >= sy0 else { continue }
+            // About 5 pt of glass per segment along this graduation.
+            let a = ruling.screen(CGPoint(x: sx0, y: sy)), b = ruling.screen(CGPoint(x: sx0 + 10, y: sy))
+            let step = 50 / max(hypot(b.x - a.x, b.y - a.y), 0.5)
+            var line: [CGPoint] = []
+            var sx = sx0
+            while true {
+                let s = ruling.screen(CGPoint(x: sx, y: sy))
+                line.append(CGPoint(x: s.x - g0.x, y: s.y - g0.y))
+                if sx >= sx1 { break }
+                sx = min(sx + step, sx1)
+            }
+            out.append(line)
+        }
+        return out
+    }
+
+    static func draw(in g: inout GraphicsContext, size: CGSize, bumps: [FoilBump], tint: Color, ruling: FoilRuling, origin: CGPoint) {
+        for line in graduations(size: size, ruling: ruling, origin: origin) {
+            var prev: CGPoint?
+            for (i, p) in line.enumerated() {
+                // Displaced across the graduation (its normal on the glass) by the material under it.
+                let a = line[max(i - 1, 0)], b = line[min(i + 1, line.count - 1)]
+                let len = max(hypot(b.x - a.x, b.y - a.y), 0.001)
+                var n = CGPoint(x: -(b.y - a.y) / len, y: (b.x - a.x) / len)
+                if n.y < 0 { n = CGPoint(x: -n.x, y: -n.y) }
+                let f = displacement(p.x, p.y, bumps: bumps)
+                let q = CGPoint(x: p.x + n.x * f.d, y: p.y + n.y * f.d)
+                if let from = prev {
+                    var seg = Path()
+                    seg.move(to: from)
+                    seg.addLine(to: q)
+                    let o = 0.13 + max(min(f.shade, 1), -1) * 0.16
+                    g.stroke(seg, with: .color(tint.opacity(max(o, 0.03))), lineWidth: 0.9)
+                }
+                prev = q
+            }
+        }
+        // The lit rim and the shadowed rim of each blister or hollow; a rimless hollow (the Hold's
+        // broad one) only darkens toward its floor.
+        for b in bumps where abs(b.height) > 0.02 && b.skid == .zero && (b.rim || b.radius > 60) {
+            let rect = CGRect(x: b.center.x - b.radius * b.aspect, y: b.center.y - b.radius,
+                              width: b.radius * 2 * b.aspect, height: b.radius * 2)
+            let shape = b.aspect == 1 ? Path(ellipseIn: rect) : Path(roundedRect: rect, cornerRadius: b.radius * 0.45)
+            let lit = b.height > 0
+            if b.rim {
+                g.stroke(shape, with: .linearGradient(
+                    Gradient(colors: [tint.opacity(lit ? 0.32 * Double(b.height) : 0), .black.opacity(Double(min(abs(b.height), 1)) * 0.6)]),
+                    startPoint: CGPoint(x: rect.minX, y: rect.minY), endPoint: CGPoint(x: rect.maxX, y: rect.maxY)),
+                    lineWidth: 1.6)
+            }
+            if !lit {
+                g.fill(shape, with: .radialGradient(Gradient(colors: [.black.opacity(Double(min(-b.height, 1.2)) * 0.4), .clear]),
+                                                    center: b.center, startRadius: 0, endRadius: b.radius * 1.1))
+            }
+        }
     }
 }
 
@@ -854,15 +924,19 @@ struct FoilOrder: View {
 
 // MARK: Hold
 
-/// One hollow, exactly where last night's touch rises: put the thumb in it and the two
-/// surfaces approach beneath it. Lifting (or any interruption) lets them spring apart.
+/// One hollow in the same ruled foil, where last night's touch rests: put a thumb anywhere in it
+/// and the two surfaces approach beneath it, the saved skid drawn through the material toward the
+/// thumb. Lifting early (or any interruption) springs that same surface back.
 struct FoilHold: View {
     let step: MissionStep
     let print: TouchPrint?
     @Binding var progress: Double
     let onSolved: () -> Void
     @State private var start: Date?
-    @State private var thumb = CGPoint(x: 0, y: 0)
+    /// Where the thumb is in the hollow (kept after an early lift, so the skid springs back from there).
+    @State private var thumb: CGPoint?
+    /// The surface's closure when nothing holds it: animated back to 0 on an early release.
+    @State private var resting: Double = 0
     @State private var done = false
     @State private var origin: CGPoint = .zero
     @State private var area: CGSize = .zero
@@ -870,30 +944,19 @@ struct FoilHold: View {
     @Environment(\.scenePhase) private var phase
 
     private var duration: Double { FoilSpec.holdSeconds(step.difficulty) }
+    static let hollowRadius: CGFloat = 122
 
     var body: some View {
         ZStack {
-            // One broad central hollow. Last night's print sits where it was left and is drawn
-            // toward wherever the thumb lands in the hollow as the surfaces close.
             let c = hollowCenter
-            FoilField(bumps: [FoilBump(center: c, radius: 132, height: -0.9 - 0.5 * progress)])
-            Circle()
-                .strokeBorder(LinearGradient(colors: [.black.opacity(0.75), FoilInk.bone.opacity(0.5)], startPoint: .top, endPoint: .bottom),
-                              lineWidth: 2)
-                .frame(width: 264, height: 264)
-                .position(c)
-                .allowsHitTesting(false)
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: start == nil)) { ctx in
                 let elapsed = frozen ?? start.map { ctx.date.timeIntervalSince($0) } ?? 0
                 let held = start != nil || frozen != nil
-                let f = min(max(elapsed / duration, 0), 1)
-                let goal = held ? thumb : c
-                let from = printPoint
-                let at = CGPoint(x: from.x + (goal.x - from.x) * f, y: from.y + (goal.y - from.y) * f)
+                let f = held ? min(max(elapsed / duration, 0), 1) : resting
                 ZStack {
-                    FoilOldPrint(radius: printRadius, closing: f)
-                        .position(at)
-                    if held {
+                    FoilHoldSurface(closing: f, hollow: c, thumb: thumb ?? c, skid: restingSkid)
+                    if held, let thumb {
+                        // The countdown rides just above the thumb, wherever it is in the hollow.
                         Text("\(String(format: "%.1f", max(duration - elapsed, 0))) s")
                             .font(.foilMono(26, .light)).engraved()
                             .position(x: thumb.x, y: thumb.y - 84)
@@ -907,11 +970,14 @@ struct FoilHold: View {
             }
             Circle()
                 .fill(.clear)
-                .frame(width: 264, height: 264)
+                .frame(width: Self.hollowRadius * 2, height: Self.hollowRadius * 2)
                 .contentShape(Circle())
                 .position(c)
                 .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("hold"))
-                    .onChanged { v in thumb = v.location; if start == nil, !done { start = Date() } }
+                    .onChanged { v in
+                        thumb = v.location
+                        if start == nil, !done { resting = 0; start = Date() }
+                    }
                     .onEnded { _ in release() })
                 .accessibilityElement()
                 .accessibilityLabel("Hollow")
@@ -921,7 +987,7 @@ struct FoilHold: View {
                 .onLongPressGesture(minimumDuration: duration, maximumDistance: 40) {
                     if !done { finish() }
                 } onPressingChanged: { down in
-                    if down { if start == nil, !done { start = Date() } } else { release() }
+                    if down { if start == nil, !done { thumb = thumb ?? c; start = Date() } } else { release() }
                 }
             VStack {
                 FoilInstruction(text: "Put a thumb in the hollow", detail: "\(Int(duration)) seconds")
@@ -936,9 +1002,10 @@ struct FoilHold: View {
             guard DebugScene.held else { return }
             Task {
                 try? await Task.sleep(for: .milliseconds(300))
+                // A thumb pressed off-centre, low and to the left, part-way through.
+                thumb = CGPoint(x: hollowCenter.x - 52, y: hollowCenter.y + 40)
                 frozen = duration * 0.55
                 progress = 0.55
-                thumb = hollowCenter
             }
         }
     }
@@ -946,30 +1013,91 @@ struct FoilHold: View {
     /// The hollow: broad and central, whatever the print.
     private var hollowCenter: CGPoint { CGPoint(x: area.width / 2, y: area.height * 0.54) }
 
-    /// Where last night's touch was left (inside the hollow's reach), and how big it was.
-    private var printPoint: CGPoint {
+    /// Last night's skid where it rests (inside the hollow's reach), in this view's coordinates:
+    /// the recorded path, ending where the finger left the glass, with its radii.
+    private var restingSkid: [FoilHoldSurface.Point] {
         let screen = UIScreen.main.bounds.size
         let c = hollowCenter
-        guard let a = print?.anchor else { return CGPoint(x: c.x + 60, y: c.y - 50) }
-        let p = CGPoint(x: a.x * screen.width - origin.x, y: a.y * screen.height - origin.y)
-        let d = hypot(p.x - c.x, p.y - c.y)
-        let k = d > 100 ? 100 / d : 1
-        return CGPoint(x: c.x + (p.x - c.x) * k, y: c.y + (p.y - c.y) * k)
+        let samples = print?.samples ?? []
+        guard let last = samples.last else {
+            // No print kept: a short neutral skid.
+            return [FoilHoldSurface.Point(at: CGPoint(x: c.x + 54, y: c.y - 30), radius: 20),
+                    FoilHoldSurface.Point(at: CGPoint(x: c.x + 40, y: c.y - 24), radius: 18)]
+        }
+        let anchor = CGPoint(x: last.x * screen.width - origin.x, y: last.y * screen.height - origin.y)
+        let d = hypot(anchor.x - c.x, anchor.y - c.y)
+        let k = d > 70 ? 70 / d : 1
+        let end = CGPoint(x: c.x + (anchor.x - c.x) * k, y: c.y + (anchor.y - c.y) * k)
+        var pts = samples.map { s in
+            FoilHoldSurface.Point(at: CGPoint(x: end.x + (s.x - last.x) * screen.width, y: end.y + (s.y - last.y) * screen.height),
+                                  radius: CGFloat(min(max(s.radius, 10), 30)))
+        }
+        // A long skid is shortened to fit the hollow, keeping its direction.
+        let length = zip(pts, pts.dropFirst()).reduce(CGFloat(0)) { $0 + hypot($1.1.at.x - $1.0.at.x, $1.1.at.y - $1.0.at.y) }
+        if length > 70 {
+            let s = 70 / length
+            pts = pts.map { FoilHoldSurface.Point(at: CGPoint(x: end.x + ($0.at.x - end.x) * s, y: end.y + ($0.at.y - end.y) * s), radius: $0.radius) }
+        }
+        return pts.count == 1 ? pts + [FoilHoldSurface.Point(at: CGPoint(x: end.x - 6, y: end.y + 4), radius: pts[0].radius)] : pts
     }
-    private var printRadius: CGFloat { CGFloat(min(max(print?.meanRadius ?? 20, 14), 30)) }
 
     private func release() {
         guard !done, start != nil else { return }
+        // Released early: the same surface springs back from where it had closed to.
+        resting = progress
         start = nil
-        // Released early: the surfaces spring apart.
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.5)) { progress = 0 }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.5)) { resting = 0; progress = 0 }
     }
 
     private func finish() {
         done = true
         start = nil
+        resting = 1
         FoilHaptics.knock()   // the two surfaces meet with a soft knock
         onSolved()
+    }
+}
+
+/// The hollow's material: one ruled surface with the hollow pressed into it, the saved skid as a
+/// groove drawn toward the thumb by `closing`, and the thumb's own pressure. Animatable, so an early
+/// release springs the surface itself back.
+struct FoilHoldSurface: View, Animatable {
+    struct Point: Equatable {
+        var at: CGPoint
+        var radius: CGFloat
+    }
+    var closing: Double
+    let hollow: CGPoint
+    let thumb: CGPoint
+    let skid: [Point]
+
+    var animatableData: Double {
+        get { closing }
+        set { closing = newValue }
+    }
+
+    var body: some View {
+        FoilField(bumps: Self.bumps(closing: closing, hollow: hollow, thumb: thumb, skid: skid))
+    }
+
+    /// The skid's end carried toward the thumb as the surfaces close.
+    static func skidPoints(closing: Double, thumb: CGPoint, skid: [Point]) -> [Point] {
+        guard let end = skid.last?.at else { return skid }
+        let f = CGFloat(min(max(closing, 0), 1))
+        let d = CGVector(dx: (thumb.x - end.x) * f, dy: (thumb.y - end.y) * f)
+        return skid.map { Point(at: CGPoint(x: $0.at.x + d.dx, y: $0.at.y + d.dy), radius: $0.radius) }
+    }
+
+    static func bumps(closing: Double, hollow: CGPoint, thumb: CGPoint, skid: [Point]) -> [FoilBump] {
+        let f = CGFloat(min(max(closing, 0), 1))
+        var out = [FoilBump(center: hollow, radius: FoilHold.hollowRadius, height: -(0.5 + 0.3 * f), rim: false)]
+        let pts = skidPoints(closing: closing, thumb: thumb, skid: skid)
+        for (a, b) in zip(pts, pts.dropFirst()) {
+            out.append(FoilBump(center: a.at, radius: max(a.radius * 0.7, 9), height: -(0.7 + 0.7 * f),
+                                skid: CGVector(dx: b.at.x - a.at.x, dy: b.at.y - a.at.y), rim: false))
+        }
+        if f > 0 { out.append(FoilBump(center: thumb, radius: 28, height: -(0.3 + 0.6 * f), rim: false)) }
+        return out
     }
 }
 
@@ -1001,12 +1129,17 @@ struct FoilPhoto: View {
     let onSolved: () -> Void
     @State private var camera = CameraModel()
     @State private var checking = false
+    /// The contour has slid onto the frozen frame.
+    @State private var aligned = false
+    /// Said only once the contour sits in register.
     @State private var registered = false
     @State private var miss: Double?
+    /// The reference, upright and cropped exactly as the opening shows it, and its edges.
+    @State private var referenceCrop: CGImage?
     @State private var contour: UIImage?
-    /// The accepted camera frame, frozen in the opening once it matched.
+    /// The accepted camera frame, upright and cropped exactly as the opening shows it.
     @State private var frozen: UIImage?
-    /// Where the reference contour sits relative to the frozen frame before it registers (fraction of size).
+    /// Where the reference sits on the frozen frame (fraction of the opening).
     @State private var shift: CGSize = .zero
     @State private var box: CGSize = CGSize(width: 350, height: 380)
 
@@ -1017,20 +1150,21 @@ struct FoilPhoto: View {
                 .padding(.top, 20)
             ZStack {
                 if let frozen {
-                    Image(uiImage: frozen).resizable().scaledToFill().frame(width: box.width, height: box.height)
+                    // Already cropped to the opening's aspect: drawn 1:1 with the contour.
+                    Image(uiImage: frozen).resizable().frame(width: box.width, height: box.height)
                         .saturation(0.25)
                 } else {
                     FoilCameraFeed(camera: camera)
                 }
                 if let contour {
-                    // The reference's edges: faint while framing, then they slide onto the frozen frame and lock.
-                    Image(uiImage: contour).renderingMode(.template).resizable().scaledToFill()
+                    // The reference's edges, in the same upright, cropped coordinates as the frame:
+                    // faint while framing, then they slide onto the frozen frame by the measured shift.
+                    Image(uiImage: contour).renderingMode(.template).resizable()
                         .frame(width: box.width, height: box.height)
                         .foregroundStyle(registered ? FoilInk.bone : FoilInk.amber)
                         .shadow(color: .black, radius: 0, x: 0.8, y: 0.8)
                         .opacity(frozen != nil ? 0.95 : 0.4)
-                        // It starts where the reference was taken and ends at the measured alignment.
-                        .offset(x: registered ? shift.width * box.width : 0, y: registered ? shift.height * box.height : 0)
+                        .offset(x: aligned ? shift.width * box.width : 0, y: aligned ? shift.height * box.height : 0)
                 }
                 if checking { Text("sampling…").font(.foil(13)).engraved() }
             }
@@ -1049,12 +1183,16 @@ struct FoilPhoto: View {
             .accessibilityAction { sample() }
             Spacer()
         }
-        .task {
-            camera.start()
-            contour = await Self.contour(reference)
+        .onAppear { camera.start() }
+        .task(id: Int(box.width.rounded())) {
+            // The reference as the opening shows it (its aspect-fill crop), and its contour.
+            guard box.width > 1, let ref = reference, let up = FoilPhotoFrame.upright(ref),
+                  let crop = FoilPhotoFrame.crop(up, toAspect: box.width / box.height) else { return }
+            referenceCrop = crop
+            contour = await FoilPhotoFrame.contour(crop)
             // Debug: the accepted frame is the stand-in view taken a little off from the reference
             // (a hand never frames twice the same), so the registration has something to measure.
-            if DebugScene.held { await accept(Self.standIn(dx: 14, dy: -10)) }
+            if DebugScene.held, frozen == nil { await accept(Self.standIn(dx: 14, dy: -10)) }
         }
         .onDisappear { camera.stop() }
     }
@@ -1082,30 +1220,22 @@ struct FoilPhoto: View {
         PhotoStore.thumbnail(photoID) ?? (DebugScene.fakeCamera ? Self.standIn() : nil)
     }
 
-    /// Freeze the accepted frame, find how the reference sits on it, and slide the contour into register.
+    /// Freeze the accepted frame (upright, cropped as shown), measure where the reference sits on
+    /// it in those same coordinates, slide the contour into register, and only then say so.
     private func accept(_ image: UIImage) async {
-        frozen = image
         camera.stop()
+        guard let up = FoilPhotoFrame.upright(image), let crop = FoilPhotoFrame.crop(up, toAspect: box.width / box.height) else { return }
+        frozen = UIImage(cgImage: crop)
         // Only a measured displacement moves the contour; an unmeasurable one leaves it where it is.
-        shift = await Self.offset(of: reference, onto: image) ?? .zero
+        if let ref = referenceCrop { shift = await FoilPhotoFrame.offset(reference: ref, frame: crop) ?? .zero }
         try? await Task.sleep(for: .milliseconds(250))
-        withAnimation(.spring(response: 0.6, dampingFraction: 0.8)) { registered = true }
+        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { aligned = true }
+        try? await Task.sleep(for: .milliseconds(600))
+        withAnimation(.easeOut(duration: 0.2)) { registered = true }
         FoilHaptics.knock()
         guard !DebugScene.held else { return }
         try? await Task.sleep(for: .milliseconds(900))
         onSolved()
-    }
-
-    /// The translation that aligns the reference onto the accepted frame (as a fraction of its size).
-    static func offset(of reference: UIImage?, onto frame: UIImage) async -> CGSize? {
-        guard let ref = reference?.cgImage, let cg = frame.cgImage else { return nil }
-        return await Task.detached {
-            let request = VNTranslationalImageRegistrationRequest(targetedCGImage: ref)
-            try? VNImageRequestHandler(cgImage: cg).perform([request])
-            guard let t = (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform else { return nil }
-            let w = CGFloat(cg.width), h = CGFloat(cg.height)
-            return CGSize(width: max(min(-t.tx / w, 0.2), -0.2), height: max(min(t.ty / h, 0.2), -0.2))
-        }.value
     }
 
     static func standIn(dx: CGFloat = 0, dy: CGFloat = 0) -> UIImage {
@@ -1116,13 +1246,55 @@ struct FoilPhoto: View {
             UIColor(white: 0.08, alpha: 1).setFill(); ctx.fill(CGRect(x: 0, y: 300 + dy, width: 300, height: 80))
         }
     }
+}
 
-    /// A faint edge contour of the saved reference.
-    static func contour(_ image: UIImage?) async -> UIImage? {
-        guard let image, let ci = CIImage(image: image) else { return nil }
-        return await Task.detached {
-            // Edges as an alpha mask, normalised to the picture's own strongest edge, so the
-            // contour can be drawn in bone over any frame.
+/// One coordinate system for the Photo layer: every image is made upright (its orientation applied)
+/// and cropped exactly as the opening's aspect fill shows it, before it is compared, registered
+/// or drawn. Offsets are fractions of that crop, x right and y down.
+enum FoilPhotoFrame {
+    /// The image with its orientation applied, at most `maxSide` pixels.
+    nonisolated static func upright(_ image: UIImage, maxSide: CGFloat = 1024) -> CGImage? {
+        let px = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        let k = min(1, maxSide / max(px.width, px.height, 1))
+        let size = CGSize(width: (px.width * k).rounded(), height: (px.height * k).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }.cgImage
+    }
+
+    /// The centred crop an aspect-fill of `aspect` (width / height) shows.
+    nonisolated static func crop(_ cg: CGImage, toAspect aspect: CGFloat) -> CGImage? {
+        guard aspect > 0 else { return nil }
+        let w = CGFloat(cg.width), h = CGFloat(cg.height)
+        let rect: CGRect = w / h > aspect
+            ? CGRect(x: ((w - h * aspect) / 2).rounded(), y: 0, width: (h * aspect).rounded(), height: h)
+            : CGRect(x: 0, y: ((h - w / aspect) / 2).rounded(), width: w, height: (w / aspect).rounded())
+        return cg.cropping(to: rect)
+    }
+
+    /// Where the reference's content sits on the frame: the translation (fraction of the crop,
+    /// x right, y down) that carries the reference's features onto the frame's.
+    static func offset(reference: CGImage, frame: CGImage) async -> CGSize? {
+        await Task.detached {
+            let request = VNTranslationalImageRegistrationRequest(targetedCGImage: reference, orientation: .up)
+            try? VNImageRequestHandler(cgImage: frame, orientation: .up).perform([request])
+            guard let t = (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform else { return nil }
+            // Vision gives the translation in pixels with y up; flipped to y down, as a fraction of the crop,
+            // it is where the reference's features land on the frame.
+            let w = CGFloat(frame.width), h = CGFloat(frame.height)
+            return CGSize(width: max(min(FoilPhotoFrame.sign.x * t.tx / w, 0.25), -0.25),
+                          height: max(min(FoilPhotoFrame.sign.y * t.ty / h, 0.25), -0.25))
+        }.value
+    }
+    /// Vision's alignment convention, pinned by the stand-in fixture test.
+    nonisolated static let sign = CGPoint(x: 1, y: -1)
+
+    /// A faint edge contour of an (upright, cropped) image, as an alpha mask the same size.
+    static func contour(_ cg: CGImage) async -> UIImage? {
+        await Task.detached {
+            let ci = CIImage(cgImage: cg)
             let context = CIContext(options: [.workingColorSpace: NSNull()])
             let edges = CIFilter.edges()
             edges.inputImage = ci
@@ -1148,8 +1320,8 @@ struct FoilPhoto: View {
             gain.biasVector = CIVector(x: -0.25, y: -0.25, z: -0.25, w: 0)
             let mask = CIFilter.maskToAlpha()
             mask.inputImage = gain.outputImage?.applyingFilter("CIColorClamp")
-            guard let out = mask.outputImage, let cg = context.createCGImage(out, from: ci.extent) else { return nil }
-            return UIImage(cgImage: cg)
+            guard let out = mask.outputImage, let made = context.createCGImage(out, from: ci.extent) else { return nil }
+            return UIImage(cgImage: made)
         }.value
     }
 }
@@ -1189,13 +1361,55 @@ struct FoilPreviewLayer: UIViewRepresentable {
 
 // MARK: Scan
 
-/// A code seen by the scanner: its payload and symbology.
+/// A code seen by the scanner: its payload and symbology, and the modules as the camera saw them
+/// (nil until they are read).
 struct FoilCode: Equatable {
     var payload: String
     var symbology: VNBarcodeSymbology
+    var observed: FoilSymbol.Modules? = nil
+
+    /// The same code (whatever geometry has been read for it so far).
+    func sameCode(as other: FoilCode?) -> Bool { other.map { $0.payload == payload && $0.symbology == symbology } ?? false }
+
+    #if DEBUG
+    /// The simulator's stand-in code, observed the way a camera would: a QR symbol is drawn, then
+    /// Vision reads it back and its modules come from what Vision decoded.
+    static func standIn(_ payload: String = "RISE-STAND-IN") -> FoilCode? {
+        let f = CIFilter.qrCodeGenerator()
+        f.message = Data(payload.utf8)
+        f.correctionLevel = "M"
+        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)),
+              let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
+        let request = VNDetectBarcodesRequest()
+        try? VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
+        if let o = request.results?.first, let p = o.payloadStringValue {
+            return FoilCode(payload: p, symbology: o.symbology, observed: FoilSymbol.observed(o, in: cg))
+        }
+        // No detector in this runtime: the drawn symbol itself is what is in view.
+        return FoilCode(payload: payload, symbology: .qr, observed: FoilSymbol.grid(cg, moduleSize: 12))
+    }
+    #endif
 }
 
-/// VisionKit scanner that reports the code currently in view (added, updated, removed).
+extension AlarmConfig {
+    /// The code this alarm requires (nil: any readable code), with its observed modules.
+    var registeredCode: FoilCode? {
+        guard let p = scanPayload else { return nil }
+        return FoilCode(payload: p, symbology: VNBarcodeSymbology(rawValue: scanSymbology ?? VNBarcodeSymbology.qr.rawValue),
+                        observed: scanModules.flatMap(FoilSymbol.Modules.init(encoded:)))
+    }
+
+    /// Requires exactly this code from now on, keeping the modules as observed (nil: any code).
+    mutating func register(_ code: FoilCode?) {
+        scanPayload = code?.payload
+        scanSymbology = code?.symbology.rawValue
+        scanModules = code?.observed?.encoded
+    }
+}
+
+/// VisionKit scanner that reports the code currently in view (added, updated, removed), with
+/// its modules read from what the camera saw: a 2-D symbol's decoded codewords (version, mask and
+/// error correction as observed), a linear symbol's bars sampled from a still of it.
 struct FoilScanner: UIViewControllerRepresentable {
     let onValue: (FoilCode?) -> Void
     static var isAvailable: Bool { DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
@@ -1212,75 +1426,153 @@ struct FoilScanner: UIViewControllerRepresentable {
     static func dismantleUIViewController(_ c: DataScannerViewController, coordinator: Coordinator) { c.stopScanning() }
     func makeCoordinator() -> Coordinator { Coordinator(onValue: onValue) }
 
+    @MainActor
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onValue: (FoilCode?) -> Void
+        /// Bars read from a still, per payload (a still is taken once per code).
+        private var bars: [String: FoilSymbol.Modules] = [:]
+        private var reading: Set<String> = []
         init(onValue: @escaping (FoilCode?) -> Void) { self.onValue = onValue }
-        private func report(_ all: [RecognizedItem]) {
-            let v = all.compactMap { item -> FoilCode? in
-                if case .barcode(let b) = item, let p = b.payloadStringValue { return FoilCode(payload: p, symbology: b.observation.symbology) }
+
+        private func report(_ all: [RecognizedItem], in s: DataScannerViewController) {
+            let seen = all.compactMap { item -> (FoilCode, VNBarcodeObservation)? in
+                if case .barcode(let b) = item, let p = b.payloadStringValue {
+                    return (FoilCode(payload: p, symbology: b.observation.symbology), b.observation)
+                }
                 return nil
             }.first
-            onValue(v)
+            guard var (code, observation) = seen else { onValue(nil); return }
+            code.observed = FoilSymbol.observed(observation, in: nil) ?? bars[code.payload]
+            onValue(code)
+            // A linear code's bars are read from a still of the code in view, once.
+            guard code.observed == nil, !reading.contains(code.payload) else { return }
+            reading.insert(code.payload)
+            Task { @MainActor in
+                defer { reading.remove(code.payload) }
+                guard let still = try? await s.capturePhoto(), let cg = FoilPhotoFrame.upright(still, maxSide: 2048) else { return }
+                let request = VNDetectBarcodesRequest()
+                try? VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
+                guard let o = request.results?.first(where: { $0.payloadStringValue == code.payload }),
+                      let m = FoilSymbol.observed(o, in: cg) else { return }
+                bars[code.payload] = m
+                var updated = code
+                updated.observed = m
+                onValue(updated)
+            }
         }
-        func dataScanner(_ s: DataScannerViewController, didAdd a: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems) }
-        func dataScanner(_ s: DataScannerViewController, didUpdate u: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems) }
-        func dataScanner(_ s: DataScannerViewController, didRemove r: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems) }
+        func dataScanner(_ s: DataScannerViewController, didAdd a: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems, in: s) }
+        func dataScanner(_ s: DataScannerViewController, didUpdate u: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems, in: s) }
+        func dataScanner(_ s: DataScannerViewController, didRemove r: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems, in: s) }
     }
 }
 
-/// Regenerates a code's actual modules: a 2-D grid (QR, Aztec, PDF417) or a row of bars (Code 128, EAN/UPC).
+/// A code's modules: a 2-D grid (QR, Aztec, PDF417, Data Matrix) or a row of bars.
 enum FoilSymbol {
-    enum Modules: Equatable { case grid([[Bool]]), bars([Bool]) }
+    enum Modules: Equatable {
+        case grid([[Bool]]), bars([Bool])
 
-    static func modules(_ code: FoilCode) -> Modules? {
-        let data = Data(code.payload.utf8)
-        func image(_ f: CIFilter) -> CGImage? {
-            guard let out = f.outputImage else { return nil }
-            return CIContext().createCGImage(out, from: out.extent)
+        /// "g:" rows of 0/1 separated by "," or "b:" one row.
+        var encoded: String {
+            switch self {
+            case .grid(let rows): return "g:" + rows.map { String($0.map { $0 ? "1" : "0" }) }.joined(separator: ",")
+            case .bars(let b): return "b:" + String(b.map { $0 ? "1" : "0" })
+            }
         }
-        switch code.symbology {
-        case .qr, .microQR:
-            let f = CIFilter.qrCodeGenerator(); f.message = data; f.correctionLevel = "M"
-            return image(f).map { .grid(grid($0, quiet: 1)) }
-        case .aztec:
-            let f = CIFilter.aztecCodeGenerator(); f.message = data
-            return image(f).map { .grid(grid($0, quiet: 0)) }
-        case .pdf417, .microPDF417:
-            let f = CIFilter.pdf417BarcodeGenerator(); f.message = data
-            return image(f).map { .grid(grid($0, quiet: 0)) }
-        case .ean8:
-            return ean8(code.payload).map { .bars($0) }
-        case .upce:
-            return upce(code.payload).map { .bars($0) }
-        case .ean13:
-            return ean13(code.payload).map { .bars($0) }
-        default:
-            let f = CIFilter.code128BarcodeGenerator(); f.message = data; f.quietSpace = 0
-            return image(f).map { .bars(bars($0)) }
+        init?(encoded s: String) {
+            let body = s.dropFirst(2)
+            let rows = body.split(separator: ",").map { $0.map { $0 == "1" } }
+            guard !rows.isEmpty, rows.allSatisfy({ !$0.isEmpty }) else { return nil }
+            if s.hasPrefix("g:") { self = .grid(rows) } else if s.hasPrefix("b:"), rows.count == 1 { self = .bars(rows[0]) } else { return nil }
         }
     }
 
-    /// One module per pixel run of the generator's output.
-    private static func pixels(_ cg: CGImage) -> (w: Int, h: Int, dark: (Int, Int) -> Bool) {
+    /// What to emboss for a code: the modules as observed, else (for the retail symbologies, whose
+    /// bars are fixed by their digits) the symbology's own encoding. Never another symbology.
+    static func modules(_ code: FoilCode) -> Modules? {
+        if let o = code.observed { return o }
+        switch code.symbology {
+        case .ean8: return ean8(code.payload).map { .bars($0) }
+        case .upce: return upce(code.payload).map { .bars($0) }
+        case .ean13: return ean13(code.payload).map { .bars($0) }
+        default: return nil
+        }
+    }
+
+    /// The modules of an observed symbol. A 2-D symbol is regenerated from its decoded descriptor
+    /// (the observed codewords, version, mask and correction level, so the same modules); a
+    /// linear one is sampled across its bars in `image` (upright, the observation's own frame).
+    static func observed(_ o: VNBarcodeObservation, in image: CGImage?) -> Modules? {
+        if let d = o.barcodeDescriptor, let f = CIFilter(name: "CIBarcodeGenerator") {
+            f.setValue(d, forKey: "inputBarcodeDescriptor")
+            guard let out = f.outputImage, let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
+            return grid(cg, moduleSize: 1)
+        }
+        guard let image else { return nil }
+        // The bar row through the middle of the code, from its left edge to its right, a little
+        // beyond each so the outermost bars are whole.
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        func px(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x * w, y: (1 - p.y) * h) }
+        let l = px(CGPoint(x: (o.topLeft.x + o.bottomLeft.x) / 2, y: (o.topLeft.y + o.bottomLeft.y) / 2))
+        let r = px(CGPoint(x: (o.topRight.x + o.bottomRight.x) / 2, y: (o.topRight.y + o.bottomRight.y) / 2))
+        let ext = CGVector(dx: (r.x - l.x) * 0.06, dy: (r.y - l.y) * 0.06)
+        return sampleBars(image, from: CGPoint(x: l.x - ext.dx, y: l.y - ext.dy), to: CGPoint(x: r.x + ext.dx, y: r.y + ext.dy)).map { .bars($0) }
+    }
+
+    /// Luminance sampled along a line across the bars, then read as modules.
+    static func sampleBars(_ cg: CGImage, from a: CGPoint, to b: CGPoint) -> [Bool]? {
+        let p = pixels(cg)
+        let n = max(Int(hypot(b.x - a.x, b.y - a.y) * 2), 64)
+        var lum: [UInt8] = []
+        for i in 0..<n {
+            let t = CGFloat(i) / CGFloat(n - 1)
+            let x = Int((a.x + (b.x - a.x) * t).rounded()), y = Int((a.y + (b.y - a.y) * t).rounded())
+            guard x >= 0, y >= 0, x < p.w, y < p.h else { continue }
+            lum.append(p.lum(x, y))
+        }
+        return bars(fromLuminance: lum)
+    }
+
+    /// Bars from a luminance profile: thresholded halfway between its darkest and lightest, the
+    /// light margins dropped, every run measured in units of the narrowest one.
+    static func bars(fromLuminance lum: [UInt8]) -> [Bool]? {
+        guard let lo = lum.min(), let hi = lum.max(), Int(hi) - Int(lo) > 40 else { return nil }
+        let mid = (Int(lo) + Int(hi)) / 2
+        let dark = lum.map { Int($0) < mid }
+        guard let first = dark.firstIndex(of: true), let last = dark.lastIndex(of: true) else { return nil }
+        var runs: [(Bool, Int)] = []
+        for d in dark[first...last] {
+            if let r = runs.last, r.0 == d { runs[runs.count - 1].1 += 1 } else { runs.append((d, 1)) }
+        }
+        // One module: the mean of the runs within half a narrowest run of the narrowest (pixel
+        // rounding makes single modules alternate between two widths).
+        let narrowest = Double(runs.map(\.1).min() ?? 0)
+        let singles = runs.map { Double($0.1) }.filter { $0 < narrowest * 1.5 }
+        let unit = singles.reduce(0, +) / Double(max(singles.count, 1))
+        guard unit > 0 else { return nil }
+        var out: [Bool] = []
+        for (d, n) in runs { out += Array(repeating: d, count: max(Int((Double(n) / unit).rounded()), 1)) }
+        return out
+    }
+
+    private static func pixels(_ cg: CGImage) -> (w: Int, h: Int, lum: (Int, Int) -> UInt8) {
         let w = cg.width, h = cg.height
         var buf = [UInt8](repeating: 255, count: w * h)
         let ctx = CGContext(data: &buf, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
                             space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue)
         ctx?.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         let copy = buf
-        return (w, h, { x, y in copy[y * w + x] < 128 })
+        return (w, h, { x, y in copy[y * w + x] })
     }
 
-    private static func grid(_ cg: CGImage, quiet: Int) -> [[Bool]] {
+    /// A rendered 2-D symbol read back as modules (`moduleSize` pixels each), its light margin trimmed.
+    static func grid(_ cg: CGImage, moduleSize: Int) -> Modules? {
         let p = pixels(cg)
-        // Generators emit one pixel per module; strip the quiet zone.
-        let q = p.w > 2 * quiet + 4 ? quiet : 0
-        return (q..<(p.h - q)).map { y in (q..<(p.w - q)).map { x in p.dark(x, y) } }
-    }
-
-    private static func bars(_ cg: CGImage) -> [Bool] {
-        let p = pixels(cg)
-        return (0..<p.w).map { p.dark($0, p.h / 2) }
+        let m = max(moduleSize, 1)
+        let rows = stride(from: m / 2, to: p.h, by: m).map { y in stride(from: m / 2, to: p.w, by: m).map { x in p.lum(x, y) < 128 } }
+        guard let top = rows.firstIndex(where: { $0.contains(true) }), let bottom = rows.lastIndex(where: { $0.contains(true) }) else { return nil }
+        let cols = rows[0].indices
+        guard let left = cols.first(where: { c in rows.contains { $0[c] } }), let right = cols.last(where: { c in rows.contains { $0[c] } }) else { return nil }
+        return .grid(rows[top...bottom].map { Array($0[left...right]) })
     }
 
     private static let eanL = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"]
@@ -1317,83 +1609,126 @@ enum FoilSymbol {
         return s.map { $0 == "1" }
     }
 
-    /// EAN-13 / UPC-A modules (95), for retail codes the generators don't cover.
+    /// EAN-13 / UPC-A modules (95).
     static func ean13(_ payload: String) -> [Bool]? {
         var digits = payload.compactMap(\.wholeNumberValue)
         if digits.count == 12, payload.count == 12 { digits.insert(0, at: 0) }   // UPC-A
         guard digits.count == 13 else { return nil }
-        let l = ["0001101", "0011001", "0010011", "0111101", "0100011", "0110001", "0101111", "0111011", "0110111", "0001011"]
         let g = ["0100111", "0110011", "0011011", "0100001", "0011101", "0111001", "0000101", "0010001", "0001001", "0010111"]
-        let r = ["1110010", "1100110", "1101100", "1000010", "1011100", "1001110", "1010000", "1000100", "1001000", "1110100"]
         let parity = ["LLLLLL", "LLGLGG", "LLGGLG", "LLGGGL", "LGLLGG", "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL"]
         var s = "101"
-        for (i, kind) in parity[digits[0]].enumerated() { s += (kind == "L" ? l : g)[digits[i + 1]] }
+        for (i, kind) in parity[digits[0]].enumerated() { s += (kind == "L" ? eanL : g)[digits[i + 1]] }
         s += "01010"
-        for i in 7..<13 { s += r[digits[i]] }
+        for i in 7..<13 { s += eanR[digits[i]] }
         s += "101"
         return s.map { $0 == "1" }
     }
 }
 
+/// How long the same readable code has stayed in the cut. It starts over whenever the code leaves
+/// view, a different code replaces it, or Rise leaves the foreground. Pure, so it can be tested.
+struct FoilScanDwell {
+    let hold: Double
+    /// The required payload (nil: any readable code).
+    let expected: String?
+    private(set) var since: Date?
+    private(set) var current: FoilCode?
+    private(set) var wrong = false
+
+    init(hold: Double, expected: String?) { self.hold = hold; self.expected = expected }
+
+    mutating func see(_ code: FoilCode?, at t: Date) {
+        guard let code else { since = nil; current = nil; return }
+        if let expected, code.payload != expected {
+            wrong = true; since = nil; current = nil
+            return
+        }
+        wrong = false
+        if since == nil || !code.sameCode(as: current) { since = t }
+        // The same code with more of its geometry read keeps its dwell.
+        current = code
+    }
+
+    /// Rise left the foreground: whatever was held must be held again from the start.
+    mutating func interrupt() { since = nil; current = nil }
+
+    func progress(at t: Date) -> Double { since.map { min(max(t.timeIntervalSince($0) / hold, 0), 1) } ?? 0 }
+}
+
 struct FoilScan: View {
     let step: MissionStep
-    let expected: String?
-    /// The symbology the code was registered with (its stand-in is drawn in that geometry).
-    var symbology: VNBarcodeSymbology = .qr
+    /// The required code (nil: any readable code), with its modules as observed at setup.
+    let expected: FoilCode?
     let onSolved: () -> Void
-    @State private var value: FoilCode?
+    @State private var dwell: FoilScanDwell
     @State private var modules: FoilSymbol.Modules?
     @State private var shown: Double?
-    @State private var since: Date?
     @State private var done = false
-    @State private var wrong = false
+    @Environment(\.scenePhase) private var phase
+
+    init(step: MissionStep, expected: FoilCode?, onSolved: @escaping () -> Void) {
+        self.step = step
+        self.expected = expected
+        self.onSolved = onSolved
+        _dwell = State(initialValue: FoilScanDwell(hold: FoilSpec.scanHold(step.difficulty), expected: expected?.payload))
+    }
 
     private var hold: Double { FoilSpec.scanHold(step.difficulty) }
 
     var body: some View {
-        content.onAppear {
-            if DebugScene.held {
-                let code = FoilCode(payload: expected ?? "RISE-STAND-IN", symbology: symbology)
-                value = code; modules = FoilSymbol.modules(code)
-                shown = 0.7   // the modules part-way risen, held still for the capture
+        content
+            .onAppear {
+                #if DEBUG
+                if DebugScene.held, let code = expected ?? FoilCode.standIn() {
+                    see(code)
+                    shown = 0.7   // the modules part-way risen, held still for the capture
+                }
+                #endif
             }
-        }
+            // Leaving the foreground breaks the dwell: the code must be held again in full.
+            .onChange(of: phase) { _, p in if p != .active { dwell.interrupt() } }
     }
 
     private var content: some View {
         VStack(spacing: 14) {
             FoilInstruction(text: done ? "Embossed" : "Hold a code in the cut",
-                            detail: wrong ? "A different code" : (done ? nil : "Keep it readable for \(hold.formatted()) s"))
+                            detail: dwell.wrong ? "A different code" : (done ? nil : (expected == nil ? "Any readable code · keep it readable for \(hold.formatted()) s" : "Keep it readable for \(hold.formatted()) s")))
                 .padding(.top, 20)
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: since == nil)) { ctx in
-                let f = since.map { min(ctx.date.timeIntervalSince($0) / hold, 1) } ?? 0
-                // The cut, with the observed symbol's own modules rising in its rim as it is held.
-                ZStack {
-                    Emboss(modules: modules, progress: shown ?? (done ? 1 : f))
-                        .mask {
-                            // Only the rim: the plate less the cut's opening.
-                            Rectangle().overlay(RoundedRectangle(cornerRadius: 8).padding(EdgeInsets(top: 44, leading: 44, bottom: 44, trailing: 44)).blendMode(.destinationOut))
-                                .compositingGroup()
-                        }
-                        .accessibilityHidden(true)
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: dwell.since == nil)) { ctx in
+                let f = dwell.progress(at: ctx.date)
+                VStack(spacing: 0) {
+                    // The cut, looking out at the code.
                     ZStack {
                         if FoilScanner.isAvailable {
                             FoilScanner { see($0) }
                         } else {
-                            // Simulator: press and hold the cut to present a stand-in of the saved code.
+                            // Simulator: press and hold the cut to present the stand-in code.
                             Color(white: 0.08)
-                                .overlay(Text(value == nil ? "press and hold: stand-in code" : "stand-in code in view").font(.foil(12)).engraved(FoilInk.boneFaint))
+                                .overlay(Text(dwell.current == nil ? "press and hold: stand-in code" : "stand-in code in view").font(.foil(12)).engraved(FoilInk.boneFaint))
                                 .gesture(DragGesture(minimumDistance: 0)
-                                    .onChanged { _ in if value == nil { see(FoilCode(payload: expected ?? "RISE-STAND-IN", symbology: symbology)) } }
+                                    .onChanged { _ in
+                                        #if DEBUG
+                                        if dwell.current == nil { see(expected ?? FoilCode.standIn()) }
+                                        #endif
+                                    }
                                     .onEnded { _ in see(nil) })
                         }
                     }
+                    .frame(height: 150)
                     .clipShape(.rect(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.35)], startPoint: .top, endPoint: .bottom), lineWidth: 1.4))
-                    .padding(44)
+                    .zIndex(1)
+                    // The cut's lower lip, lifting: the observed modules rise out of it as the
+                    // code is held, in the code's own geometry.
+                    Emboss(modules: modules, progress: shown ?? (done ? 1 : f))
+                        .frame(height: modules.map { if case .grid = $0 { return 150 } else { return 70 } } ?? 70)
+                        .padding(.horizontal, 26)
+                        .padding(.vertical, 12)
+                        .background(FoilLipPlate())
+                        .padding(.horizontal, 10)
+                        .accessibilityHidden(true)
                 }
-                .frame(height: 320)
-                .padding(.horizontal, 18)
+                .padding(.horizontal, 32)
                 .onChange(of: f >= 1) { _, full in if full { finish() } }
             }
             Spacer()
@@ -1402,30 +1737,34 @@ struct FoilScan: View {
 
     private func see(_ v: FoilCode?) {
         guard !done else { return }
-        if let v, let expected, v.payload != expected {
-            wrong = true
-            value = nil
-            since = nil
-            return
-        }
-        wrong = false
-        if v != value {
-            value = v
-            since = v == nil ? nil : Date()
-            if let v { modules = FoilSymbol.modules(v); FoilHaptics.detent() }
-        }
+        let before = dwell.current
+        dwell.see(v, at: Date())
+        guard let c = dwell.current else { modules = nil; return }
+        // The required code's modules as observed at setup, else what the camera sees now.
+        modules = c.observed ?? (expected?.sameCode(as: c) == true ? expected?.observed : nil) ?? FoilSymbol.modules(c)
+        if !c.sameCode(as: before) { FoilHaptics.detent() }
     }
 
     private func finish() {
         guard !done else { return }
         done = true
-        since = nil
         FoilHaptics.knock()
         Task { try? await Task.sleep(for: .milliseconds(650)); onSolved() }
     }
 
-    /// The actual modules, embossed: a lit top-left lip and a shadowed lower-right lip on each,
-    /// rising column by column with the hold.
+    /// The lip under the cut: a strip of the same foil, its upper edge the cut's lower lip.
+    private struct FoilLipPlate: View {
+        var body: some View {
+            UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10)
+                .fill(LinearGradient(colors: [Color(red: 0.2, green: 0.17, blue: 0.26), Color(red: 0.12, green: 0.1, blue: 0.16)],
+                                     startPoint: .top, endPoint: .bottom))
+                .overlay(UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10)
+                    .strokeBorder(LinearGradient(colors: [.black.opacity(0.8), FoilInk.bone.opacity(0.25)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+        }
+    }
+
+    /// The observed modules, embossed: a lit top-left lip and a shadowed lower-right lip on each,
+    /// rising from the cut's edge outward with the hold.
     private struct Emboss: View {
         let modules: FoilSymbol.Modules?
         let progress: Double
@@ -1436,7 +1775,7 @@ struct FoilScan: View {
                     let o = CGFloat(h) * 1.2
                     g.fill(Path(r.offsetBy(dx: o, dy: o)), with: .color(.black.opacity(0.7 * h)))
                     g.fill(Path(r.offsetBy(dx: -o * 0.5, dy: -o * 0.5)), with: .color(FoilInk.bone.opacity(0.45 * h)))
-                    g.fill(Path(r), with: .color(FoilInk.violet.opacity(0.25 + 0.5 * h)))
+                    g.fill(Path(r), with: .color(FoilInk.violet.opacity(0.2 + 0.6 * h)))
                 }
                 switch modules {
                 case .grid(let rows):
@@ -1444,9 +1783,10 @@ struct FoilScan: View {
                     let cell = min(size.height / CGFloat(n), size.width / CGFloat(m))
                     let x0 = (size.width - cell * CGFloat(m)) / 2
                     for (y, row) in rows.enumerated() {
+                        // Row by row away from the cut's edge.
+                        let f = Double(y) / Double(n)
+                        let h = max(0, min(1, (progress * 1.3 - f * 0.3)))
                         for (x, dark) in row.enumerated() where dark {
-                            let f = Double(x) / Double(m)
-                            let h = max(0, min(1, (progress * 1.3 - f * 0.3)))
                             raise(CGRect(x: x0 + CGFloat(x) * cell, y: CGFloat(y) * cell, width: cell, height: cell), h)
                         }
                     }
@@ -1456,7 +1796,7 @@ struct FoilScan: View {
                     for (i, dark) in b.enumerated() where dark {
                         let f = Double(i) / Double(b.count)
                         let h = max(0, min(1, (progress * 1.3 - f * 0.3)))
-                        raise(CGRect(x: x0 + CGFloat(i) * w, y: 10, width: w, height: size.height - 20), h)
+                        raise(CGRect(x: x0 + CGFloat(i) * w, y: 0, width: w, height: size.height), h)
                     }
                 }
             }

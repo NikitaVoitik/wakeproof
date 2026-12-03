@@ -53,10 +53,10 @@ private struct FoilSheetBody: View {
             // While a morning is outstanding (missions, spent backups, unfinished, the check) one
             // reserved lower edge carries its emergency stop in every view of the sheet: the week,
             // the edge, history, editing, the chain and capture, riding above any keyboard.
-            if let (config, _) = sheet.outstandingMorning {
+            if let (config, session) = sheet.outstandingMorning {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
-                    FoilEmergencyStrip(configID: config.id, compact: true)
+                    FoilEmergencyStrip(configID: config.id, morning: session.key(config.id), compact: true)
                         .padding(.top, 6)
                         .padding(.bottom, keyboardHeight > 0 ? 8 : sheet.safeBottom)
                         .background(FoilInk.night.opacity(0.92))
@@ -126,6 +126,8 @@ struct FoilFaceOverlay: View {
     @Bindable var sheet: FoilSheet
     @Environment(AlarmStore.self) private var store
     @State private var remindersOn = SigningExpiry.remindersOn
+    /// Undo: how far the loose patch has travelled back into its void (0 loose … 1 seated).
+    @State private var seat: CGFloat = DebugScene.double("RiseSeat").map { CGFloat($0) } ?? 0
 
     var body: some View {
         let size = sheet.size
@@ -134,7 +136,7 @@ struct FoilFaceOverlay: View {
             dateLine
             accessLine
             signingLine
-            if let featured = sheet.featured {
+            if let featured = sheet.featured, !DebugScene.hideLabels {
                 Text(FoilText.dayAndLabel(featured.date, label: featured.config.label, now: sheet.now) + (featured.config.enabled ? "" : " · off"))
                     .font(.foil(19, .regular))
                     .tracking(0.4)
@@ -149,15 +151,37 @@ struct FoilFaceOverlay: View {
             } else if store.configs.isEmpty {
                 emptyHollow
             }
-            dentLabels
-            if let id = sheet.touchedID, let config = store.config(id: id) {
+            if !DebugScene.hideLabels { dentLabels }
+            if let id = sheet.touchedID, let config = store.config(id: id), !DebugScene.hideLabels {
                 readout(config)
             }
             datedEdge
-            if sheet.culledDents > 0 {
-                Text("\(sheet.culledDents) more impressions than one pass can press · scroll the week")
+            if let sealed = sheet.sealCoverage {
+                // What AlarmKit accepted for the alarm just sealed: none, part, or through a time.
+                Text(sealed)
+                    .font(.foil(11.5, .medium))
+                    .engraved(sealed.contains("open Rise") || sealed.contains("not armed") ? FoilInk.amber : FoilInk.bone)
+                    .fixedSize()
+                    .position(x: size.width / 2, y: sheet.nearEdge.minY - 84)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+            }
+            let pages = sheet.pages
+            if pages.count > 1 {
+                // A week too dense for one pass is pressed in working pages of whole days; the dated
+                // edge's scrub jumps to the page holding its day, and this turns to the next one.
+                let shown = pages[sheet.currentPage]
+                Button { sheet.turnPage() } label: {
+                    Text("Pressed: \(dayRange(shown)) · page \(sheet.currentPage + 1) of \(pages.count) · next")
+                        .font(.foil(10.5, .semibold)).engraved(FoilInk.amber)
+                        .fixedSize().frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .position(x: size.width / 2, y: sheet.nearEdge.minY - 16)
+            } else if sheet.culledDents > 0 {
+                Text("\(sheet.culledDents) impressions not pressed")
                     .font(.foil(10)).engraved(FoilInk.amber)
-                    .position(x: size.width / 2, y: sheet.safeTop + 48)
+                    .position(x: size.width / 2, y: sheet.nearEdge.minY - 16)
                     .allowsHitTesting(false)
             }
             if let (config, session) = sheet.activeMorning {
@@ -175,6 +199,12 @@ struct FoilFaceOverlay: View {
                     .allowsHitTesting(false)
             }
         }
+    }
+
+    private func dayRange(_ days: [Int]) -> String {
+        func name(_ d: Int) -> String { d == 0 ? "Today" : sheet.startOfDay(d).formatted(.dateTime.weekday(.abbreviated)) }
+        guard let a = days.first, let b = days.last else { return "" }
+        return a == b ? name(a) : "\(name(a))–\(name(b))"
     }
 
     /// The honest answer about ringing, engraved under the date once it has been asked.
@@ -214,7 +244,10 @@ struct FoilFaceOverlay: View {
                     .fixedSize().frame(minWidth: 44, minHeight: 30)
             }
             .buttonStyle(.plain)
-            .position(x: sheet.size.width - 70, y: sheet.safeTop + 26)
+            // Its own measured line under the date line (and under the ringing notice when that is
+            // shown), left-aligned with it: it never shares a line with "turn over for history".
+            .frame(width: sheet.size.width - 32, alignment: .leading)
+            .position(x: sheet.size.width / 2, y: sheet.safeTop + (sheet.access == .denied || sheet.access == .unavailable ? 54 : 30))
             .accessibilityHint("Asks to send a notification two days and one day before Rise needs reinstalling.")
         }
     }
@@ -272,10 +305,16 @@ struct FoilFaceOverlay: View {
             let off = splay[c.id] ?? 0
             let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
             let rootScreen = sheet.stage.screen(root, z: -14)
+            let lip = sheet.lipScreen(c)
             ZStack(alignment: .topLeading) {
                 if abs(off) > 1 {
                     Path { p in p.move(to: rootScreen); p.addLine(to: apex) }
                         .stroke(FoilInk.boneFaint, lineWidth: 0.8)
+                }
+                if let lip, let at = layout[c.id] {
+                    // Opened: the name sits in the cleared space beside the hinge, led to its own lip.
+                    Path { p in p.move(to: CGPoint(x: at.x + 36, y: at.y)); p.addLine(to: lip) }
+                        .stroke(FoilInk.boneFaint, lineWidth: 0.7)
                 }
                 if showAll || !c.enabled {
                     VStack(alignment: .leading, spacing: 0) {
@@ -322,6 +361,11 @@ struct FoilFaceOverlay: View {
             let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
             let twins = sheet.coincident(c)
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
+            if let lip = sheet.lipScreen(c) {
+                // Opened: beside its lip, in the space the hinge cleared (left of it), never over the time.
+                wanted.append((c.id, CGPoint(x: max(lip.x - 58, 46), y: min(max(lip.y, sheet.safeTop + 70), bounds.maxY))))
+                continue
+            }
             wanted.append((c.id, CGPoint(x: min(max(apex.x + 34, bounds.minX), bounds.maxX),
                                          y: min(max(apex.y - 14 + (abs(off) > 1 ? 0 : twinIndex * 30), bounds.minY), bounds.maxY))))
         }
@@ -378,6 +422,10 @@ struct FoilFaceOverlay: View {
             }
             Text(FoilText.schedule(c, now: sheet.now)).font(.foil(12)).opacity(0.8)
             Text(c.enabled ? "On · hold the ridge to open it" : "Off · shim in · hold to open").font(.foil(11)).opacity(0.6)
+            // What the system actually holds for its next morning (none, part, or through a time).
+            if c.enabled, let coverage = FoilText.coverage(store.session(for: c.id), now: sheet.now) {
+                Text(coverage).font(.foil(11)).engraved(coverage.contains("open Rise") ? FoilInk.amber : FoilInk.boneDim)
+            }
         }
         .engraved()
         .fixedSize()
@@ -563,28 +611,44 @@ struct FoilFaceOverlay: View {
         .accessibilityAction(named: "Seal nap") { sheet.commitNap(print: nil) }
     }
 
-    /// The erased ridge's void stays in the sheet where it was; the same loose piece lies curled
-    /// just below it. Press (or push) the piece back into its void to restore the alarm.
+    /// The erased patch's void stays in the sheet where it was; the same patch lies curled just below
+    /// it. Undo seats that patch back into its void (it travels, flattens and its rules slide until
+    /// they register with the sheet's) and only then is the alarm restored; a neighbour sharing the
+    /// root was never cut and stays as it is.
     private func looseImpression(_ c: AlarmConfig) -> some View {
-        let void = sheet.looseAt ?? CGPoint(x: sheet.size.width / 2, y: sheet.nearEdge.minY - 120)
-        let piece = CGPoint(x: min(max(void.x + 18, 110), sheet.size.width - 110),
-                            y: min(void.y + 58, sheet.nearEdge.minY - 30))
+        let g = FoilPatchGeometry.of(c, layout: sheet.layout)
+        let at = sheet.looseAt ?? CGPoint(x: sheet.size.width / 2, y: sheet.nearEdge.minY - 120)
+        let void = CGPoint(x: at.x + g.size.width / 2 - g.contact.x, y: at.y)
+        let loosePos = CGPoint(x: min(max(void.x + 18, g.size.width / 2 + 8), sheet.size.width - g.size.width / 2 - 8),
+                               y: min(void.y + 64, sheet.nearEdge.minY - 30))
+        let k = seat
+        let piece = CGPoint(x: loosePos.x + (void.x - loosePos.x) * k, y: loosePos.y + (void.y - loosePos.y) * k)
         return ZStack(alignment: .topLeading) {
-            FoilVoid(label: c.displayLabel, time: c.timeText)
+            FoilPatch(geometry: g, negative: true)
                 .position(void)
                 .allowsHitTesting(false)
-            Path { p in p.move(to: void); p.addLine(to: piece) }
+            Path { p in p.move(to: void); p.addLine(to: loosePos) }
                 .stroke(FoilInk.boneFaint, style: StrokeStyle(lineWidth: 0.6, dash: [2, 3]))
+                .opacity(1 - k)
                 .allowsHitTesting(false)
-            Button { sheet.pressBack() } label: {
+            Button {
+                withAnimation(.easeInOut(duration: 0.7)) { seat = 1 }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(760))
+                    sheet.pressBack()
+                    seat = 0
+                }
+            } label: {
                 VStack(spacing: 3) {
-                    FoilRidgePiece(time: c.timeText, label: c.displayLabel, curl: 0.55)
-                    Text("loose · press it back").font(.foil(10)).engraved(FoilInk.boneDim)
+                    FoilPatch(geometry: g, slip: 1 - k)
+                        .rotation3DEffect(.degrees(30 * (1 - k)), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.6)
+                        .shadow(color: .black.opacity(0.7 * (1 - k)), radius: 6, x: 0, y: 5)
+                    Text("loose · press it back").font(.foil(10)).engraved(FoilInk.boneDim).opacity(1 - k)
                 }
             }
             .buttonStyle(.plain)
-            .rotationEffect(.degrees(-5))
-            .position(piece)
+            .rotationEffect(.degrees(-5 * (1 - k)))
+            .position(x: piece.x, y: piece.y + 8 * (1 - k))
             .accessibilityLabel("Loose impression \(c.timeText) \(c.displayLabel)")
             .accessibilityHint("Press it back into its void to restore the alarm.")
         }
@@ -601,14 +665,15 @@ struct FoilCrease: View {
 
     var body: some View {
         let size = sheet.size
-        let progress = store.missionProgress[config.id] ?? 0
-        let steps = config.missionSteps
+        // This morning's own chain and progress (held as it rang).
+        let progress = session.progress?.solved ?? 0
+        let steps = (session.held ?? config).missionSteps
         let current = steps[min(progress, steps.count - 1)]
         let title = session.acceptsConfirmation(at: sheet.now) ? "Wake-up check · Answer" :
             "Missions unfinished · Resume \(FoilSpec.name(current.kind))"
         let y0 = size.height * 0.42, y1 = size.height * 0.52
         Button {
-            AlarmScheduler.beginMission(configID: config.id)
+            AlarmScheduler.beginMission(configID: config.id, morning: session.key(config.id))
         } label: {
             ZStack {
                 // One taut crease: a ridge of light over a line of shadow.

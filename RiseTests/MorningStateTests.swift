@@ -57,22 +57,25 @@ final class MorningStateTests: XCTestCase {
         let later = t0.addingTimeInterval(9 * 60 + 61 + 600)
         XCTAssertFalse(s.isActive(at: later))
         state.settle(now: later)
-        XCTAssertEqual(state.unfinished[c.id]?.progress?.solved, 1)
+        XCTAssertEqual(state.unfinished[c.id]?.first?.progress?.solved, 1)
         XCTAssertTrue(state.sessions[c.id]?.completed == true, "the ringing slot is free for the next morning")
         XCTAssertTrue(state.history.isEmpty, "not logged as unfinished while it can still be finished")
         let relaunched = try JSONDecoder().decode(PersistedState.self, from: JSONEncoder().encode(state))
         XCTAssertEqual(relaunched.morning(for: c.id, at: later)?.progress?.solved, 1)
         // No more ringing.
-        let silent = relaunched.unfinished[c.id]!
+        let silent = relaunched.unfinished[c.id]!.first!
         XCTAssertTrue(WakePlanner.desiredBackups(configID: c.id, session: silent, now: later).isEmpty)
         // No clock expiry: still there the next evening, with its chain and target.
         state.settle(now: t0.addingTimeInterval(20 * 3600))
-        XCTAssertEqual(state.unfinished[c.id]?.progress?.solved, 1)
-        // Only the alarm's own next ring takes over (and logs it as unfinished).
+        XCTAssertEqual(state.unfinished[c.id]?.first?.progress?.solved, 1)
+        // Review round 3, item 2: the alarm's next ring does not evict it. Both mornings are open,
+        // the ringing one first; yesterday's keeps its own occurrence, attempt and progress.
         state.sessions[c.id] = WakeSession(occurrence: t0.addingTimeInterval(86400), backupsStart: t0.addingTimeInterval(86400 + 180), count: 3, interval: 180)
         state.settle(now: t0.addingTimeInterval(86400 + 10))
-        XCTAssertNil(state.unfinished[c.id])
-        XCTAssertEqual(state.history.last?.outcome, .unfinished)
+        XCTAssertEqual(state.unfinished[c.id]?.first?.progress?.solved, 1)
+        let open = state.mornings(for: c.id, at: t0.addingTimeInterval(86400 + 10))
+        XCTAssertEqual(open.map(\.occurrence), [t0.addingTimeInterval(86400), t0])
+        XCTAssertTrue(state.history.isEmpty, "still finishable: nothing logged as unfinished")
     }
 
     func testMissedCheckRecordsOnceAndRestartsMissionOne() {
@@ -84,7 +87,7 @@ final class MorningStateTests: XCTestCase {
         let done = t0.addingTimeInterval(480)
         let check = WakePlanner.checkSession(for: c, completedAt: done)!
         state.sessions[c.id] = check
-        let deadline = check.backupsStart
+        let deadline = check.confirmBy
         state.settle(now: deadline.addingTimeInterval(5))
         state.settle(now: deadline.addingTimeInterval(50)) // a second pass doesn't record again
         let marks = state.history.last!.marks!

@@ -36,8 +36,20 @@ struct WakeSession: Codable, Equatable, Sendable {
     /// Backups actually handed to AlarmKit (index -> fire date). Only these can ring.
     var armed: [Int: Date] = [:]
     /// Backups whose ring Rise saw (alerting in the foreground, or acted on from the alarm):
-    /// index -> the time it rang.
+    /// index -> when Rise saw it. The appointment itself is `backupDate(index)`; when it was
+    /// actually delivered is not known to Rise and is never written here.
     var observed: [Int: Date] = [:]
+    /// How each observed ring was seen (index -> evidence).
+    var evidence: [Int: RingEvidence] = [:]
+    /// A wake-up check's confirmation deadline (the deadline itself rings as the fresh attempt's
+    /// first alarm); its backups (`backupsStart`…) are exactly the fresh attempt's.
+    var deadline: Date?
+    /// The first ring of the morning this session belongs to (attempt 0's occurrence), so every
+    /// attempt, check and record of one morning finds the others.
+    var origin: Date?
+    /// The alarm as it was when this morning rang: its chain, targets, photo references, code and
+    /// last night's contact. Edits made afterwards apply to the next morning, not this one.
+    var held: AlarmConfig?
 
     init(occurrence: Date, backupsStart: Date, count: Int?, interval: TimeInterval, completed: Bool = false, phase: Phase = .mission) {
         self.occurrence = occurrence
@@ -48,7 +60,7 @@ struct WakeSession: Codable, Equatable, Sendable {
         self.phase = phase
     }
 
-    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, attempt, progress, checkMissedAt, armed, observed }
+    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, attempt, progress, checkMissedAt, armed, observed, evidence, deadline, origin, held }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -64,6 +76,35 @@ struct WakeSession: Codable, Equatable, Sendable {
         checkMissedAt = try? c.decodeIfPresent(Date.self, forKey: .checkMissedAt)
         armed = (try? c.decodeIfPresent([Int: Date].self, forKey: .armed)) ?? [:]
         observed = (try? c.decodeIfPresent([Int: Date].self, forKey: .observed)) ?? [:]
+        evidence = (try? c.decodeIfPresent([Int: RingEvidence].self, forKey: .evidence)) ?? [:]
+        deadline = try? c.decodeIfPresent(Date.self, forKey: .deadline)
+        origin = try? c.decodeIfPresent(Date.self, forKey: .origin)
+        held = try? c.decodeIfPresent(AlarmConfig.self, forKey: .held)
+    }
+
+    /// Which morning and attempt this is: every entry point, action and record binds to it.
+    func key(_ configID: UUID) -> MorningKey {
+        MorningKey(configID: configID, occurrence: occurrence, attempt: attempt)
+    }
+
+    /// The morning's first ring (attempt 0's occurrence).
+    var morningAt: Date { origin ?? occurrence }
+
+    /// When a wake-up check stops accepting "I'm up".
+    var confirmBy: Date { deadline ?? backupsStart }
+
+    /// The latest backup Rise saw ring, as (index, when seen).
+    var lastObserved: (index: Int, at: Date)? {
+        observed.max { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+
+    /// The next appointment AlarmKit actually holds after `now` (never a merely planned one).
+    func nextArmed(after now: Date) -> Date? { armed.values.filter { $0 > now }.min() }
+
+    /// Planned appointments still to come after `now` (nil: until done, no last one).
+    func plannedAhead(after now: Date) -> Int? {
+        guard let count else { return nil }
+        return (0..<max(count, 0)).filter { backupDate($0) > now }.count
     }
 
     var isOpenEnded: Bool { count == nil }
@@ -119,9 +160,10 @@ struct WakeSession: Codable, Equatable, Sendable {
     /// When the last alarm of this session rings. Open-ended: the last armed backup (Rise
     /// arms more whenever it runs), or the planned window before anything is armed.
     var end: Date {
-        if let count { return count > 0 ? backupDate(count - 1) : occurrence }
+        let floor = max(occurrence, deadline ?? occurrence)
+        if let count { return count > 0 ? max(backupDate(count - 1), floor) : floor }
         let window = backupDate(WakePlanner.openEndedWindow - 1)
-        return max(armedThrough ?? window, occurrence)
+        return max(armedThrough ?? window, floor)
     }
 
     /// The main alarm (or the check) has rung and isn't dealt with yet, and rings are still coming.
@@ -138,7 +180,7 @@ struct WakeSession: Codable, Equatable, Sendable {
 
     /// The wake-up check rang and its confirmation window closed without "I'm up".
     func checkLapsed(at now: Date) -> Bool {
-        phase == .check && !completed && now >= backupsStart
+        phase == .check && !completed && now >= confirmBy
     }
 
     /// A wake-up check that hasn't rung yet.
@@ -148,8 +190,26 @@ struct WakeSession: Codable, Equatable, Sendable {
 
     /// Ringing the check: you may confirm without a mission until the backups start.
     func acceptsConfirmation(at now: Date) -> Bool {
-        phase == .check && !completed && occurrence <= now && now < backupsStart
+        phase == .check && !completed && occurrence <= now && now < confirmBy
     }
+}
+
+/// One morning and attempt of one alarm: what launch, Resume, a backup's button, progress,
+/// completion and the emergency stop all bind to.
+struct MorningKey: Codable, Hashable, Sendable {
+    var configID: UUID
+    var occurrence: Date
+    var attempt: Int
+}
+
+/// How Rise knows a backup rang.
+enum RingEvidence: String, Codable, Sendable {
+    /// Seen alerting while Rise was in the foreground.
+    case alerting
+    /// The alarm's own Stop button.
+    case stopped
+    /// The alarm's own Mission button.
+    case opened
 }
 
 /// Pure scheduling logic, kept free of AlarmKit so it can be unit-tested.
@@ -197,23 +257,32 @@ enum WakePlanner {
     static func checkSession(for config: AlarmConfig, completedAt now: Date) -> WakeSession? {
         guard config.wakeCheckMinutes > 0 else { return nil }
         let check = now.addingTimeInterval(TimeInterval(config.wakeCheckMinutes * 60))
-        return WakeSession(
+        let deadline = check.addingTimeInterval(checkWindow)
+        let interval = TimeInterval(max(config.backupIntervalMinutes, 1) * 60)
+        // Armed before Rise leaves: the check, its deadline (which rings as the fresh attempt's
+        // first alarm) and the fresh attempt's own configured backups, at exactly the times the
+        // restart uses, so the restart adopts them instead of waiting for another foreground.
+        var s = WakeSession(
             occurrence: check,
-            backupsStart: check.addingTimeInterval(checkWindow),
+            backupsStart: deadline.addingTimeInterval(interval),
             count: backupCount(for: config),
-            interval: TimeInterval(max(config.backupIntervalMinutes, 1) * 60),
+            interval: interval,
             phase: .check
         )
+        s.deadline = deadline
+        return s
     }
 
     /// Decide which session should be armed right now.
     /// - Keeps a session whose main alarm already rang and whose mission is still open.
     /// - Otherwise plans the next occurrence from the current config (so edits apply immediately).
     static func plan(config: AlarmConfig, existing: WakeSession?, now: Date, calendar: Calendar = .current) -> WakeSession? {
-        guard config.enabled else { return nil }
+        // A morning already ringing, or a promised check, is kept whatever the alarm's switch
+        // says now (a one-off or Nap switches itself off once it has rung).
         if let existing, existing.isActive(at: now) || existing.isCheckPending(at: now) {
             return existing
         }
+        guard config.enabled else { return nil }
         return freshSession(for: config, after: now, calendar: calendar)
     }
 
@@ -222,13 +291,21 @@ enum WakePlanner {
     /// configured backups from one interval later. The earlier attempt stays in the history;
     /// this is attempt + 1.
     static func restartAfterMissedCheck(_ session: WakeSession, config: AlarmConfig) -> WakeSession {
-        let deadline = session.backupsStart
+        let deadline = session.confirmBy
         let interval = TimeInterval(max(config.backupIntervalMinutes, 1) * 60)
         var s = WakeSession(occurrence: deadline, backupsStart: deadline.addingTimeInterval(interval),
                             count: backupCount(for: config), interval: interval)
         s.attempt = session.attempt + 1
         s.checkMissedAt = deadline
         s.startedAt = deadline
+        s.origin = session.origin
+        s.held = session.held ?? config
+        // The appointments armed with the check are this attempt's: adopted, not re-planned.
+        if session.deadline != nil, session.backupsStart == s.backupsStart, session.interval == interval {
+            s.armed = session.armed
+            s.observed = session.observed
+            s.evidence = session.evidence
+        }
         return s
     }
 
@@ -245,6 +322,8 @@ enum WakePlanner {
 
     /// The wake-up check's own alarm.
     static func checkID(configID: UUID) -> UUID { backupID(configID: configID, index: -1) }
+    /// The check's deadline alarm (the fresh attempt's first ring).
+    static func deadlineID(configID: UUID) -> UUID { backupID(configID: configID, index: -2) }
 
     /// How many backups a session would like armed right now.
     static func wantedBackups(_ session: WakeSession, now: Date) -> Int {

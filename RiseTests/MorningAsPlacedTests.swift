@@ -7,7 +7,7 @@ import XCTest
 final class MorningAsPlacedTests: XCTestCase {
     private var cal: Calendar = {
         var c = Calendar(identifier: .gregorian)
-        c.timeZone = TimeZone(identifier: "UTC")!
+        c.timeZone = .current
         return c
     }()
     private func at(_ h: Int, _ m: Int, _ s: Int = 0) -> Date {
@@ -46,8 +46,15 @@ final class MorningAsPlacedTests: XCTestCase {
         st.sessions[c.id] = WakePlanner.plan(config: c, existing: st.sessions[c.id], now: at(6, 48), calendar: cal)
         XCTAssertEqual(placed(st.sessions[c.id]), [at(6, 46), at(6, 49), at(6, 52)])
         XCTAssertEqual(st.sessions[c.id]?.count, 3)
-        // After two have rung, the inscription counts them against the three placed.
-        XCTAssertTrue(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 50)).contains("Backup 2 of 3 rang"))
+        // Round 3: "rang" is only what Rise saw. Elapsed time alone claims nothing…
+        XCTAssertFalse(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 50)).contains("rang"))
+        // …the observed 06:49 backup is named by its ordinal against the three placed.
+        let s = st.sessions[c.id]!
+        st.sessions[c.id]?.armed = [0: s.backupDate(0), 1: s.backupDate(1), 2: s.backupDate(2)]
+        st.scheduledBackups[c.id] = [WakePlanner.backupID(configID: c.id, index: 1): s.backupDate(1)]
+        AlarmScheduler.noteRing(&st, alarmID: WakePlanner.backupID(configID: c.id, index: 1), at: at(6, 49, 30), evidence: .opened)
+        XCTAssertEqual(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 50)),
+                       "First train · Backup 2 of 3 rang · next 06:52")
     }
 
     func testUnfinishedMorningIsReachedFromEveryEntryAndKeepsItsInput() throws {
@@ -126,8 +133,11 @@ final class MorningAsPlacedTests: XCTestCase {
         AlarmScheduler.complete(&st, configID: c.id, now: at(6, 51), escaped: false)
         let r = st.history.last!
         XCTAssertEqual(r.marks?.filter { $0.kind == .backup }.map(\.at), [at(6, 46)])
-        XCTAssertEqual(r.backupsRung, 2, "the known count keeps the armed one whose delivery wasn't seen")
-        XCTAssertTrue(FoilText.history(r).contains("2 backups (1 seen ringing)"))
+        // Round 3, item 9: an elapsed armed appointment is not a ring; its delivery stays unknown.
+        XCTAssertEqual(r.backupsRung, 1)
+        XCTAssertEqual(r.marks?.first { $0.kind == .backup }?.observedAt, at(6, 46, 20))
+        XCTAssertEqual(r.marks?.filter { $0.kind == .armed }.map(\.ordinal), [2])
+        XCTAssertTrue(FoilText.history(r).contains("1 backup seen ringing · 1 more armed, delivery unknown"), FoilText.history(r))
     }
 
     func testAnUnarmedAppointmentIsNeverCountedAsRung() {
@@ -135,7 +145,7 @@ final class MorningAsPlacedTests: XCTestCase {
         var st = morning(c)
         AlarmScheduler.complete(&st, configID: c.id, now: at(6, 55), escaped: false)
         XCTAssertEqual(st.history.last?.backupsRung, 0)
-        XCTAssertEqual(st.history.last?.marks?.isEmpty, true)
+        XCTAssertEqual(st.history.last?.marks?.filter { $0.kind == .backup || $0.kind == .armed }.isEmpty, true)
     }
 
     func testStoppedTestCannotWithdrawAnother() {

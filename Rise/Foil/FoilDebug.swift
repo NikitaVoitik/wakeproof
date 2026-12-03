@@ -13,12 +13,25 @@ enum FoilDebug {
             let size = sheet.size
             switch scene {
             case "foil-edge":
-                sheet.stage.set { $0.anchor = CGPoint(x: size.width * 0.5, y: size.height * 0.45) }
                 sheet.settleEdge()
             case "foil-roll":
                 // Frozen part-way through the edge roll (the two-finger gesture can't be driven).
-                sheet.stage.set { $0.anchor = CGPoint(x: size.width * 0.5, y: size.height * 0.45) }
-                sheet.freezeRoll(DebugScene.double("RiseRoll") ?? 0.45)
+                sheet.freezeRoll(DebugScene.double("RiseRoll") ?? 0.5)
+            case "foil-roll-contact":
+                // The thumb planted on the featured contact itself, the second finger halfway.
+                let c = sheet.stage.screen(sheet.rollContact)
+                sheet.freezePlantedRoll(thumb: c, DebugScene.double("RiseRoll") ?? 0.5)
+            case "foil-seal-coverage":
+                // Just sealed, AlarmKit having accepted the main alarm and two of its three backups.
+                if let c = store.configs.first, var s = WakePlanner.freshSession(for: c, after: Date()) {
+                    s.armed = [0: s.backupDate(0), 1: s.backupDate(1)]
+                    sheet.sealCoverage = FoilSheet.sealLine(c, mainArmed: true, session: s, now: Date())
+                }
+            case "foil-roll-back":
+                // Out to the edge and back: the clock must come back whole.
+                sheet.settleEdge()
+                try? await Task.sleep(for: .milliseconds(900))
+                sheet.settleFace()
             case "foil-roll-planted":
                 // An off-centre thumb planted, the second finger part-way through the roll.
                 sheet.freezePlantedRoll(thumb: CGPoint(x: size.width * 0.27, y: size.height * 0.56), DebugScene.double("RiseRoll") ?? 0.6)
@@ -32,7 +45,7 @@ enum FoilDebug {
             case "foil-splay":
                 if let first { sheet.splayFinger = sheet.stage.screen(sheet.dentPoint(first)); sheet.touchedID = first.id }
                 sheet.stage.redraw()
-            case "foil-ridge":
+            case "foil-ridge", "foil-ridge-coverage":
                 sheet.touchedID = first?.id
                 sheet.stage.redraw()
             case "foil-scrub":
@@ -45,7 +58,8 @@ enum FoilDebug {
                     sheet.leavesOpen = true
                     sheet.updateDraft { $0.config.weekdays = [.monday, .wednesday, .friday]; $0.config.label = "First train" }
                 }
-            case "foil-edit", "foil-off", "foil-loose", "foil-chain", "foil-sample", "foil-peel", "foil-label", "foil-insert", "foil-chain-photo", "foil-chain-open":
+            case "foil-edit", "foil-off", "foil-loose", "foil-chain", "foil-sample", "foil-peel", "foil-label", "foil-insert", "foil-chain-photo", "foil-chain-open",
+                 "foil-chain-turned", "foil-chain-lift", "foil-chain-full", "foil-chain-carry", "foil-chain-scan":
                 guard let first else { return }
                 sheet.edit(first)
                 try? await Task.sleep(for: .milliseconds(500))
@@ -56,7 +70,22 @@ enum FoilDebug {
                         if !d.config.missions.contains(where: { $0.kind == .photo }) { d.config.missions.append(MissionStep(kind: .photo)) }
                     }
                 }
-                if ["foil-chain", "foil-sample", "foil-insert", "foil-chain-photo", "foil-chain-open"].contains(scene) { sheet.openChain() }
+                if scene == "foil-chain-full" {
+                    // Four layers and a 30-minute check: the fold's caption still clear of its stroke.
+                    sheet.updateDraft { d in
+                        d.config.missions = [MissionStep(kind: .math), MissionStep(kind: .photo), MissionStep(kind: .walk, difficulty: .easy),
+                                             MissionStep(kind: .scan)]
+                        d.config.wakeCheckMinutes = 30
+                    }
+                }
+                if scene == "foil-chain-carry" { sheet.updateDraft { $0.config.wakeCheckMinutes = 30 } }
+                if scene == "foil-chain-scan" {
+                    sheet.updateDraft { d in
+                        d.config.missions = [MissionStep(kind: .scan), MissionStep(kind: .math)]
+                        if let code = FoilCode.standIn() { d.config.register(code) }
+                    }
+                }
+                if scene.hasPrefix("foil-chain") || ["foil-sample", "foil-insert"].contains(scene) { sheet.openChain() }
             case "foil-spent":
                 guard var c = store.configs.last else { return }
                 c.weekdays = []
@@ -70,7 +99,7 @@ enum FoilDebug {
                 sheet.napDistance = 45
             case "foil-test":
                 sheet.startTest()
-            case "foil-history", "foil-history-trace":
+            case "foil-history", "foil-history-trace", "foil-history-restart":
                 sheet.turnOver()
             default: break
             }
@@ -90,6 +119,10 @@ enum FoilDebug {
             }
         case "check":
             if let live { store.pendingMission = PendingMission(configID: live.id, steps: [], isCheck: true) }
+        case "foil-cold-open", "foil-morning-partial":
+            // The real launch path: settled synchronously, then routed to the open morning.
+            store.settle(now: Date())
+            AlarmScheduler.beginMission(configID: nil, morning: store.state.entry(at: Date())?.morning)
         default: break
         }
         #endif

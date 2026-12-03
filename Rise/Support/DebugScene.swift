@@ -23,6 +23,8 @@ enum DebugScene {
     static let chainStep = defaults.integer(forKey: "RiseChainStep")
     /// Show a mission layer mid-interaction (code held, frame accepted, hollow pressed...).
     static let held = defaults.bool(forKey: "RiseHeld")
+    /// Hide every alarm name and time inscription (the roll must read without them).
+    static let hideLabels = defaults.bool(forKey: "RiseHideLabels")
     #else
     static let name: String? = nil
     static let fakeAuthorized = false
@@ -33,6 +35,7 @@ enum DebugScene {
     static let fakeCamera = false
     static let chainStep = 0
     static let held = false
+    static let hideLabels = false
     #endif
 
     static var active: Bool { name != nil }

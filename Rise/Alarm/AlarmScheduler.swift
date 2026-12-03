@@ -16,9 +16,6 @@ struct RiseMetadata: AlarmMetadata {
 /// and never plays audio. iOS rings the alarms itself, even if the app is killed.
 @MainActor
 enum AlarmScheduler {
-    /// Test alarms armed this run, each under its own identity: one test's late cancellation
-    /// can only ever withdraw itself.
-    private(set) static var liveTests: Set<UUID> = []
     private static let log = Logger(subsystem: "dev.nikitavoitik.rise", category: "scheduler")
     private static var manager: AlarmManager { .shared }
     private static var tail: Task<Void, Never>?
@@ -59,11 +56,12 @@ enum AlarmScheduler {
     private enum Job {
         case main(AlarmConfig)
         case check(id: UUID, date: Date, config: AlarmConfig)
+        case deadline(id: UUID, date: Date, config: AlarmConfig)
         case backup(id: UUID, date: Date, config: AlarmConfig, number: Int, total: Int?, afterCheck: Bool)
         var id: UUID {
             switch self {
             case .main(let c): c.id
-            case .check(let id, _, _), .backup(let id, _, _, _, _, _): id
+            case .check(let id, _, _), .deadline(let id, _, _), .backup(let id, _, _, _, _, _): id
             }
         }
     }
@@ -79,48 +77,35 @@ enum AlarmScheduler {
         }
         func isAlerting(_ id: UUID) -> Bool { live[id]?.state == .alerting }
 
-        var state = store.state
-
-        // Lapsed checks restart mission one; spent chains move aside, still open; stale ones are logged.
-        state.settle(now: now)
-
-        // Quick alarms disappear once they've rung and been dealt with.
-        let snapshot = state
-        state.configs.removeAll { c in
-            c.isQuick && (c.oneShotDate ?? .distantPast) <= now
-                && snapshot.sessions[c.id].map { $0.isActive(at: now) || $0.isCheckPending(at: now) } != true
-                && snapshot.morning(for: c.id, at: now) == nil   // an unfinished Nap keeps its chain
-        }
+        // The clock first, synchronously, on the stored state itself: lapsed checks restart
+        // mission one, spent chains move aside (still open).
+        store.settle(now: now)
+        let base = store.state
+        var state = base
+        // Spent Naps go, rung one-offs switch off, and each alarm's morning is planned.
+        state.reconcile(now: now)
         let configIDs = Set(state.configs.map(\.id))
+        // An erased alarm whose morning is still open keeps ringing its chain as it rang, until
+        // that morning is finished or stopped.
+        let orphans = state.openOrphans(now: now)
+        let chainConfigs = state.configs + orphans
+        let chainIDs = configIDs.union(orphans.map(\.id))
 
         // Forget alarms of deleted configs.
         for (configID, _) in state.scheduledMain where !configIDs.contains(configID) {
             cancel(configID)
             state.scheduledMain[configID] = nil
         }
-        for (configID, backups) in state.scheduledBackups where !configIDs.contains(configID) {
+        for (configID, backups) in state.scheduledBackups where !chainIDs.contains(configID) {
             backups.keys.forEach(cancel)
             state.scheduledBackups[configID] = nil
-        }
-        for configID in state.sessions.keys where !configIDs.contains(configID) {
-            state.sessions[configID] = nil
         }
 
         var jobs: [Job] = []
         var mains = 0
 
-        // Pass 1: main alarms and this morning's session per config.
-        for index in state.configs.indices {
-            var config = state.configs[index]
-            let existing = state.sessions[config.id]
-
-            // A one-shot alarm switches itself off once its session (and wake-up check) is over.
-            if config.enabled, !config.repeats, let date = config.oneShotDate, date <= now,
-               existing.map({ $0.isActive(at: now) || $0.isCheckPending(at: now) }) != true {
-                config.enabled = false
-                state.configs[index] = config
-            }
-
+        // Pass 1: main alarms.
+        for config in state.configs {
             let wantsMain = config.enabled && (config.repeats || (config.oneShotDate ?? .distantPast) > now)
             if wantsMain {
                 mains += 1
@@ -133,26 +118,29 @@ enum AlarmScheduler {
                 cancel(config.id)
                 state.scheduledMain[config.id] = nil
             }
-
-            state.sessions[config.id] = WakePlanner.plan(config: config, existing: existing, now: now)
         }
 
-        // Pass 2: share the remaining AlarmKit budget between the backup chains.
-        let pendingChecks = state.sessions.values.filter { $0.isCheckPending(at: now) }.count
-        let wants = state.configs.compactMap { config -> (id: UUID, at: Date, want: Int)? in
+        // Pass 2: share the remaining AlarmKit budget between the backup chains. A promised
+        // check takes two (the check and its deadline) before any backup.
+        let pendingChecks = state.sessions.values.filter { $0.isCheckPending(at: now) }.count * 2
+        let wants = chainConfigs.compactMap { config -> (id: UUID, at: Date, want: Int)? in
             guard let session = state.sessions[config.id] else { return nil }
             return (config.id, session.backupsStart, WakePlanner.wantedBackups(session, now: now))
         }
         let allowance = WakePlanner.allocate(budget: alarmBudget - mains - pendingChecks, wants: wants)
 
-        for config in state.configs {
+        for config in chainConfigs {
             let session = state.sessions[config.id]
             var desired = session.map {
                 WakePlanner.desiredBackups(configID: config.id, session: $0, now: now, limit: allowance[config.id] ?? 0)
             } ?? [:]
             let checkID = WakePlanner.checkID(configID: config.id)
+            let deadlineID = WakePlanner.deadlineID(configID: config.id)
             if let session, session.isCheckPending(at: now) {
+                // Armed before Rise leaves: the check, the missed-check deadline (the fresh
+                // attempt's first ring) and that attempt's configured backups (above).
                 desired[checkID] = session.occurrence
+                if let deadline = session.deadline { desired[deadlineID] = deadline }
             }
             var current = state.scheduledBackups[config.id] ?? [:]
 
@@ -167,6 +155,8 @@ enum AlarmScheduler {
                 current[id] = nil
                 if id == checkID {
                     jobs.append(.check(id: id, date: date, config: config))
+                } else if id == deadlineID {
+                    jobs.append(.deadline(id: id, date: date, config: config))
                 } else if let session {
                     let number = Int((date.timeIntervalSince(session.backupsStart) / max(session.interval, 1)).rounded()) + 1
                     jobs.append(.backup(id: id, date: date, config: config, number: number,
@@ -189,7 +179,7 @@ enum AlarmScheduler {
             switch job {
             case .main(let config):
                 state.scheduledMain[config.id] = config.mainSignature
-            case .check(let id, let date, let config):
+            case .check(let id, let date, let config), .deadline(let id, let date, let config):
                 state.scheduledBackups[config.id, default: [:]][id] = date
             case .backup(let id, let date, let config, _, _, _):
                 state.scheduledBackups[config.id, default: [:]][id] = date
@@ -209,39 +199,39 @@ enum AlarmScheduler {
             cancel(id)
         }
 
-        store.mutate { $0 = state }
+        // Merged into the state as it is now (the person may have solved, finished or edited
+        // while AlarmKit answered), never written over it.
+        var current = store.state
+        let stale = PersistedState.mergeSync(&current, base: base, planned: state)
+        stale.forEach(cancel)
+        current.settle(now: Date())
+        store.mutate { $0 = current }
     }
 
     // MARK: Missions
 
-    /// The alarm's "Mission" button, opening the app while it rings, or the in-app
-    /// banner. Shows the mission immediately; rescheduling happens behind it.
-    static func beginMission(configID: UUID?) {
+    /// Opening Rise, the alarm's "Mission" button, Resume, the week's crease: settles the clock
+    /// synchronously, then shows the open morning (bound to its occurrence and attempt).
+    /// Rescheduling happens behind it.
+    static func beginMission(configID: UUID?, morning: MorningKey? = nil) {
         let store = AlarmStore.shared
-        guard let configID, let config = store.config(id: configID) else {
-            present(PendingMission(configID: nil, steps: [MissionStep(kind: .math)]))
-            return
-        }
         let now = Date()
         store.settle(now: now)
-        let session = store.state.morning(for: configID, at: now)
-
-        if let session, session.acceptsConfirmation(at: now) {
-            if store.pendingMission?.configID != configID || store.pendingMission?.isCheck != true {
-                present(PendingMission(configID: configID, steps: [], isCheck: true))
-            }
+        guard let entry = store.state.entry(configID: configID, morning: morning, at: now) else {
+            if configID == nil, morning == nil { present(PendingMission(configID: nil, steps: [MissionStep(kind: .math)])) }
             return
         }
-        // Already on screen (the app opened and the intent fired): keep its progress.
-        if let current = store.pendingMission, current.configID == configID, !current.preview, !current.isCheck {
+        // Already on screen (the app opened and the intent fired): keep it.
+        if let current = store.pendingMission, current.morning == entry.morning, current.isCheck == entry.isCheck, !current.preview {
             // nothing to present
         } else {
-            present(PendingMission(configID: configID, steps: config.missionSteps,
-                                   startAt: session?.progress?.solved ?? 0))
+            present(entry)
         }
         // The appointments stay exactly where they were placed: opening the mission only notes when
         // the morning was first opened.
-        store.mutate { st in st.updateMorning(configID, at: now) { if $0.startedAt == nil { $0.startedAt = now } } }
+        if let key = entry.morning, !entry.isCheck {
+            store.mutate { st in st.updateMorning(key, at: now) { if $0.startedAt == nil { $0.startedAt = now } } }
+        }
     }
 
     /// "Ring in 20 minutes": a one-shot alarm that removes itself afterwards.
@@ -271,14 +261,15 @@ enum AlarmScheduler {
     }
 
     /// One mission of a chain is done: remember it (the backups keep their appointments).
-    /// Bound to its layer: releasing layer 1 twice (a double tap) advances once.
+    /// Bound to its morning and layer: releasing layer 1 twice (a double tap) advances once.
     @discardableResult
-    static func missionStepDone(configID: UUID?, layer: Int) -> Bool {
+    static func missionStepDone(configID: UUID?, layer: Int, morning: MorningKey? = nil) -> Bool {
         let store = AlarmStore.shared
         guard let configID else { return true }
         let now = Date()
+        guard let key = morning ?? store.boundMorning(for: configID, now: now) else { return false }
         var advanced = false
-        store.mutate { advanced = $0.advance(configID, from: layer, at: now) }
+        store.mutate { advanced = $0.advance(key, from: layer, at: now) }
         return advanced
     }
 
@@ -294,93 +285,114 @@ enum AlarmScheduler {
         withTransaction(transaction) { AlarmStore.shared.pendingMission = mission }
     }
 
-    /// Missions solved (or the wake-up check confirmed): silence everything for this
-    /// morning, arm the wake-up check if there is one, and arm the next morning.
+    /// Missions solved (or the wake-up check confirmed, or the emergency stop held): silence
+    /// that morning, arm the wake-up check if there is one, and arm the next morning.
+    /// Bound to `morning` (default: the one on screen, else the alarm's open morning): a stale
+    /// screen or strip can't finish a different occurrence or attempt.
     /// Pass `clearPending: false` to keep the mission screen up (for its finale);
     /// the caller then clears `pendingMission` itself.
-    static func completeMission(configID: UUID?, testID: UUID? = nil, clearPending: Bool = true, escaped: Bool = false, touch: CGPoint? = nil, print: TouchPrint? = nil) async {
+    static func completeMission(configID: UUID?, testID: UUID? = nil, morning: MorningKey? = nil, clearPending: Bool = true,
+                                escaped: Bool = false, touch: CGPoint? = nil, print: TouchPrint? = nil) async {
         let store = AlarmStore.shared
+        let key = configID.flatMap { morning ?? store.boundMorning(for: $0) }
         if clearPending { store.pendingMission = nil }
         guard let configID else {
             if let test = testID { cancelTestAlarm(id: test) }
             return
         }
-        try? manager.stop(id: configID)
-        for id in Array(store.state.scheduledBackups[configID]?.keys ?? [UUID: Date]().keys) {
-            try? manager.stop(id: id)
-            cancel(id)
-        }
         let now = Date()
-        store.mutate { state in
-            Self.complete(&state, configID: configID, now: now, escaped: escaped, touch: touch, print: print)
+        store.settle(now: now)
+        // Only the ringing chain's own alarms are silenced (never another morning's).
+        if let ringing = store.state.sessions[configID], !ringing.completed, key == nil || ringing.key(configID) == key {
+            try? manager.stop(id: configID)
+            for id in Array(store.state.scheduledBackups[configID]?.keys ?? [UUID: Date]().keys) {
+                try? manager.stop(id: id)
+                cancel(id)
+            }
         }
+        let photosBefore = store.state.photosInUse
+        store.mutate { state in
+            Self.complete(&state, configID: configID, morning: key, now: now, escaped: escaped, touch: touch, print: print)
+        }
+        // The morning's held reference photos go once nothing needs them any more.
+        for p in photosBefore.subtracting(store.state.photosInUse) { PhotoStore.delete(p) }
         await sync()
     }
 
-    /// The pure part of finishing a morning (testable): records what happened, arms the wake-up
-    /// check the finale promises (after a ringing, silent or restarted attempt alike) and
-    /// releases the rest of the chain.
-    static func complete(_ state: inout PersistedState, configID: UUID, now: Date, escaped: Bool, touch: CGPoint? = nil, print: TouchPrint? = nil) {
+    /// The pure part of finishing a morning (testable): records what happened on that morning
+    /// and attempt, arms the wake-up check the finale promises (after a ringing, silent or
+    /// restarted attempt alike) and releases the rest of that chain. Returns whether it acted.
+    @discardableResult
+    static func complete(_ state: inout PersistedState, configID: UUID, morning key: MorningKey? = nil, now: Date,
+                         escaped: Bool, touch: CGPoint? = nil, print: TouchPrint? = nil) -> Bool {
         state.settle(now: now)
-        guard let config = state.configs.first(where: { $0.id == configID }) else {
-            state.scheduledBackups[configID] = nil
-            return
-        }
-        let ringing = state.sessions[configID].flatMap { $0.isActive(at: now) || $0.checkLapsed(at: now) ? $0 : nil }
-        let silent = state.unfinished[configID].flatMap { $0.isUnfinished(at: now) ? $0 : nil }
-        guard let session = ringing ?? silent else {
-            state.scheduledBackups[configID] = nil
-            return
-        }
-        var armedCheck = false
-        defer {
-            if ringing != nil, !armedCheck {
-                state.sessions[configID]?.completed = true
-                state.sessions[configID]?.progress = nil
-            }
-            state.unfinished[configID] = nil
+        let target = key.map { state.morning($0, at: now) } ?? state.morning(for: configID, at: now)
+        guard let session = target, let config = state.heldConfig(configID, session) else { return false }
+        let skey = session.key(configID)
+        let ringing = state.sessions[configID].map { $0.key(configID) == skey && !$0.completed } ?? false
+        let morningAt = session.morningAt
+        let attempt = session.attempt
+
+        // Release this morning (and only this one).
+        if ringing {
+            state.sessions[configID]?.completed = true
+            state.sessions[configID]?.progress = nil
             state.scheduledBackups[configID] = nil
         }
-        let check = escaped ? nil : WakePlanner.checkSession(for: config, completedAt: now)
-        func armCheck() {
-            guard let check else { return }
-            state.sessions[configID] = check
-            armedCheck = true
+        if var list = state.unfinished[configID] {
+            list.removeAll { $0.key(configID) == skey }
+            state.unfinished[configID] = list.isEmpty ? nil : list
         }
+
+        // A promised check, unless another of this alarm's mornings is ringing right now.
+        let otherRinging = !ringing && (state.sessions[configID].map { !$0.completed && ($0.isActive(at: now) || $0.isCheckPending(at: now)) } ?? false)
+        let wantsCheck = !escaped && session.phase == .mission && !otherRinging
+        var check = wantsCheck ? WakePlanner.checkSession(for: config, completedAt: now) : nil
+        check?.origin = morningAt
+        check?.held = config
+        check?.attempt = attempt
+
+        let finish = WakeMark(kind: escaped ? .emergency : .finished, at: now, attempt: attempt, print: escaped ? nil : print)
         switch session.phase {
-        case .mission where session.attempt > 0:
-            // The restarted chain after a missed check: its rings and end join the same morning.
-            for m in PersistedState.ringMarks(session, at: now) { state.mark(configID: configID, m) }
-            state.mark(configID: configID, WakeMark(kind: escaped ? .emergency : .restartDone, at: now, attempt: session.attempt))
-            if let i = state.history.lastIndex(where: { $0.configID == configID }) {
-                if escaped { state.history[i].outcome = .escaped; state.history[i].doneAt = now }
-                state.history[i].checkMinutes = check == nil ? state.history[i].checkMinutes : config.wakeCheckMinutes
-            }
-            armCheck()
-            if armedCheck { state.sessions[configID]?.attempt = session.attempt }
         case .mission:
-            var record = WakeRecord(configID: configID, label: config.displayLabel, missions: config.missionSteps,
-                                    ringAt: session.occurrence, startedAt: session.startedAt ?? now, doneAt: now,
-                                    backupsRung: session.armedPassed(at: now).count, outcome: escaped ? .escaped : .done,
-                                    checkMinutes: check == nil ? 0 : config.wakeCheckMinutes)
-            record.marks = PersistedState.ringMarks(session, at: now)
-                + (escaped ? [WakeMark(kind: .emergency, at: now, attempt: 0)] : [])
-            state.record(record)
-            armCheck()
+            let rings = PersistedState.ringMarks(session, at: now)
+            let joined = attempt == 0 ? nil : state.recordIndex(configID: configID, morningAt: morningAt)
+            if joined == nil {
+                var record = WakeRecord(configID: configID, label: config.displayLabel, missions: config.missionSteps,
+                                        ringAt: morningAt, startedAt: session.startedAt ?? now, doneAt: now,
+                                        backupsRung: session.observed.count, outcome: escaped ? .escaped : .done,
+                                        checkMinutes: check == nil ? 0 : config.wakeCheckMinutes)
+                record.marks = rings + [finish]
+                record.eveningPrint = config.touchPrint
+                record.backupsUnknown = rings.filter { $0.kind == .armed }.count
+                state.record(record)
+            } else {
+                // A restarted attempt: its rings and its end join the same morning's record.
+                var marks = rings + [finish]
+                if !escaped { marks.append(WakeMark(kind: .restartDone, at: now, attempt: attempt)) }
+                for m in marks { state.mark(configID: configID, morningAt: morningAt, m) }
+                if let i = state.recordIndex(configID: configID, morningAt: morningAt) {
+                    state.history[i].backupsRung += session.observed.count
+                    state.history[i].backupsUnknown = (state.history[i].backupsUnknown ?? 0) + rings.filter { $0.kind == .armed }.count
+                    if escaped { state.history[i].outcome = .escaped; state.history[i].doneAt = now }
+                    if check != nil { state.history[i].checkMinutes = config.wakeCheckMinutes }
+                }
+            }
+            if let check { state.sessions[configID] = check }
         case .check:
             if escaped {
                 // An emergency during the check cancels the occurrence and cuts its history at the stop.
-                state.mark(configID: configID, WakeMark(kind: .checkRang, at: session.occurrence, attempt: session.attempt))
-                state.mark(configID: configID, WakeMark(kind: .emergency, at: now, attempt: session.attempt))
-                if let i = state.history.lastIndex(where: { $0.configID == configID }) {
+                state.mark(configID: configID, morningAt: morningAt,
+                           WakeMark(kind: .checkRang, at: session.occurrence, attempt: attempt), finish)
+                if let i = state.recordIndex(configID: configID, morningAt: morningAt) {
                     state.history[i].outcome = .escaped
                     state.history[i].check = nil
                     state.history[i].checkMinutes = 0
                     state.history[i].doneAt = now
                 }
             } else if session.acceptsConfirmation(at: now) {
-                state.recordCheck(configID: configID, .passed, checkAt: session.occurrence, at: now)
-                if let i = state.history.lastIndex(where: { $0.configID == configID }),
+                state.recordCheck(configID: configID, morningAt: morningAt, attempt: attempt, .passed, checkAt: session.occurrence, at: now)
+                if let i = state.recordIndex(configID: configID, morningAt: morningAt),
                    let k = state.history[i].marks?.lastIndex(where: { $0.kind == .checkPassed }) {
                     if let touch {
                         state.history[i].marks?[k].x = touch.x
@@ -390,30 +402,30 @@ enum AlarmScheduler {
                 }
             }
         }
+        return true
     }
 
     // MARK: Observed rings
 
     /// A ring Rise can identify (the alarm's own Mission/Stop action, or an alert seen in the
-    /// foreground): kept on its chain with the time it rang.
-    static func noteRing(alarmID: UUID, at now: Date = Date()) {
+    /// foreground): kept on its chain with when Rise saw it and how.
+    static func noteRing(alarmID: UUID, at now: Date = Date(), evidence: RingEvidence = .alerting) {
         let store = AlarmStore.shared
-        store.mutate { Self.noteRing(&$0, alarmID: alarmID, at: now) }
+        store.mutate { Self.noteRing(&$0, alarmID: alarmID, at: now, evidence: evidence) }
     }
 
-    static func noteRing(_ state: inout PersistedState, alarmID: UUID, at now: Date) {
+    static func noteRing(_ state: inout PersistedState, alarmID: UUID, at now: Date, evidence: RingEvidence = .alerting) {
         for (configID, backups) in state.scheduledBackups {
             guard let date = backups[alarmID], date <= now.addingTimeInterval(1) else { continue }
-            for apply in [true, false] {
-                // The ringing chain, or one that has since gone quiet.
-                if apply, var s = state.sessions[configID], let i = s.index(of: date), s.armed[i] != nil {
-                    if s.observed[i] == nil { s.observed[i] = date; state.sessions[configID] = s }
-                    return
-                }
-                if !apply, var s = state.unfinished[configID], let i = s.index(of: date), s.armed[i] != nil {
-                    if s.observed[i] == nil { s.observed[i] = date; state.unfinished[configID] = s }
-                    return
-                }
+            // The ringing chain (or its check's), or one that has since gone quiet.
+            var candidates: [WakeSession] = []
+            if let s = state.sessions[configID] { candidates.append(s) }
+            candidates += state.unfinished[configID] ?? []
+            for s in candidates {
+                guard let i = s.index(of: date), s.armed[i] != nil, s.observed[i] == nil else { continue }
+                // The appointment stays `date`; what Rise knows is that it saw it now.
+                state.updateMorning(s.key(configID), at: now) { $0.observed[i] = now; $0.evidence[i] = evidence }
+                return
             }
         }
     }
@@ -421,14 +433,19 @@ enum AlarmScheduler {
     /// While Rise is in the foreground, alerts it can see are kept as observed rings.
     static func observeAlerts() async {
         for await alarms in manager.alarmUpdates {
-            for alarm in alarms where alarm.state == .alerting { noteRing(alarmID: alarm.id) }
+            for alarm in alarms where alarm.state == .alerting { noteRing(alarmID: alarm.id, evidence: .alerting) }
         }
     }
 
     // MARK: Test
 
+    /// Each test request under its own identity, and what became of it.
+    private(set) static var testLedger = TestAlarmLedger()
+    /// Test alarms armed (or arming) this run.
+    static var liveTests: Set<UUID> { testLedger.live }
+
     static func scheduleTestAlarm(id: UUID, in seconds: TimeInterval = 10) async throws {
-        liveTests.insert(id)
+        testLedger.begin(id)
         let snapshot = FoilTestChain.snapshot(id: id)
         let configuration = AlarmManager.AlarmConfiguration<RiseMetadata>.alarm(
             schedule: .fixed(Date().addingTimeInterval(seconds)),
@@ -441,17 +458,23 @@ enum AlarmScheduler {
         do {
             _ = try await manager.schedule(id: id, configuration: configuration)
         } catch {
-            liveTests.remove(id)
+            testLedger.failed(id)
             throw error
+        }
+        // Withdrawn while AlarmKit was still answering: the late acceptance is cancelled now.
+        if testLedger.accepted(id) == .withdraw {
+            try? manager.stop(id: id)
+            cancel(id)
+            throw CancellationError()
         }
     }
 
-    /// Withdraws one pending test alarm (the visible cancel during its ten seconds). Only ever that one.
+    /// Withdraws one test alarm (the visible cancel during its ten seconds). Only ever that one,
+    /// and it stays withdrawn even if AlarmKit accepts it afterwards.
     static func cancelTestAlarm(id: UUID) {
-        guard liveTests.contains(id) else { return }
+        guard testLedger.withdraw(id) else { return }
         try? manager.stop(id: id)
         cancel(id)
-        liveTests.remove(id)
     }
 
     /// The test alarm's Mission button: its own frozen chain.
@@ -482,6 +505,10 @@ enum AlarmScheduler {
         case .check(let id, let date, let config):
             return await submit(id: id, schedule: .fixed(date), title: "Wake-up check: still up?",
                                 button: "I'm up", mission: .none, config: config, isBackup: true)
+        case .deadline(let id, let date, let config):
+            return await submit(id: id, schedule: .fixed(date), title: "Missed the wake-up check · mission one again",
+                                button: config.mission == .none ? "I'm up" : "Mission",
+                                mission: config.mission, config: config, isBackup: true)
         case .backup(let id, let date, let config, let number, let total, let afterCheck):
             let count = total.map { "\(number)/\($0)" } ?? "#\(number)"
             let title = afterCheck ? "Missed the wake-up check (\(count))" : "Still in bed? (\(count))"

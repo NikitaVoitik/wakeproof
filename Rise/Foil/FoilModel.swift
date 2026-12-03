@@ -306,10 +306,32 @@ enum FoilTestChain {
 
     /// The full alarm a test proves (its photo reference and code included), frozen at Test
     /// under that test's own identity. The photo is an independent copy.
-    static func saveSnapshot(_ config: AlarmConfig, id: UUID, defaults: UserDefaults = .standard) {
+    static func saveSnapshot(_ config: AlarmConfig, id: UUID, defaults: UserDefaults = .standard,
+                             copy: (String) -> String? = PhotoStore.copy) {
+        defaults.set(try? JSONEncoder().encode(isolated(config, copy: copy)), forKey: snapshotPrefix + id.uuidString)
+    }
+
+    /// The alarm with every reference photo (the alarm's and each layer's own) replaced by an
+    /// independent copy, the same original mapping to the same copy. Editing the alarm's photos
+    /// or withdrawing another test can't touch it.
+    static func isolated(_ config: AlarmConfig, copy: (String) -> String?) -> AlarmConfig {
         var c = config
-        if let photo = c.photoID { c.photoID = PhotoStore.copy(photo) }
-        defaults.set(try? JSONEncoder().encode(c), forKey: snapshotPrefix + id.uuidString)
+        var copies: [String: String?] = [:]
+        func remap(_ id: String?) -> String? {
+            guard let id else { return nil }
+            if let done = copies[id] { return done }
+            let new = copy(id)
+            copies[id] = new
+            return new
+        }
+        c.photoID = remap(c.photoID)
+        for i in c.missions.indices { c.missions[i].photoID = remap(c.missions[i].photoID) }
+        return c
+    }
+
+    /// Every reference photo a snapshot owns.
+    static func photos(of c: AlarmConfig) -> Set<String> {
+        Set([c.photoID].compactMap { $0 } + c.missions.compactMap(\.photoID))
     }
 
     static func snapshot(id: UUID?, defaults: UserDefaults = .standard) -> AlarmConfig? {
@@ -319,7 +341,7 @@ enum FoilTestChain {
 
     /// Forgets a finished or withdrawn test (and its photo copy).
     static func discard(id: UUID, defaults: UserDefaults = .standard) {
-        if let photo = snapshot(id: id, defaults: defaults)?.photoID { PhotoStore.delete(photo) }
+        if let c = snapshot(id: id, defaults: defaults) { photos(of: c).forEach(PhotoStore.delete) }
         defaults.removeObject(forKey: snapshotPrefix + id.uuidString)
     }
 
@@ -374,44 +396,67 @@ enum FoilText {
         return label.isEmpty ? day : "\(day) · \(label)"
     }
 
-    /// The morning inscription: "First train · Backup 2 of 3 rang · next 06:52". Counts the
-    /// appointments as they were placed; a chain the system hasn't fully armed says so.
+    /// The morning inscription: "First train · Backup 2 of 3 rang · next 06:52". Says only what
+    /// Rise knows: "rang" names the latest backup Rise actually saw ring (by its ordinal in the
+    /// chain as placed), "next" is the next appointment the system actually holds, and a chain
+    /// the system holds none or only part of says so.
     static func morning(label: String, session: WakeSession?, now: Date) -> String {
         guard let session else { return label }
         var parts = [label]
-        let rung = session.firedBackups(at: now)
         if session.phase == .check {
             parts.append("Wake-up check")
-        } else if rung > 0 {
+        } else if let seen = session.lastObserved {
             if let count = session.count {
-                parts.append("Backup \(rung) of \(count) rang")
+                parts.append("Backup \(seen.index + 1) of \(count) rang")
             } else {
-                parts.append("Backup \(rung) rang")
+                parts.append("Backup \(seen.index + 1) rang")
             }
         }
-        if let next = session.nextBackup(after: now) { parts.append("next \(time(next))") }
-        parts.append(contentsOf: armedLimit(session, now: now).map { [$0] } ?? [])
+        if let next = session.nextArmed(after: now) { parts.append("next \(time(next))") }
+        if let warning = armedLimit(session, now: now) { parts.append(warning) }
         return parts.joined(separator: " · ")
     }
 
-    /// The real scheduling limit, when the system holds fewer rings than the chain promises.
+    /// The real scheduling limit, when the system holds fewer rings than the chain promises
+    /// (none at all included).
     static func armedLimit(_ session: WakeSession, now: Date) -> String? {
-        guard !session.armed.isEmpty else { return nil }
-        let armedAhead = session.armed.values.filter { $0 > now }.count
-        if session.count == nil {
-            return session.armedThrough.map { "armed through \(time($0)) · Rise arms more when open" }
+        switch ChainCoverage(session, now: now) {
+        case .noBackups, .full: return nil
+        case .none(let planned):
+            if planned == 0 { return nil }
+            return "no backups armed · open Rise to arm them"
+        case .partial(let armed, let of):
+            return "\(armed) of \(of) still armed · open Rise to arm the rest"
+        case .rolling(let through):
+            return "armed through \(time(through)) · Rise arms more while open"
         }
-        if let remaining = session.remainingBackups(at: now), armedAhead < remaining {
-            return "\(armedAhead) of \(remaining) still armed · open Rise to arm the rest"
+    }
+
+    /// What the system holds for an alarm's next (or current) morning, said at Set and whenever
+    /// the alarm is revisited: "3 backups armed · through 06:52", "2 of 3 backups armed · open Rise
+    /// to arm the rest", "No backups armed · open Rise to arm them", "Armed through 07:40 · Rise
+    /// arms more while open". nil when the alarm has no backups or no planned morning.
+    static func coverage(_ session: WakeSession?, now: Date) -> String? {
+        guard let session else { return nil }
+        switch ChainCoverage(session, now: now) {
+        case .noBackups: return nil
+        case .none(let planned):
+            return planned == 0 ? nil : "No backups armed · open Rise to arm them"
+        case .partial(let armed, let of):
+            return "\(armed) of \(of) backups armed · open Rise to arm the rest"
+        case .full(let count, let through):
+            return "\(count) backup\(count == 1 ? "" : "s") armed · through \(time(through))"
+        case .rolling(let through):
+            return "Armed through \(time(through)) · Rise arms more while open"
         }
-        return nil
     }
 
     /// "8 min to finish · 2 backups · check passed 07:00 · no emergency stop"
     static func history(_ r: WakeRecord) -> String {
         var parts: [String] = []
-        let seen = r.marks?.filter { $0.kind == .backup }.count
-        let backups = max(seen ?? 0, r.backupsRung)
+        // Only rings Rise saw count as rung; armed ones whose delivery is unknown are said so.
+        let backups = r.marks.map { m in m.filter { $0.kind == .backup }.count } ?? r.backupsRung
+        let unknown = r.marks.map { m in m.filter { $0.kind == .armed }.count } ?? (r.backupsUnknown ?? 0)
         switch r.outcome {
         case .escaped:
             parts.append("Stopped after \(r.upAfter.map(WakeRecord.duration) ?? "—")")
@@ -420,8 +465,8 @@ enum FoilText {
         case .done:
             parts.append("\(r.upAfter.map(WakeRecord.duration) ?? "—") to finish")
         }
-        parts.append(backups == 0 ? "no backups" : "\(backups) backup\(backups == 1 ? "" : "s")"
-                     + (seen.map { $0 < backups ? " (\($0) seen ringing)" : "" } ?? ""))
+        parts.append(backups == 0 ? "no backups seen ringing" : "\(backups) backup\(backups == 1 ? "" : "s") seen ringing")
+        if unknown > 0 { parts.append("\(unknown) more armed, delivery unknown") }
         if let check = r.check {
             let at = r.marks?.first(where: { $0.kind == (check == .passed ? .checkPassed : .checkMissed) })?.at
             parts.append("check \(check == .passed ? "passed" : "missed")\(at.map { " " + time($0) } ?? "")")

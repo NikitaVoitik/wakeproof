@@ -61,7 +61,7 @@ final class FoilStage {
     /// Bumped on every rendered frame that moved the pose (for overlays that need it).
     private(set) var tick = 0
 
-    @ObservationIgnored private var springs: [Spring] = Array(repeating: Spring(0), count: 8)
+    @ObservationIgnored private var springs: [Spring] = Array(repeating: Spring(0), count: 9)
     @ObservationIgnored private var response: Double = 0.55
     @ObservationIgnored private var link: CADisplayLink?
     @ObservationIgnored private var lastTime: CFTimeInterval = 0
@@ -75,7 +75,6 @@ final class FoilStage {
 
     init() {
         springs[3].set(1)
-        springs[6].set(1)
     }
 
     var isAnimating: Bool { link != nil }
@@ -109,15 +108,26 @@ final class FoilStage {
         p.slide = springs[2].value
         p.scale = springs[3].value
         p.pan = CGSize(width: springs[4].value, height: springs[5].value)
-        p.fan = springs[6].value
+        p.roll = springs[6].value
         p.anchorZ = springs[7].value
+        p.open = springs[8].value
         return p
+    }
+
+    /// The current dents (the sheet supplies them), so a pinned material point is evaluated under
+    /// exactly the deformation this frame draws: fan, crease, hinge, and a draft's zoom-sized dent.
+    @ObservationIgnored var dents: (FoilPose) -> [FoilGPUDent] = { _ in [] }
+
+    /// The pinned material point's position under `p`.
+    func pinPosition(_ pin: FoilPin, under p: FoilPose) -> SIMD3<Double> {
+        FoilDeform.position(pin.material, pose: p, dents: dents(p)).p
     }
 
     private func pinned(_ p: FoilPose) -> FoilPose {
         guard let pin, layout.size.width > 0 else { return p }
         var q = p
-        q.pan = p.panPinning(pin.material.position(atFan: p.fan), to: pin.pixel, layout: layout)
+        // The pan does not change the deformation, so one evaluation lands it exactly.
+        q.pan = p.panPinning(pinPosition(pin, under: p), to: pin.pixel, layout: layout)
         return q
     }
 
@@ -128,7 +138,8 @@ final class FoilStage {
         pose.anchor = p.anchor
         springs[0].set(p.turn); springs[1].set(p.pitch); springs[2].set(p.slide); springs[3].set(p.scale)
         springs[4].set(p.pan.width); springs[5].set(p.pan.height)
-        springs[6].set(p.fan); springs[7].set(p.anchorZ)
+        springs[6].set(p.roll); springs[7].set(p.anchorZ); springs[8].set(p.open)
+        pose.rollCenter = p.rollCenter
         pose = pinned(read())
         tick &+= 1
         redraw()
@@ -144,7 +155,8 @@ final class FoilStage {
         }
         springs[0].target = p.turn; springs[1].target = p.pitch; springs[2].target = p.slide; springs[3].target = p.scale
         springs[4].target = p.pan.width; springs[5].target = p.pan.height
-        springs[6].target = p.fan; springs[7].target = p.anchorZ
+        springs[6].target = p.roll; springs[7].target = p.anchorZ; springs[8].target = p.open
+        pose.rollCenter = p.rollCenter
         self.response = response
         start()
     }
@@ -152,8 +164,10 @@ final class FoilStage {
     var targetPose: FoilPose {
         var p = FoilPose(anchor: pose.anchor, turn: springs[0].target, pitch: springs[1].target, scale: springs[3].target,
                          slide: springs[2].target, pan: CGSize(width: springs[4].target, height: springs[5].target))
-        p.fan = springs[6].target
+        p.roll = springs[6].target
         p.anchorZ = springs[7].target
+        p.open = springs[8].target
+        p.rollCenter = pose.rollCenter
         return p
     }
 

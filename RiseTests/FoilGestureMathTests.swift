@@ -37,51 +37,121 @@ final class FoilGestureMathTests: XCTestCase {
     }
 
     func testPickedTexelDecodesToTheMaterialPointOrNothing() {
-        let hit = FoilPick(ident: 0x10002, texel: SIMD4(120, 340, -70, -64), fan: 2)
-        XCTAssertEqual(hit.material, FoilMaterialPoint(sheet: CGPoint(x: 120, y: 340), z: -70, baseZ: -64, fan: 2))
+        let hit = FoilPick(ident: 0x10002, texel: SIMD4(120, 340, -64, 1))
+        XCTAssertEqual(hit.material, FoilMaterialPoint(sheet: CGPoint(x: 120, y: 340), layer: 1, restZ: -64))
+        XCTAssertEqual(hit.material?.day, 1)
+        XCTAssertEqual(hit.material?.isFace, true)
+        // A night return decodes as its own layer.
+        XCTAssertEqual(FoilPick(ident: 0x10003, texel: SIMD4(5, 6, -96, 1.5)).material?.isFace, false)
         // The cleared target (nothing drawn under the pixel) carries no material point.
-        XCTAssertNil(FoilPick(ident: 0x10002, texel: SIMD4(0, 0, 0, 1e30), fan: 1).material)
-        XCTAssertNil(FoilPick(ident: 0, texel: SIMD4(1, 2, 3, 0), fan: 1).material)
+        XCTAssertNil(FoilPick(ident: 0x10002, texel: SIMD4(0, 0, 0, 1e30)).material)
+        XCTAssertNil(FoilPick(ident: 0, texel: SIMD4(1, 2, 3, 0)).material)
     }
 
-    func testMaterialDepthFollowsTheFan() {
-        // Pleat 1's face (rest −64) with a dent pressing 6 pt further in, read at fan 1.
-        let m = FoilMaterialPoint(sheet: .zero, z: -70, baseZ: -64, fan: 1)
-        XCTAssertEqual(m.z(atFan: 3), -70 - 128, accuracy: 1e-9)
-        XCTAssertEqual(m.z(atFan: 1), -70, accuracy: 1e-9)
-        // The front face does not move with the fan.
-        XCTAssertEqual(FoilMaterialPoint(sheet: .zero, z: -6, baseZ: 0, fan: 1).z(atFan: 3), -6)
+    // MARK: The same material point under the skin (review round 3, item 5)
+
+    private func dent(_ x: Double, _ y: Double, mask: UInt32, depth: Float = 12) -> FoilGPUDent {
+        var d = FoilGPUDent()
+        d.pos = SIMD2(Float(x), Float(y))
+        d.radius = 17
+        d.depth = depth
+        d.dayMask = mask
+        d.ident = 1
+        return d
     }
 
-    // MARK: The projection solve
-
-    func testPanPinningLandsTheMaterialPointOnItsPixel() {
-        let pixel = CGPoint(x: 96, y: 512)
-        for turn in [0.0, -0.4, -0.8] {
-            for scale in [1.0, 0.45, 20.0] {
-                var pose = turned(turn, scale: scale)
-                let m = SIMD3(140.0, 455.0, -12.0)
-                pose.pan = pose.panPinning(m, to: pixel, layout: layout)
-                let p = pose.project(m, layout: layout)
-                XCTAssertEqual(p.x, pixel.x, accuracy: 0.01, "turn \(turn) scale \(scale)")
-                XCTAssertEqual(p.y, pixel.y, accuracy: 0.01, "turn \(turn) scale \(scale)")
-            }
-        }
-    }
-
-    func testAnOffCentreThumbStaysOnItsCreaseThroughTheWholeRoll() {
-        // A thumb planted on pleat 2's face, off-centre; the roll turns, tips, steps back and fans.
-        let thumb = CGPoint(x: 92, y: 520)
-        let m = FoilMaterialPoint(sheet: CGPoint(x: 80, y: 505), z: -131, baseZ: -128, fan: 1)
+    func testAPinnedPointIsEvaluatedUnderTheCurrentDeformationEveryFrame() {
+        // A thumb on pleat 2's face, inside a gathered cone; the roll fans, creases and bends the week,
+        // and the gathering dent deepens (a zoom resizing a draft's dent) after the pin was taken.
+        let thumb = CGPoint(x: 150, y: 420)
+        let m = FoilMaterialPoint(sheet: CGPoint(x: 140, y: 400), layer: 2)
         for k in 0...20 {
             let t = Double(k) / 20
-            let e = t * t * (3 - 2 * t)
-            var pose = turned(-0.8 * t, pitch: -0.75 * e, scale: 1 - 0.55 * e, slide: 0, fan: 1 + 2 * e)
-            pose.pan = pose.panPinning(m.position(atFan: pose.fan), to: thumb, layout: layout)
-            let p = pose.project(m.position(atFan: pose.fan), layout: layout)
+            let r = FoilSheet.rollPose(t)
+            var pose = turned(r.turn, pitch: r.pitch, scale: r.scale, slide: 0, fan: 1)
+            pose.roll = r.roll
+            pose.open = r.open
+            pose.rollCenter = CGPoint(x: 140, y: 400)
+            let dents = [dent(150, 410, mask: 0b100, depth: Float(10 + 10 * t))]
+            let now = FoilDeform.position(m, pose: pose, dents: dents).p
+            pose.pan = pose.panPinning(now, to: thumb, layout: layout)
+            let p = FoilDeform.screen(m, pose: pose, dents: dents, layout: layout)
             XCTAssertEqual(p.x, thumb.x, accuracy: 0.01, "t \(t)")
             XCTAssertEqual(p.y, thumb.y, accuracy: 0.01, "t \(t)")
+            // Its depth is the one drawn now, not a linear extrapolation of the first reading.
+            XCTAssertEqual(now.z, FoilDeform.faceDepth(SIMD2(140, 400), day: 2, z: -128 * FoilDeform.localFan(SIMD2(140, 400), pose: pose),
+                                                        xs: FoilDeform.squash(pose), dents: dents), accuracy: 1e-9)
         }
+    }
+
+    func testTheStagePinFollowsADentThatDeepensAfterItWasPicked() {
+        let stage = FoilStage()
+        stage.resize(layout.size)
+        var depth: Float = 8
+        stage.dents = { _ in [self.dent(200, 300, mask: 1, depth: depth)] }
+        let m = FoilMaterialPoint(sheet: CGPoint(x: 205, y: 302))
+        stage.pin = FoilPin(material: m, pixel: CGPoint(x: 120, y: 260))
+        stage.set { $0.anchor = CGPoint(x: 120, y: 260); $0.scale = 3 }
+        depth = 22  // the draft's dent resized by the zoom
+        stage.set { $0.scale = 6 }
+        let p = FoilDeform.screen(m, pose: stage.pose, dents: stage.dents(stage.pose), layout: layout)
+        XCTAssertEqual(p.x, 120, accuracy: 0.01)
+        XCTAssertEqual(p.y, 260, accuracy: 0.01)
+    }
+
+    // MARK: The opened week (review round 3, item 1)
+
+    func testTheRollReaches55DegreesHalfway68AtTheEdgeWith12OfPitchAndNoSmallerThan08() {
+        let half = FoilSheet.rollPose(0.5), edge = FoilSheet.rollPose(1)
+        XCTAssertEqual(half.turn * 180 / .pi, 55, accuracy: 1.5)
+        XCTAssertEqual(edge.turn * 180 / .pi, 68, accuracy: 1.5)
+        XCTAssertEqual(abs(edge.pitch) * 180 / .pi, 12, accuracy: 0.6)
+        for k in 0...10 { XCTAssertGreaterThanOrEqual(FoilSheet.rollPose(Double(k) / 10).scale, 0.8) }
+        XCTAssertEqual(FoilSheet.rollPose(0), FoilSheet.RollPose(turn: 0, pitch: 0, scale: 1, roll: 0, open: 0))
+    }
+
+    /// The commute (Mon–Fri; today is Thursday: pleats 0, 1, 4, 5, 6) and Swimming (Sunday, pleat 3).
+    private func week() -> (FoilPose, [FoilGPUDent], hinge: Double, y643: Double, y910: Double) {
+        let y643 = FoilLayout(size: layout.size).y(minute: 403), y910 = layout.y(minute: 550)
+        let commute = dent(177, y643, mask: 0b1110011)
+        let swim = dent(280, y910, mask: 0b0001000)
+        let r = FoilSheet.rollPose(1)
+        var pose = FoilPose()
+        pose.anchor = CGPoint(x: 177, y: y643)
+        pose.turn = r.turn; pose.pitch = r.pitch; pose.scale = r.scale; pose.roll = r.roll; pose.open = r.open
+        pose.rollCenter = CGPoint(x: 177, y: y643)
+        return (pose, [commute, swim], 177, y643, y910)
+    }
+
+    private func lip(_ layer: Int, y: Double) -> CGPoint {
+        let w = week()
+        let m = FoilMaterialPoint(sheet: CGPoint(x: w.hinge - FoilDeform.hingeRadius * 0.9, y: y), layer: Double(layer))
+        return FoilDeform.screen(m, pose: w.0, dents: w.1, layout: layout)
+    }
+
+    func testFiveWeekdayLipsConvergeOn0643AndStand12To20PointsApartAwayFromTheTip() {
+        let w = week()
+        let weekdays = [0, 1, 4, 5, 6]
+        let atTip = weekdays.map { lip($0, y: w.y643).x }
+        XCTAssertLessThan(atTip.max()! - atTip.min()!, 8, "the five lips meet at 06:43")
+        for y in [w.y643 - 230, w.y643 + 260] {
+            let xs = weekdays.map { lip($0, y: y).x }
+            for (a, b) in zip(xs, xs.dropFirst()) {
+                // Adjacent weekday lips (with a weekend pleat between Fri and Mon, so that gap is wider).
+                XCTAssertGreaterThanOrEqual(abs(a - b), 12, "y \(y)")
+            }
+            XCTAssertLessThanOrEqual(abs(xs[0] - xs[1]), 20, "y \(y)")
+            XCTAssertLessThanOrEqual(abs(xs[3] - xs[4]), 20, "y \(y)")
+        }
+    }
+
+    func testSundaysSingleDiagonalCrossesTheCommuteFan() {
+        let w = week()
+        // At 06:43 Sunday lies behind Friday's lip (further from the reader); at 09:10 it has come forward past it.
+        let sunAt643 = lip(3, y: w.y643).x, friAt643 = lip(1, y: w.y643).x
+        let sunAt910 = lip(3, y: w.y910).x, friAt910 = lip(1, y: w.y910).x
+        XCTAssertLessThan(sunAt643, friAt643)
+        XCTAssertGreaterThan(sunAt910, friAt910)
     }
 
     func testTheContactStaysUnderTheThumbThroughHourSweepAndMinuteDetents() {

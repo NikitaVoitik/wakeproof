@@ -31,6 +31,11 @@ struct WakeRecord: Codable, Identifiable, Equatable, Sendable {
     /// What happened when, for the history map: backups that rang, the wake-up
     /// check and any restarted attempt. nil for mornings logged by older builds.
     var marks: [WakeMark]? = nil
+    /// Last night's contact as it was when this morning rang (not read from the editable alarm).
+    var eveningPrint: TouchPrint? = nil
+    /// Backups that were armed and whose time passed without Rise seeing them ring: their
+    /// delivery is unknown, so they are not counted in `backupsRung`.
+    var backupsUnknown: Int? = nil
 
     /// Ring to done.
     var upAfter: TimeInterval? { doneAt.map { $0.timeIntervalSince(ringAt) } }
@@ -69,6 +74,11 @@ struct WakeMark: Codable, Equatable, Hashable, Sendable {
         case restartDone
         /// The emergency stop was held through (during the chain or the check).
         case emergency
+        /// An attempt's chain was finished (every attempt, the first included).
+        case finished
+        /// A backup was armed and its appointment passed, but Rise never saw it ring: its
+        /// delivery is unknown (drawn as an outline, never counted as rung).
+        case armed
     }
 
     var kind: Kind
@@ -80,13 +90,26 @@ struct WakeMark: Codable, Equatable, Hashable, Sendable {
     var attempt: Int? = nil
     /// The confirming touch itself (both impressions of "I'm up"), when it was recorded.
     var print: TouchPrint? = nil
+    /// A backup's place in its chain (1 = the first backup).
+    var ordinal: Int? = nil
+    /// When Rise saw this ring (a backup's `at` is its appointment); nil: not observed.
+    var observedAt: Date? = nil
+    /// How the ring was seen.
+    var evidence: RingEvidence? = nil
 
-    init(kind: Kind, at: Date, x: Double? = nil, y: Double? = nil, attempt: Int? = nil, print: TouchPrint? = nil) {
+    init(kind: Kind, at: Date, x: Double? = nil, y: Double? = nil, attempt: Int? = nil, print: TouchPrint? = nil,
+         ordinal: Int? = nil, observedAt: Date? = nil, evidence: RingEvidence? = nil) {
         self.kind = kind
         self.at = at
         self.x = x
         self.y = y
         self.attempt = attempt
         self.print = print
+        self.ordinal = ordinal
+        self.observedAt = observedAt
+        self.evidence = evidence
     }
+
+    /// The attempt, with older marks (no attempt stored) belonging to the first.
+    var attemptIndex: Int { attempt ?? 0 }
 }
