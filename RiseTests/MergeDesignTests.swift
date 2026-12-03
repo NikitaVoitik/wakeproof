@@ -34,6 +34,29 @@ final class MergeDesignTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: RiseDesign.key), "caustic")
     }
 
+    /// The Shortcuts action, run as Shortcuts runs it (`perform`): empty swaps, a pick sets.
+    @MainActor
+    func testSwitchRiseDesignShortcutFlipsBothWays() async throws {
+        let setting = RiseDesignSetting.shared
+        let before = setting.design
+        defer { setting.set(before) }
+        setting.set(.caustic)
+
+        _ = try await SwitchRiseDesignIntent(design: nil).perform()
+        XCTAssertEqual(setting.design, .foil)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: RiseDesign.key), "foil")
+        _ = try await SwitchRiseDesignIntent(design: nil).perform()
+        XCTAssertEqual(setting.design, .caustic)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: RiseDesign.key), "caustic")
+
+        _ = try await SwitchRiseDesignIntent(design: .foil).perform()
+        XCTAssertEqual(setting.design, .foil)
+        _ = try await SwitchRiseDesignIntent(design: .foil).perform()
+        XCTAssertEqual(setting.design, .foil, "picking the design on screen keeps it")
+        _ = try await SwitchRiseDesignIntent(design: .caustic).perform()
+        XCTAssertEqual(setting.design, .caustic)
+    }
+
     // MARK: One test-alarm API
 
     @MainActor
@@ -54,6 +77,47 @@ final class MergeDesignTests: XCTestCase {
         let id = UUID()
         AlarmScheduler.finishTest(id: id, store: AlarmStore(defaults: UserDefaults(suiteName: "merge.ledger.\(UUID())")!), clearPending: true)
         XCTAssertFalse(AlarmScheduler.liveTests.contains(id))
+    }
+
+    @MainActor
+    func testFinishedTestForgetsItsFrozenAlarmWhenItsFinaleCloses() throws {
+        let (defaults, suite) = try tempDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlarmStore(defaults: defaults)
+        var c = AlarmConfig()
+        c.label = "Gym"
+        let shown = UUID(), other = UUID()
+        FoilTestChain.saveSnapshot(c, id: shown, defaults: defaults)
+        FoilTestChain.saveSnapshot(c, id: other, defaults: defaults)
+        AlarmScheduler.beginTest(id: shown, store: store, defaults: defaults)
+
+        // Finished with its finale still up: the finale keeps reading the frozen alarm.
+        AlarmScheduler.finishTest(id: shown, store: store, clearPending: false)
+        XCTAssertEqual(FoilTestChain.snapshot(id: shown, defaults: defaults)?.label, "Gym")
+        XCTAssertEqual(store.pendingMission?.testID, shown)
+        store.pendingMission = nil
+        XCTAssertNil(FoilTestChain.snapshot(id: shown, defaults: defaults), "gone once the finale closes")
+
+        // Finished with nothing on screen: gone at once. Another test is never touched.
+        XCTAssertNotNil(FoilTestChain.snapshot(id: other, defaults: defaults))
+        let third = UUID()
+        FoilTestChain.saveSnapshot(c, id: third, defaults: defaults)
+        AlarmScheduler.finishTest(id: third, store: store, clearPending: true)
+        XCTAssertNil(FoilTestChain.snapshot(id: third, defaults: defaults))
+        XCTAssertNotNil(FoilTestChain.snapshot(id: other, defaults: defaults))
+    }
+
+    @MainActor
+    func testClosingAnUnfinishedTestKeepsItsFrozenAlarm() throws {
+        let (defaults, suite) = try tempDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AlarmStore(defaults: defaults)
+        let id = UUID()
+        FoilTestChain.saveSnapshot(AlarmConfig(), id: id, defaults: defaults)
+        AlarmScheduler.beginTest(id: id, store: store, defaults: defaults)
+        // Pinched away before it was solved: its alarm can still reopen the same chain.
+        store.pendingMission = nil
+        XCTAssertNotNil(FoilTestChain.snapshot(id: id, defaults: defaults))
     }
 
     func testPendingMissionIsATestExactlyWhenItHasATestIdentity() {

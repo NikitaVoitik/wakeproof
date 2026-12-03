@@ -353,7 +353,26 @@ final class AlarmStore {
 
     /// Set by the "Mission" alarm button (or the in-app banner); the UI presents the mission.
     var pendingMission: PendingMission? {
-        didSet { if let key = pendingMission?.morning, pendingMission?.preview == false { selectedMorning = key } }
+        didSet {
+            if let key = pendingMission?.morning, pendingMission?.preview == false { selectedMorning = key }
+            // A finished test's screen (its finale) has closed: forget its frozen alarm now.
+            if let old = oldValue?.testID, old != pendingMission?.testID, finishedTests.remove(old) != nil {
+                FoilTestChain.discard(id: old, defaults: defaults)
+            }
+        }
+    }
+
+    /// Tests finished while their screen (the finale) is still up; each keeps its frozen alarm
+    /// until that screen closes.
+    @ObservationIgnored private var finishedTests: Set<UUID> = []
+
+    /// A test is finished: its frozen alarm (and photo copies) is forgotten once nothing shows it.
+    func testFinished(_ id: UUID) {
+        if pendingMission?.testID == id {
+            finishedTests.insert(id)
+        } else {
+            FoilTestChain.discard(id: id, defaults: defaults)
+        }
     }
 
     /// The morning the person last opened (from an alarm, Resume, the crease or capture): it keeps

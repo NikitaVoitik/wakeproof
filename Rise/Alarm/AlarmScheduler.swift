@@ -540,13 +540,15 @@ enum AlarmScheduler {
     }
 
     /// A test run is solved (or escaped): silence that test's alarm and nothing else (it may be
-    /// from before a relaunch, so it is stopped whatever this run's ledger knows).
+    /// from before a relaunch, so it is stopped whatever this run's ledger knows). Its frozen
+    /// alarm goes once its finale closes.
     static func finishTest(id: UUID?, store: AlarmStore = .shared, clearPending: Bool = true) {
         if clearPending { store.pendingMission = nil }
         guard let id else { return }
         testLedger.withdraw(id)
         try? manager.stop(id: id)
         cancel(id)
+        store.testFinished(id)
     }
 
     /// What the system shows for a test alarm (pure, for tests).
