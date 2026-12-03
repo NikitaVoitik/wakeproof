@@ -50,6 +50,16 @@ struct WakeSession: Codable, Equatable, Sendable {
     /// The alarm as it was when this morning rang: its chain, targets, photo references, code and
     /// last night's contact. Edits made afterwards apply to the next morning, not this one.
     var held: AlarmConfig?
+    /// A wake-up check's own alert, when Rise actually saw it (alerting in the foreground, or its
+    /// own Stop or Mission button): when it was seen, and how. Its appointment is `occurrence`;
+    /// when delivery began is not known and is never written here.
+    var checkObservedAt: Date?
+    var checkEvidence: RingEvidence?
+
+    /// The check's alert as Rise saw it (nil: never seen).
+    var checkObservation: (at: Date, evidence: RingEvidence)? {
+        checkObservedAt.map { ($0, checkEvidence ?? .alerting) }
+    }
 
     init(occurrence: Date, backupsStart: Date, count: Int?, interval: TimeInterval, completed: Bool = false, phase: Phase = .mission) {
         self.occurrence = occurrence
@@ -60,7 +70,7 @@ struct WakeSession: Codable, Equatable, Sendable {
         self.phase = phase
     }
 
-    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, attempt, progress, checkMissedAt, armed, observed, evidence, deadline, origin, held }
+    private enum CodingKeys: String, CodingKey { case occurrence, backupsStart, count, interval, completed, phase, startedAt, attempt, progress, checkMissedAt, armed, observed, evidence, deadline, origin, held, checkObservedAt, checkEvidence }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -80,6 +90,8 @@ struct WakeSession: Codable, Equatable, Sendable {
         deadline = try? c.decodeIfPresent(Date.self, forKey: .deadline)
         origin = try? c.decodeIfPresent(Date.self, forKey: .origin)
         held = try? c.decodeIfPresent(AlarmConfig.self, forKey: .held)
+        checkObservedAt = try? c.decodeIfPresent(Date.self, forKey: .checkObservedAt)
+        checkEvidence = try? c.decodeIfPresent(RingEvidence.self, forKey: .checkEvidence)
     }
 
     /// Which morning and attempt this is: every entry point, action and record binds to it.

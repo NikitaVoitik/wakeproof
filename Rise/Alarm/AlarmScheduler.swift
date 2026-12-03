@@ -207,6 +207,9 @@ enum AlarmScheduler {
         var current = store.state
         let stale = PersistedState.mergeSync(&current, base: base, planned: state)
         stale.forEach(cancel)
+        // The finale's check becomes a promise only from AlarmKit's answer, appointment by appointment.
+        let refused = Set(jobs.filter { results[$0.id] == false }.map(\.id))
+        Self.noteArming(&current, refused: refused)
         current.settle(now: Date())
         store.mutate { $0 = current }
     }
@@ -235,6 +238,20 @@ enum AlarmScheduler {
         if let key = entry.morning, !entry.isCheck {
             store.mutate { st in st.updateMorning(key, at: now) { if $0.startedAt == nil { $0.startedAt = now } } }
         }
+    }
+
+    /// On foreground: what to put on screen (nil: leave the screen as it is). A screen bound to a
+    /// morning that is still open, or showing that morning's own finale, stays. One whose morning
+    /// has ended or restarted (a check left on screen past its deadline) is replaced by the open
+    /// morning, so a lapsed check gives way to mission one of the restarted attempt.
+    static func foregroundRoute(current: PendingMission?, entry: PendingMission?, state: PersistedState, now: Date) -> PendingMission? {
+        guard let entry else { return nil }
+        guard let current else { return entry }
+        guard !current.preview, let key = current.morning else { return nil }
+        if let f = state.finish, f.morning == key, f.restorable(at: now) { return nil }
+        if let s = state.session(key), !s.completed, !(s.phase == .check && now >= s.confirmBy) { return nil }
+        if entry.morning == key, entry.isCheck == current.isCheck { return nil }
+        return entry
     }
 
     /// "Ring in 20 minutes": a one-shot alarm that removes itself afterwards.
@@ -376,6 +393,9 @@ enum AlarmScheduler {
                                      wasCheck: session.phase == .check, checkAt: check?.occurrence, ringAt: morningAt,
                                      x: touch.map { Double($0.x) }, y: touch.map { Double($0.y) },
                                      contact: escaped ? nil : contact, print: escaped ? nil : print)
+        // The intended appointments are saved now; whether AlarmKit accepted each one is
+        // filled in by the sync that submits them (`noteArming`), never assumed here.
+        state.finish?.deadlineAt = check?.deadline
 
         let finish = WakeMark(kind: escaped ? .emergency : .finished, at: now, attempt: attempt, print: escaped ? nil : print)
         switch session.phase {
@@ -407,11 +427,11 @@ enum AlarmScheduler {
         case .check:
             if escaped {
                 // An emergency during the check (or before it rings) cancels the occurrence and cuts
-                // its history at the stop. The check is marked as rung only if its time had come.
-                // The stop proves only that it was ringing by then.
-                if session.occurrence <= now {
+                // its history at the stop. The stop establishes only itself: the check is marked as
+                // rung only if Rise actually saw its alert (or its own action), at that time.
+                if let seen = session.checkObservation {
                     state.mark(configID: configID, morningAt: morningAt,
-                               WakeMark(kind: .checkRang, at: session.occurrence, attempt: attempt, observedAt: now, evidence: .emergency))
+                               WakeMark(kind: .checkRang, at: session.occurrence, attempt: attempt, observedAt: seen.at, evidence: seen.evidence))
                 }
                 var stop = finish
                 stop.appointment = session.occurrence
@@ -423,7 +443,8 @@ enum AlarmScheduler {
                     state.history[i].doneAt = now
                 }
             } else if session.acceptsConfirmation(at: now) {
-                state.recordCheck(configID: configID, morningAt: morningAt, attempt: attempt, .passed, checkAt: session.occurrence, at: now)
+                state.recordCheck(configID: configID, morningAt: morningAt, attempt: attempt, .passed, checkAt: session.occurrence, at: now,
+                                  observed: session.checkObservation)
                 if let i = state.recordIndex(configID: configID, morningAt: morningAt),
                    let k = state.history[i].marks?.lastIndex(where: { $0.kind == .checkPassed }) {
                     if let touch {
@@ -449,6 +470,17 @@ enum AlarmScheduler {
     static func noteRing(_ state: inout PersistedState, alarmID: UUID, at now: Date, evidence: RingEvidence = .alerting) {
         for (configID, backups) in state.scheduledBackups {
             guard let date = backups[alarmID], date <= now.addingTimeInterval(1) else { continue }
+            // A check's own alert (or its own system action): kept on the check at the time Rise saw
+            // it, the appointment unchanged. Only the check this appointment was armed for.
+            if alarmID == WakePlanner.checkID(configID: configID) {
+                var candidates: [WakeSession] = []
+                if let s = state.sessions[configID] { candidates.append(s) }
+                candidates += state.unfinished[configID] ?? []
+                if let s = candidates.first(where: { $0.phase == .check && $0.occurrence == date && $0.checkObservedAt == nil }) {
+                    state.updateMorning(s.key(configID), at: now) { $0.checkObservedAt = now; $0.checkEvidence = evidence }
+                }
+                return
+            }
             // The ringing chain (or its check's), or one that has since gone quiet.
             var candidates: [WakeSession] = []
             if let s = state.sessions[configID] { candidates.append(s) }
@@ -460,6 +492,14 @@ enum AlarmScheduler {
                 return
             }
         }
+    }
+
+    /// After a sync: the open finale's check (and its missed-check deadline) is held only when the
+    /// phone accepted it at the intended time; `refused` names the submissions AlarmKit turned down.
+    static func noteArming(_ state: inout PersistedState, refused: Set<UUID>) {
+        guard var finish = state.finish, finish.checkAt != nil else { return }
+        finish.noteArming(scheduled: state.scheduledBackups[finish.morning.configID] ?? [:], failed: refused)
+        state.finish = finish
     }
 
     /// While Rise is in the foreground, alerts it can see are kept as observed rings.

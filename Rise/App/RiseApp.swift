@@ -43,7 +43,12 @@ struct RiseApp: App {
     @MainActor
     private func openPendingMission() {
         let store = AlarmStore.shared
-        guard !DebugScene.active, store.pendingMission == nil, let entry = store.state.entry(at: Date()) else { return }
+        let now = Date()
+        // A screen already open keeps its place only while its own morning is still open; one left
+        // behind (a check whose deadline passed while locked) gives way to the restarted attempt.
+        guard !DebugScene.active,
+              let entry = AlarmScheduler.foregroundRoute(current: store.pendingMission, entry: store.state.entry(at: now),
+                                                         state: store.state, now: now) else { return }
         if entry.finish != nil {
             AlarmScheduler.present(entry)
         } else {

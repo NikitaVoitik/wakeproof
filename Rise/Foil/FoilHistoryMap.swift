@@ -66,6 +66,10 @@ struct FoilHistoryMap: Equatable {
         var waking: TouchPrint?
         /// The check's own appointment, kept open where its delivery time is not known.
         var appointment: TimeInterval? = nil
+        /// When Rise saw the check alerting (or its own Stop or Mission action), and how: it rang by
+        /// then. Never inferred from the answer, a stop or the closing of the window.
+        var seenAt: TimeInterval? = nil
+        var seenBy: RingEvidence? = nil
     }
 
     var segments: [Segment] = []
@@ -135,10 +139,10 @@ struct FoilHistoryMap: Equatable {
             func appointment(_ m: WakeMark) -> TimeInterval? { (m.appointment ?? rang?.at).map(off) }
             if let passed = mine.last(where: { $0.kind == .checkPassed }) {
                 checks.append(Check(attempt: a, rang: rangAt, at: off(passed.at), passed: true, waking: passed.print,
-                                    appointment: appointment(passed)))
+                                    appointment: appointment(passed), seenAt: rang?.observedAt.map(off), seenBy: rang?.evidence))
             } else if let missed = mine.last(where: { $0.kind == .checkMissed }) {
                 checks.append(Check(attempt: a, rang: rangAt, at: off(missed.at), passed: false, waking: nil,
-                                    appointment: appointment(missed)))
+                                    appointment: appointment(missed), seenAt: rang?.observedAt.map(off), seenBy: rang?.evidence))
             } else if let stop = mine.last(where: { $0.kind == .emergency }), let appt = stop.appointment ?? rang?.at {
                 // Stopped during (or before) the check: its appointment is kept; the cut is the stop.
                 stoppedCheck = off(appt)

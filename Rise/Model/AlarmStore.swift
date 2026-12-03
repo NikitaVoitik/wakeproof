@@ -194,7 +194,8 @@ struct PersistedState: Codable {
                 if changed { sessions[id] = s }
             }
             if s.checkLapsed(at: now) {
-                recordCheck(configID: id, morningAt: s.recordMorning, attempt: s.attempt, .missed, checkAt: s.occurrence, at: s.confirmBy)
+                recordCheck(configID: id, morningAt: s.recordMorning, attempt: s.attempt, .missed, checkAt: s.occurrence, at: s.confirmBy,
+                            observed: s.checkObservation)
                 if let c = config(id) ?? s.held {
                     let restarted = WakePlanner.restartAfterMissedCheck(s, config: c)
                     sessions[id] = restarted
@@ -248,6 +249,21 @@ struct PersistedState: Codable {
         updateMorning(s.key(id), at: now, body)
     }
 
+    /// A layer's partial input, written only into its own morning and attempt, at its own layer.
+    mutating func saveProgress(_ key: MorningKey, layer: Int, target: String?, partial: Double?, entry: String?, at now: Date) {
+        updateMorning(key, at: now) { s in
+            guard (s.progress?.solved ?? 0) == layer else { return }
+            s.progress = MissionProgress(solved: layer, target: target, partial: partial, entry: entry)
+        }
+    }
+
+    /// One morning and attempt as stored, open or not (nil once it has been replaced or cleared).
+    func session(_ key: MorningKey) -> WakeSession? {
+        let id = key.configID
+        if let s = sessions[id], s.key(id) == key { return s }
+        return unfinished[id]?.first { $0.key(id) == key }
+    }
+
     /// Releases layer `layer` and moves on — only if that layer is the current one, so a
     /// double tap (or a stale screen) cannot advance twice. Returns whether it advanced.
     @discardableResult
@@ -291,19 +307,19 @@ struct PersistedState: Codable {
         return history.lastIndex { $0.configID == configID && $0.ringAt == morningAt }
     }
 
-    /// The wake-up check result belongs to the morning and attempt it followed.
+    /// The wake-up check result belongs to the morning and attempt it followed. Each leaves exactly
+    /// what it establishes: an answer in Rise its answer at its own time, an elapsed window its
+    /// miss. Neither proves when (or whether) the check's alert was delivered, so neither writes a
+    /// ring. Only an alert Rise actually saw (`observed`) is kept, at the time it was seen, as with
+    /// the backups; otherwise the appointment stays open.
     mutating func recordCheck(configID: UUID, morningAt: Date? = nil, attempt: Int = 0, _ result: WakeRecord.Check,
-                              checkAt: Date? = nil, at: Date? = nil) {
+                              checkAt: Date? = nil, at: Date? = nil, observed: (at: Date, evidence: RingEvidence)? = nil) {
         guard let index = recordIndex(configID: configID, morningAt: morningAt) else { return }
         history[index].check = result
         guard let checkAt, let at else { return }
         var marks = history[index].marks ?? []
-        // An answer in Rise proves the check was ringing by the answer, not when it began: the
-        // appointment stays open and the answer is placed at its own time. An elapsed window
-        // proves only the miss (whether the check's alarm was delivered is not known), so no ring
-        // is recorded for it.
-        if result == .passed {
-            marks.append(WakeMark(kind: .checkRang, at: checkAt, attempt: attempt, observedAt: at, evidence: .confirmed))
+        if let observed {
+            marks.append(WakeMark(kind: .checkRang, at: checkAt, attempt: attempt, observedAt: observed.at, evidence: observed.evidence))
         }
         marks.append(WakeMark(kind: result == .passed ? .checkPassed : .checkMissed, at: at, attempt: attempt, appointment: checkAt))
         history[index].marks = marks
@@ -428,19 +444,20 @@ final class AlarmStore {
         }
     }
 
-    func progress(for id: UUID, now: Date = Date()) -> MissionProgress? {
-        boundMorning(for: id, now: now).flatMap { state.morning($0, at: now) }?.progress
+    /// A layer's saved progress. Named by the morning (occurrence and attempt) its layer was opened
+    /// for, it reads only that morning, never another morning or attempt of the same alarm.
+    func progress(for id: UUID, morning: MorningKey? = nil, now: Date = Date()) -> MissionProgress? {
+        (morning ?? boundMorning(for: id, now: now)).flatMap { state.morning($0, at: now) }?.progress
     }
 
-    /// Keeps the current layer's target, partial progress and entered input (same morning, same layer only).
-    func saveProgress(for id: UUID, layer: Int, target: String?, partial: Double?, entry: String? = nil, now: Date = Date()) {
-        guard let key = boundMorning(for: id, now: now) else { return }
-        mutate { st in
-            st.updateMorning(key, at: now) { s in
-                guard (s.progress?.solved ?? 0) == layer else { return }
-                s.progress = MissionProgress(solved: layer, target: target, partial: partial, entry: entry)
-            }
-        }
+    /// Keeps the current layer's target, partial progress and entered input. Bound to the morning,
+    /// attempt and layer that produced it: a queued write (a step count, a motion sample, an entry)
+    /// that arrives after that morning restarted, or after another morning took the screen, lands
+    /// nowhere.
+    func saveProgress(for id: UUID, layer: Int, target: String?, partial: Double?, entry: String? = nil,
+                      morning: MorningKey? = nil, now: Date = Date()) {
+        guard let key = morning ?? boundMorning(for: id, now: now) else { return }
+        mutate { $0.saveProgress(key, layer: layer, target: target, partial: partial, entry: entry, at: now) }
     }
 
     /// Brings the stored mornings up to date with the clock (see PersistedState.settle).
@@ -574,6 +591,43 @@ struct FinishReceipt: Codable, Equatable, Sendable {
     var print: TouchPrint?
     /// The finale was shown to the end (or dismissed): nothing to reopen.
     var seen = false
+    /// The missed-check deadline intended with the check (the restarted attempt's first ring).
+    var deadlineAt: Date? = nil
+    /// Whether AlarmKit accepted the check itself, and its missed-check deadline (nil: no answer
+    /// yet). `checkAt` is the intended time, saved at the finish; only acceptance makes it a promise.
+    var checkArmed: Bool? = nil
+    var deadlineArmed: Bool? = nil
+
+    /// What the finale engraves about the check: its time only once the phone holds both the check
+    /// and its deadline; while AlarmKit answers, that it is being armed; if either was refused,
+    /// which appointment is missing. nil: no check was intended.
+    var checkLine: String? {
+        guard let checkAt else { return nil }
+        let at = FoilText.time(checkAt)
+        if checkArmed == false { return "Check at \(at) not armed · open Rise to arm it" }
+        if deadlineArmed == false {
+            let when = deadlineAt.map { " at " + FoilText.time($0) } ?? ""
+            return "Check at \(at) · its missed-check alarm\(when) not armed · open Rise to arm it"
+        }
+        return checkHeld ? "Check at \(at)" : "Check at \(at) · arming"
+    }
+
+    /// The phone holds every appointment the check needs.
+    var checkHeld: Bool { checkAt != nil && checkArmed == true && (deadlineAt == nil || deadlineArmed == true) }
+
+    /// Folds AlarmKit's answer into the receipt: `scheduled` is what the alarm holds after a sync,
+    /// `failed` what was submitted and refused. A refusal keeps the intended time; a later sync
+    /// accepted at that same time makes it held.
+    mutating func noteArming(scheduled: [UUID: Date], failed: Set<UUID>) {
+        let checkID = WakePlanner.checkID(configID: morning.configID)
+        let deadlineID = WakePlanner.deadlineID(configID: morning.configID)
+        if let checkAt {
+            if scheduled[checkID] == checkAt { checkArmed = true } else if failed.contains(checkID) { checkArmed = false }
+        }
+        if let deadlineAt {
+            if scheduled[deadlineID] == deadlineAt { deadlineArmed = true } else if failed.contains(deadlineID) { deadlineArmed = false }
+        }
+    }
 
     /// How long a finish killed during its release still reopens as its finale.
     static let restoreWindow: TimeInterval = 15 * 60

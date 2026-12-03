@@ -158,7 +158,9 @@ final class FoilRound6SlitScanHoldTests: XCTestCase {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(identifier: "UTC")!
         let now = cal.date(from: DateComponents(year: 2026, month: 12, day: 3, hour: 22, minute: 43))!
-        let m = FoilChainLayout.nightMinutes(hour: 6, minute: 43, now: now, calendar: cal)
+        var daily = AlarmConfig()
+        daily.hour = 6; daily.minute = 43; daily.weekdays = Set(Weekday.allCases)
+        let m = FoilChainLayout.nightMinutes(to: daily, now: now, calendar: cal)
         XCTAssertEqual(m, 480)
         XCTAssertEqual(FoilChainLayout.nightLabel(m), "8 h back to tonight")
         XCTAssertEqual(FoilChainLayout.nightLabel(95), "1 h 35 min back to tonight")

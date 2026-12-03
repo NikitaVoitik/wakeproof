@@ -17,11 +17,13 @@ struct FoilMissionLayer: View {
     let layerIndex: Int
     /// The occurrence's alarm (nil for previews and tests: nothing is saved).
     let configID: UUID?
+    /// The occurrence and attempt this layer belongs to: its partial input is written only there.
+    var morning: MorningKey? = nil
     @Binding var holdProgress: Double
     let onSolved: () -> Void
 
     var body: some View {
-        let memory = FoilLayerMemory(configID: configID, layer: layerIndex)
+        let memory = FoilLayerMemory(configID: configID, layer: layerIndex, morning: morning)
         switch Self.resolve(step, config: config) {
         case .math: FoilMath(step: step, memory: memory, onSolved: onSolved)
         case .shake: FoilShake(step: step, memory: memory, onSolved: onSolved)
@@ -75,9 +77,12 @@ struct FoilMissionLayer: View {
 struct FoilLayerMemory {
     let configID: UUID?
     let layer: Int
+    /// Captured when the layer was built: a queued step count, motion sample or entry that arrives
+    /// after this morning restarted (or another morning of the alarm took the screen) lands nowhere.
+    var morning: MorningKey? = nil
 
     var saved: MissionProgress? {
-        guard let configID, let p = AlarmStore.shared.progress(for: configID), p.solved == layer else { return nil }
+        guard let configID, let p = AlarmStore.shared.progress(for: configID, morning: morning), p.solved == layer else { return nil }
         return p
     }
     var target: String? { saved?.target }
@@ -87,7 +92,7 @@ struct FoilLayerMemory {
 
     func save(target: String?, partial: Double? = nil, entry: String? = nil) {
         guard let configID else { return }
-        AlarmStore.shared.saveProgress(for: configID, layer: layer, target: target, partial: partial, entry: entry)
+        AlarmStore.shared.saveProgress(for: configID, layer: layer, target: target, partial: partial, entry: entry, morning: morning)
     }
 
     /// Keeps the entered input without touching the target or partial progress.
@@ -1629,11 +1634,11 @@ struct FoilScanner: UIViewControllerRepresentable {
                                           recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: true,
                                           isHighlightingEnabled: false)
         s.delegate = context.coordinator
-        try? s.startScanning()
+        context.coordinator.attach(s)
         return s
     }
     func updateUIViewController(_ c: DataScannerViewController, context: Context) {}
-    static func dismantleUIViewController(_ c: DataScannerViewController, coordinator: Coordinator) { c.stopScanning() }
+    static func dismantleUIViewController(_ c: DataScannerViewController, coordinator: Coordinator) { coordinator.detach() }
     func makeCoordinator() -> Coordinator { Coordinator(onValue: onValue, onLate: onLate) }
 
     @MainActor
@@ -1650,6 +1655,9 @@ struct FoilScanner: UIViewControllerRepresentable {
         private var generation = 0
         private var gate = FoilForegroundGate()
         private var observers: [NSObjectProtocol] = []
+        /// The scanner itself, started only while it is shown and Rise is in front.
+        private weak var scanner: DataScannerViewController?
+        private var lifecycle = FoilCaptureLifecycle()
         init(onValue: @escaping (FoilCode?) -> Void, onLate: ((FoilCode) -> Void)?) {
             self.onValue = onValue; self.onLate = onLate
             super.init()
@@ -1658,16 +1666,47 @@ struct FoilScanner: UIViewControllerRepresentable {
                 c.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
                     MainActor.assumeIsolated { self?.leaveForeground() }
                 },
+                c.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.leaveForeground() }
+                },
                 c.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.gate.enter() }
+                    MainActor.assumeIsolated { self?.enterForeground() }
                 },
             ]
+        }
+
+        func attach(_ s: DataScannerViewController) {
+            scanner = s
+            apply(lifecycle.show(true))
+        }
+
+        func detach() {
+            apply(lifecycle.show(false))
+            scanner = nil
+        }
+
+        private func enterForeground() {
+            gate.enter()
+            // Restarted only if this opening is still the one on screen.
+            let shown = scanner?.viewIfLoaded?.window != nil
+            apply(lifecycle.show(shown))
+            apply(lifecycle.setForeground(true))
+        }
+
+        private func apply(_ a: FoilCaptureLifecycle.Action) {
+            switch a {
+            case .start: try? scanner?.startScanning()
+            case .stop: scanner?.stopScanning()
+            case .none: break
+            }
         }
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
         /// Out of the foreground: whatever was in view is forgotten, stills in flight are void and
         /// nothing reported counts until Rise is in front again.
         private func leaveForeground() {
+            // The camera itself stops, not only its reports.
+            apply(lifecycle.setForeground(false))
             gate.leave()
             generation += 1
             inView = nil
@@ -1968,6 +2007,26 @@ struct FoilStill: Equatable {
     }
 }
 
+/// When a capture session (the Scan opening's scanner, a Photo opening's camera) should run: only
+/// while its opening is visible AND Rise is in the foreground. Leaving the foreground stops it;
+/// coming back restarts it only if that opening is still the one shown.
+struct FoilCaptureLifecycle: Equatable {
+    enum Action: Equatable { case start, stop, none }
+    private(set) var visible = false
+    private(set) var foreground = true
+    private(set) var running = false
+
+    mutating func show(_ v: Bool) -> Action { visible = v; return settle() }
+    mutating func setForeground(_ f: Bool) -> Action { foreground = f; return settle() }
+
+    private mutating func settle() -> Action {
+        let want = visible && foreground
+        guard want != running else { return .none }
+        running = want
+        return want ? .start : .stop
+    }
+}
+
 /// Whether Rise is in the foreground, and which foreground session this is. Anything started in
 /// one session (a still, a capture, motion updates) is accepted only in that same session.
 struct FoilForegroundGate: Equatable {
@@ -2098,6 +2157,16 @@ struct FoilScan: View {
         }
     }
 
+    /// What rises from the rim for the code in view: what the camera saw in this sighting. A 2-D
+    /// code's registered modules may stand in for the same code (its decoded descriptor fixes them);
+    /// a linear code's bars can vary for the same payload, so those saved at setup never stand in:
+    /// its bars come from this sighting's still (or, for the retail codes, their own digits).
+    static func liveModules(seen c: FoilCode, expected: FoilCode?) -> FoilSymbol.Modules? {
+        if let o = c.observed { return o }
+        if let e = expected, e.sameCode(as: c), case .grid = e.observed { return e.observed }
+        return FoilSymbol.modules(c)
+    }
+
     /// A late reading of the code in view: more of its geometry, never a new dwell.
     private func refine(_ v: FoilCode) {
         guard !done, !frozenInstant, dwell.refine(v), let c = dwell.current else { return }
@@ -2109,8 +2178,7 @@ struct FoilScan: View {
         let before = dwell.current
         dwell.see(v, at: Date())
         guard let c = dwell.current else { modules = nil; return }
-        // The required code's modules as observed at setup, else what the camera sees now.
-        modules = c.observed ?? (expected?.sameCode(as: c) == true ? expected?.observed : nil) ?? FoilSymbol.modules(c)
+        modules = Self.liveModules(seen: c, expected: expected)
         if !c.sameCode(as: before) { FoilHaptics.detent() }
     }
 

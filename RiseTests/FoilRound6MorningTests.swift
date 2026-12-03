@@ -304,11 +304,8 @@ final class FoilRound6MorningTests: XCTestCase {
         // The check at 06:59 is answered in Rise at 07:00:20.
         XCTAssertTrue(AlarmScheduler.complete(&st, configID: c.id, now: at(7, 0, 20), escaped: false))
         let r = try XCTUnwrap(st.history.last)
-        let rang = try XCTUnwrap(r.marks?.first { $0.kind == .checkRang })
-        XCTAssertEqual(rang.at, at(6, 59), "the appointment")
-        XCTAssertEqual(rang.observedAt, at(7, 0, 20), "rang by the answer")
-        XCTAssertEqual(rang.evidence, .confirmed)
-        XCTAssertNil(rang.deliveredAt)
+        // Round 6 #9: the answer leaves only the answer; no ring record is inferred from it.
+        XCTAssertFalse(r.marks!.contains { $0.kind == .checkRang })
         let map = FoilHistoryMap(r)
         let check = try XCTUnwrap(map.checks.first)
         XCTAssertNil(check.rang, "no onset is claimed")
@@ -324,10 +321,8 @@ final class FoilRound6MorningTests: XCTestCase {
         XCTAssertTrue(AlarmScheduler.complete(&st, configID: c.id, now: at(6, 51), escaped: false))
         XCTAssertTrue(AlarmScheduler.complete(&st, configID: c.id, now: at(7, 0), escaped: true))
         let r = try XCTUnwrap(st.history.last)
-        let rang = try XCTUnwrap(r.marks?.first { $0.kind == .checkRang })
-        XCTAssertEqual(rang.observedAt, at(7, 0))
-        XCTAssertEqual(rang.evidence, .emergency)
-        XCTAssertNil(rang.deliveredAt)
+        // Round 6 #9: the stop leaves only the stop.
+        XCTAssertFalse(r.marks!.contains { $0.kind == .checkRang })
         let map = FoilHistoryMap(r)
         XCTAssertEqual(map.emergency ?? -1, 17 * 60, accuracy: 0.5)
         XCTAssertEqual(map.stoppedCheck ?? -1, 16 * 60, accuracy: 0.5, "the check's appointment stays open")

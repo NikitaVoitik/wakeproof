@@ -371,13 +371,14 @@ struct FoilHistoryView: View {
         case .check(_, let a):
             guard let c = map.checks.first(where: { $0.attempt == a }) else { return FoilText.history(r) }
             let appt = c.appointment.map { " for \(at($0))" } ?? ""
+            // Delivery placed only where timestamped; otherwise only what Rise saw, at its own time.
+            let rang = c.rang.map { " · rang \(FoilText.timeSeconds(r.ringAt.addingTimeInterval($0)))" }
+                ?? c.seenAt.map { " · \(evidenceName(c.seenBy).lowercased()) \(FoilText.timeSeconds(r.ringAt.addingTimeInterval($0)))" } ?? ""
             if c.passed {
-                // The answer establishes that it was ringing by then; when it began is known only
-                // where delivery was timestamped.
-                let rang = c.rang.map { " · rang \(FoilText.timeSeconds(r.ringAt.addingTimeInterval($0)))" } ?? ""
+                // The answer establishes only itself and its time.
                 return "I’m up \(FoilText.timeSeconds(r.ringAt.addingTimeInterval(c.at))) · check\(appt)\(rang)\(attemptName(a)) · both impressions kept"
             }
-            return "Check\(appt) missed · no answer by \(at(c.at))\(attemptName(a)) · mission one came back"
+            return "Check\(appt) missed · no answer by \(at(c.at))\(rang)\(attemptName(a)) · mission one came back"
         case .restart(_, let a):
             guard let s = map.segments.first(where: { $0.attempt == a }) else { return "Restarted chain" }
             let rang = map.holes.filter { $0.attempt == a && $0.known }.count

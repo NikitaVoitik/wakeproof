@@ -39,7 +39,19 @@ struct FoilUniforms {
     float fan;            // the accordion fanned open by the roll (1 at rest)
     float4 aperture;      // an opening in today's face: sheet x, y, radius, open 0…1
     float4 roll;          // the week opened around a contact: sheet x, y, local fan 0…1, hinge open 0…1
+    float4 apertureAxis;  // the opening drawn out into a slit: unit direction x, y, half-length (0: round)
 };
+
+// Distance from the opening's spine: a circle, or a capsule drawn out along the meeting lips.
+static float apertureDistance(float2 xy, constant FoilUniforms &u) {
+    float2 v = xy - u.aperture.xy;
+    float L = u.apertureAxis.z;
+    if (L <= 0.0) return length(v);
+    float2 a = u.apertureAxis.xy;
+    float along = dot(v, a);
+    float across = dot(v, float2(-a.y, a.x));
+    return length(float2(max(abs(along) - L, 0.0), across));
+}
 
 struct SheetVertex {
     float4 rest;  // x, y, z, face flag (1 face, 0 return/fold)
@@ -264,7 +276,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     // Both of today's layers (its face and the night return folded behind it) are opened, so the
     // evening face's print is what shows through.
     if (u.aperture.w > 0.001 && in.day < 0.5) {
-        float r = length(in.sheet - u.aperture.xy);
+        float r = apertureDistance(in.sheet, u);
         float R = u.aperture.z * u.aperture.w;
         if (r < R) discard_fragment();
         apertureLip = (1.0 - smoothstep(R, R + 7.0, r)) * step(0.05, R);
@@ -272,9 +284,10 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     // A narrow opening is lit from beyond: a fine line of daylight along the meeting lips (on the
     // waking lip and on the evening face it is pressed against), gone at contact.
     if (u.aperture.w > 0.001 && in.day < 1.5) {
-        float r = length(in.sheet - u.aperture.xy);
+        float r = apertureDistance(in.sheet, u);
         float R = u.aperture.z * u.aperture.w;
-        float band = abs(r - R - 0.6);
+        // Seen through the gap (the face behind), the light fills it; on the waking lip it is the edge.
+        float band = in.day < 0.5 ? abs(r - R - 0.6) : max(r - R, 0.0);
         daylight = (1.0 - smoothstep(0.25, 0.9, band)) * (1.0 - smoothstep(1.5, 10.0, R)) * step(0.05, R) * u.aperture.w;
     }
     // Registration: each stroke of the time is printed on the pleat it belongs to; every nearer
@@ -317,6 +330,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     float3 nw;
     float ridges = 0;
     float dentField = 0;
+    float gather = 0;
     float hi = 0;
     float shim = 0;
     float xs = in.day < 0.5 ? 1.0 : squash(u);
@@ -346,6 +360,14 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
             hi = max(hi, d.highlight * exp(-r2 / 3.0));
             shim = max(shim, d.shim * exp(-r2 / 2.0));
             if (w > whorlW) { whorlW = w; whorlR = sqrt(r2) * d.radius; }
+            // How strongly this day is gathered here by an alarm of its own (its diagonal toward the glass).
+            if (di > 0 && ((d.dayMask >> uint(di)) & 1u) != 0u) {
+                float spread = 1.0 + in.day / 1.6;
+                // Only a lone day's fold (an alarm of its own, crossing the bundle) takes the lit edge;
+                // the weekday lips keep their ruled flanks and a quiet crest.
+                float lone = popcount(d.dayMask) <= 1u ? 1.0 : 0.0;
+                gather = max(gather, exp(-r2 / (2.0 * spread * spread)) * d.pull * lone);
+            }
         }
         float spacingMin = 10.0;
         float lineScreen = ppm * u.zoom;                 // screen points per minute
@@ -432,25 +454,31 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         // Opened, wherever a face turns away the ruled underside shows: the same graduations, in
         // carbon, so a turned wall reads as the back of the sheet rather than a black facet.
         float opened = smoothstep(0.05, 0.4, u.roll.z) * (1.0 - step(0.5, u.underside));
-        color = mix(color, color + float3(0.10, 0.10, 0.16), opened);
-        color = mix(color, float3(0.34, 0.36, 0.50) * (0.6 + 0.4 * diff), clamp(ridges, 0.0, 1.0) * 0.45 * opened);
+        // Opened, a turned wall recedes as the back of the sheet: dark carbon carrying its rules, so the
+        // lips in front, not the walls, are what the eye follows.
+        color = mix(color, color + float3(0.04, 0.04, 0.07), opened);
+        color = mix(color, float3(0.26, 0.28, 0.40) * (0.6 + 0.4 * diff), clamp(ridges, 0.0, 1.0) * 0.32 * opened);
     }
     color *= depthFade;
     // The hinge's bends: today's is the one lit midnight bend, the deeper days' are its lips.
     if (in.bend > 0.001) {
         float crest = sin(min(in.bend, 1.0) * 3.14159);
-        float lit = (in.day < 0.5 && in.face > 0.5) ? 0.42 : 0.16;
+        // Every lip keeps a narrow lit edge (its flank traceable down the week); a day its own alarm
+        // gathers catches the low light along its diagonal, a grazing edge that can be followed
+        // across the others to its root.
+        float edge = pow(crest, 5.0);
+        float lit = (in.day < 0.5 && in.face > 0.5) ? 0.42 : 0.14 + 0.10 * edge + 0.70 * edge * clamp(gather * 1.6, 0.0, 1.0);
         color += float3(0.95, 0.90, 1.0) * crest * lit * (1.0 - u.night * 0.5);
     }
     // A deeper stroke left on a nearer layer as a blind impression.
     color *= 1.0 - 0.22 * blind;
     // The opening's rim: a lit lip catching the low light on its inner edge.
     color = mix(color, color * 0.45 + float3(0.25, 0.22, 0.2) * apertureLip, apertureLip * 0.6);
-    color += float3(0.95, 0.86, 0.66) * daylight * 0.85;
+    color += float3(0.95, 0.86, 0.66) * daylight * 0.6;
     if (front && inkCover > 0) {
         // Ink keeps its value face-on whatever pleat holds it; it only dims as its face turns away.
         float3 bone = mix(float3(0.90, 0.86, 0.78), float3(0.60, 0.57, 0.51), u.night);
-        float facing = clamp(abs(nw.z) * 1.4, 0.35, 1.0);
+        float facing = clamp(abs(nw.z) * 1.6, 0.6, 1.0);   // the stroke stays followable round the bend
         color = mix(color, bone * facing * (0.85 + 0.2 * diff), inkCover);
     }
     SheetColor out;

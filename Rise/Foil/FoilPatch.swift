@@ -23,6 +23,9 @@ struct FoilPatchGeometry: Equatable {
     var recurrence: String
     /// The engraving's block relative to the contact (the face's measured frame, padding included).
     var text: CGRect
+    /// The engraved lines' ink as the face actually laid them out (relative to the contact), when
+    /// measured: the date and time, the label, then each wrapped line of the recurrence.
+    var measured: [CGRect]? = nil
 
     /// The face's text block when it was not measured (an erase from the accessibility action):
     /// beside the impression, where the inscription used to stand.
@@ -30,7 +33,8 @@ struct FoilPatchGeometry: Equatable {
         CGRect(x: radius * 1.6 + 10, y: -46, width: 250, height: 92)
     }
 
-    static func of(_ c: AlarmConfig, layout: FoilLayout, now: Date = Date(), text: CGRect? = nil) -> FoilPatchGeometry {
+    static func of(_ c: AlarmConfig, layout: FoilLayout, now: Date = Date(), text: CGRect? = nil,
+                   lines: [CGRect]? = nil, dateLine: String? = nil) -> FoilPatchGeometry {
         let print = c.touchPrint
         let radius = CGFloat(min(max((print?.meanRadius ?? 20) * 0.85, 13), 30))
         let skid = print.map { CGVector(dx: $0.skid.dx * layout.size.width * 3, dy: $0.skid.dy * layout.size.height * 3) } ?? .zero
@@ -39,8 +43,8 @@ struct FoilPatchGeometry: Equatable {
         let next = (minute / 10).rounded(.up) * 10
         let date = (WakePlanner.nextOccurrence(of: c, after: now) ?? now).formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
         return FoilPatchGeometry(radius: radius, skid: skid, spacing: ppm * 10, phase: CGFloat(next - minute) * ppm,
-                                 dateLine: "\(date) · \(c.timeText)", label: c.label, recurrence: FoilText.schedule(c, now: now),
-                                 text: text ?? defaultText(radius: radius))
+                                 dateLine: dateLine ?? "\(date) · \(c.timeText)", label: c.label, recurrence: FoilText.schedule(c, now: now),
+                                 text: text ?? defaultText(radius: radius), measured: lines.flatMap { $0.isEmpty ? nil : $0 })
     }
 
     var skidLength: CGFloat { hypot(skid.dx, skid.dy) }
@@ -64,9 +68,33 @@ struct FoilPatchGeometry: Equatable {
         ceil((s as NSString).size(withAttributes: [.font: font]).width)
     }
 
+    /// Each wrapped line's ink in a block of text laid out at `frame`'s width (TextKit, the same
+    /// font and width the face's Text wraps at), placed in that frame.
+    static func wrappedLines(_ string: String, font: UIFont, in frame: CGRect) -> [CGRect] {
+        guard !string.isEmpty, frame.width > 1 else { return [] }
+        let storage = NSTextStorage(string: string, attributes: [.font: font])
+        let manager = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: frame.width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+        var out: [CGRect] = []
+        manager.enumerateLineFragments(forGlyphRange: NSRange(location: 0, length: manager.numberOfGlyphs)) { _, used, _, glyphs, _ in
+            // The ink of the line: its used width without the trailing space it broke on.
+            let chars = manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            let text = (string as NSString).substring(with: chars).trimmingCharacters(in: .whitespaces)
+            let w = min(ceil((text as NSString).size(withAttributes: [.font: font]).width), ceil(used.width))
+            out.append(CGRect(x: frame.minX, y: frame.minY + used.minY, width: max(w, 1), height: ceil(used.height)))
+        }
+        return out
+    }
+
     /// The ink extent of each engraved line (date and time, label, then each wrapped line of the
-    /// recurrence), relative to the contact: the same stack, paddings and wrap width as the face.
+    /// recurrence), relative to the contact: as the face measured them, else the same stack,
+    /// paddings and wrap width as the face.
     var lines: [CGRect] {
+        if let measured { return measured }
         let x = text.minX + 10
         let avail = max(text.width - 20, 40)
         var top = text.minY + 6
@@ -80,17 +108,9 @@ struct FoilPatchGeometry: Equatable {
             top += h + 6 + 3
         }
         if !recurrence.isEmpty {
-            let font = Self.recurrenceFont
-            let h = ceil(font.lineHeight)
-            let full = Self.width(recurrence, font)
-            let bound = (recurrence as NSString).boundingRect(with: CGSize(width: avail, height: .greatestFiniteMagnitude),
-                                                             options: [.usesLineFragmentOrigin], attributes: [.font: font], context: nil)
-            let n = max(Int((bound.height / font.lineHeight).rounded()), 1)
-            for i in 0..<n {
-                let w = n == 1 ? min(full, avail)
-                    : i < n - 1 ? min(ceil(bound.width), avail) : min(max(full - CGFloat(n - 1) * avail * 0.92, 30), avail)
-                out.append(CGRect(x: x, y: top + CGFloat(i) * font.lineHeight, width: w, height: h))
-            }
+            // Every wrapped line at its own laid-out width (no estimate for the last one).
+            out += Self.wrappedLines(recurrence, font: Self.recurrenceFont,
+                                     in: CGRect(x: x, y: top, width: avail, height: .greatestFiniteMagnitude))
         }
         return out
     }
@@ -183,18 +203,37 @@ struct FoilPatchGeometry: Equatable {
 
     /// The cut relative to the contact: the impression stretched along its skid, the shoulder
     /// flaring from it, and the outline of the engraved lines themselves.
-    private var relativeOutline: Path {
+    /// The radius of the fillet where the shoulder leaves the impression.
+    static let fillet: CGFloat = 7
+
+    /// The impression and its shoulder as one piece: their union closed by a round fillet, so the
+    /// shoulder grows out of the oval without a kink.
+    var impressionAndShoulder: Path { impressionAndShoulder(filleted: true) }
+
+    func impressionAndShoulder(filleted: Bool) -> Path {
         let angle = atan2(direction.dy, direction.dx)
-        var out = Path(ellipseIn: CGRect(x: -along * 1.18, y: -across * 1.18, width: along * 2.36, height: across * 2.36))
+        let oval = Path(ellipseIn: CGRect(x: -along * 1.18, y: -across * 1.18, width: along * 2.36, height: across * 2.36))
             .applying(CGAffineTransform(rotationAngle: angle))
             .applying(CGAffineTransform(translationX: whorlOffset.dx, y: whorlOffset.dy))
+        guard let shoulder else { return oval }
+        let joined = oval.union(shoulder)
+        guard filleted else { return joined }
+        // Closing (grow by r, then shrink by r): concave corners become arcs of radius r; convex
+        // edges are unchanged.
+        let r = Self.fillet
+        let grown = joined.union(Path(joined.cgPath.copy(strokingWithWidth: r * 2, lineCap: .round, lineJoin: .round, miterLimit: 1)))
+        let band = Path(grown.cgPath.copy(strokingWithWidth: r * 2, lineCap: .round, lineJoin: .round, miterLimit: 1))
+        return grown.subtracting(band)
+    }
+
+    private var relativeOutline: Path {
+        var out = impressionAndShoulder
         let cuts = lineCuts
         for r in cuts { out = out.union(Path(roundedRect: r, cornerRadius: 6)) }
         // The lines share their left margin: one straight edge down it (no notch between rows).
         if let first = cuts.first, let last = cuts.last, cuts.count > 1, let narrow = cuts.map(\.width).min() {
             out = out.union(Path(CGRect(x: first.minX, y: first.minY + 6, width: max(narrow - 12, 1), height: max(last.maxY - first.minY - 12, 1))))
         }
-        if let shoulder { out = out.union(shoulder) }
         return out
     }
 

@@ -299,9 +299,9 @@ final class FoilReview4MorningTests: XCTestCase {
         let map = FoilHistoryMap(st.history.last!)
         XCTAssertNil(map.checks.first?.rang)
         XCTAssertEqual(map.checks.first?.passed, false)
-        // A passed check was answered while ringing: that ring is recorded.
+        // A passed check establishes the answer; a ring is recorded only from an observation (round 6 #9).
         st.recordCheck(configID: c.id, morningAt: at(6, 43), attempt: 1, .passed, checkAt: at(7, 20), at: at(7, 21))
-        XCTAssertTrue(st.history.last!.marks!.contains { $0.kind == .checkRang && $0.at == at(7, 20) })
+        XCTAssertFalse(st.history.last!.marks!.contains { $0.kind == .checkRang })
     }
 
     func testANamedMorningNeverFallsBackToAnotherDatesRecord() {

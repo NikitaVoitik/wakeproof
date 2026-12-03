@@ -181,10 +181,21 @@ final class FoilRound5GestureTests: XCTestCase {
         XCTAssertTrue(FoilMissionView.finishesHandsFree(.walk, escaped: false))
         XCTAssertTrue(FoilMissionView.finishesHandsFree(.shake, escaped: false))
         XCTAssertTrue(FoilMissionView.finishesHandsFree(.scan, escaped: false))
-        XCTAssertFalse(FoilMissionView.finishesHandsFree(MissionKind.none, escaped: false), "Hold is solved by a finger")
+        XCTAssertFalse(FoilMissionView.finishesHandsFree(FoilMissionLayer.Resolved.none, escaped: false), "Hold is solved by a finger")
         XCTAssertFalse(FoilMissionView.finishesHandsFree(.math, escaped: false))
         XCTAssertFalse(FoilMissionView.finishesHandsFree(nil, escaped: false), "the check is a touch")
         XCTAssertFalse(FoilMissionView.finishesHandsFree(.walk, escaped: true))
+    }
+
+    // Round 6 #3: the action actually performed, frozen before the receipt.
+    func testAWalkReplacedByMathKeepsTheSolvingTouch() {
+        let touch = FoilWakingContact(radius: 18, skid: CGVector(dx: 3, dy: -2))
+        // Step counting off: the Walk layer ran Math, which a finger solved.
+        let ran = FoilMissionLayer.Resolved.substitute(.math, "step counting is off")
+        XCTAssertFalse(FoilMissionView.finishesHandsFree(ran, escaped: false))
+        XCTAssertEqual(FoilMissionView.frozenContact(ran, escaped: false, measured: touch), touch)
+        // A real Walk keeps no earlier touch.
+        XCTAssertNil(FoilMissionView.frozenContact(.walk, escaped: false, measured: touch))
     }
 
     func testTheSolvingFingerIsMeasuredWhileItIsStillDown() {
@@ -369,5 +380,48 @@ final class FoilRound5GestureTests: XCTestCase {
         XCTAssertFalse(s.splayOffsets().isEmpty, "a finger near the drawn tips fans them")
         XCTAssertTrue(s.splayOffsets().keys.allSatisfy { $0.day == 4 }, "only the picked date's tips fan")
         XCTAssertEqual(s.pickedDay(a), 4, "the readout names the date picked")
+    }
+
+    // MARK: Round 6 #6 the material point from the first finger-down
+
+    func testARollPivotsOnTheDeeperLipTheFirstPickSawNotAFrontFaceEstimate() {
+        let (s, _) = sheet()
+        let thumb = Finger(), roller = Finger()
+        s.handle(touch(thumb, .began, thumbAt, 0))
+        // The first-contact frame's pick: an exposed lip of pleat 3, not the front face.
+        let lip = FoilMaterialPoint(sheet: CGPoint(x: 166, y: 296), layer: 3)
+        s.resolveFirstPick(FoilPick(ident: 0, material: lip), track: ObjectIdentifier(thumb))
+        s.handle(touch(roller, .began, edgeAt, 0.05))
+        XCTAssertEqual(s.stage.pin?.material, lip, "the roll pivots on the point first touched")
+        s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 80, y: edgeAt.y), 0.2))
+        s.handle(touch(roller, .ended, CGPoint(x: edgeAt.x - 80, y: edgeAt.y), 0.3))
+        s.stage.advance(0.1)
+        XCTAssertEqual(s.stage.pin?.material, lip, "kept through the settle")
+    }
+
+    func testAFirstPickAnsweringAfterTheRollMovedStillPlacesThePin() {
+        let (s, _) = sheet()
+        let thumb = Finger(), roller = Finger()
+        s.handle(touch(thumb, .began, thumbAt, 0))
+        s.handle(touch(roller, .began, edgeAt, 0.05))
+        let estimate = s.stage.pin?.material
+        XCTAssertEqual(estimate?.layer, 0, "until the pick answers, the front-face estimate")
+        s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 120, y: edgeAt.y), 0.1))
+        // The reply describes the first-contact frame, so it wins even though the sheet has moved.
+        let lip = FoilMaterialPoint(sheet: CGPoint(x: 166, y: 296), layer: 4)
+        s.resolveFirstPick(FoilPick(ident: 0, material: lip), track: ObjectIdentifier(thumb))
+        XCTAssertEqual(s.stage.pin?.material, lip)
+        XCTAssertEqual(s.stage.pin?.pixel, thumbAt)
+    }
+
+    func testARidgeHoldKeepsItsFirstPickedPointIntoTheRoll() async throws {
+        let (s, c) = sheet()
+        let thumb = Finger(), roller = Finger()
+        s.handle(touch(thumb, .began, thumbAt, 0))
+        let lip = FoilMaterialPoint(sheet: CGPoint(x: 168, y: 298), layer: 2)
+        s.resolveFirstPick(FoilPick(ident: try XCTUnwrap(s.pickIdent(of: c!.id)), material: lip), track: ObjectIdentifier(thumb))
+        try await Task.sleep(for: .milliseconds(700))      // the ridge's hold opens it
+        s.handle(touch(roller, .began, edgeAt, 0.8))
+        XCTAssertEqual(s.stage.pin?.material, lip)
     }
 }

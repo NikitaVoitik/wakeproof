@@ -238,6 +238,11 @@ struct FoilMakeOverlay: View {
                 .engraved()
                 .contentTransition(.numericText())
                 .fixedSize()
+                // Each engraved line is measured where it stands: Erase cuts around exactly these.
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { [dateLine = "\(dateText) · \(FoilText.time(draft.config.hour, draft.config.minute))"] frame in
+                    sheet.faceDateFrame = frame
+                    sheet.faceDateLine = dateLine
+                }
             // The blank inscription on the face: type straight into the foil.
             TextField("", text: Binding(get: { sheet.draft?.config.label ?? "" },
                                         set: { v in sheet.updateDraft { $0.config.label = String(v.prefix(32)) } }),
@@ -247,6 +252,7 @@ struct FoilMakeOverlay: View {
                 .focused($labelFocused)
                 .submitLabel(.done)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { sheet.faceLabelFrame = $0 }
                 .padding(.vertical, 3)
                 .overlay(alignment: .bottom) { Rectangle().fill(FoilInk.boneFaint).frame(height: 0.5) }
                 .accessibilityLabel("Label")
@@ -255,6 +261,8 @@ struct FoilMakeOverlay: View {
                 .font(.foil(13))
                 .engraved(sheet.datePrompt ? FoilInk.amber : FoilInk.boneDim)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { sheet.faceRecurrenceFrame = $0 }
             if sheet.datePrompt {
                 Text("Spent · choose its next date on the dated edge")
                     .font(.foil(11)).engraved(FoilInk.amber)
@@ -738,7 +746,9 @@ struct FoilMakeOverlay: View {
         let f = min(eraseDrag / travel, 1)
         // Cut from what is there: the impression at the held point and the face's engraving where it stands.
         let g = FoilPatchGeometry.of(draft.config, layout: sheet.layout, now: sheet.now,
-                                     text: sheet.faceTextFrame.map { $0.offsetBy(dx: -a.x, dy: -a.y) })
+                                     text: sheet.faceTextFrame.map { $0.offsetBy(dx: -a.x, dy: -a.y) },
+                                     lines: sheet.faceLineFrames?.map { $0.offsetBy(dx: -a.x, dy: -a.y) },
+                                     dateLine: sheet.faceDateLine)
         // The impression travels with the finger (its contact is what crosses the perforation).
         let contact = CGPoint(x: a.x + (size.width / 2 - a.x) * f * 0.5, y: a.y + eraseDrag)
         let detached = FoilPerforation.crossed(contactY: contact.y, lineY: lineY)

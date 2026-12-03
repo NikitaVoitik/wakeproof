@@ -44,9 +44,11 @@ final class FoilChainContactTests: XCTestCase {
 
     func testTheCreaseRunsOffAxisThroughBothFaces() {
         let contact = CGPoint(x: 160, y: 430)
-        let atTop = FoilChainLayout.creaseX(at: 159, contact: contact, width: 402)
-        let atBottom = FoilChainLayout.creaseX(at: 568, contact: contact, width: 402)
-        XCTAssertEqual(FoilChainLayout.creaseX(at: 430, contact: contact, width: 402), 160)
+        // A recorded slide down-left: the crease leaves along it.
+        let skid = CGVector(dx: -9, dy: 4)
+        let atTop = FoilChainLayout.creaseX(at: 159, contact: contact, width: 402, skid: skid)
+        let atBottom = FoilChainLayout.creaseX(at: 568, contact: contact, width: 402, skid: skid)
+        XCTAssertEqual(FoilChainLayout.creaseX(at: 430, contact: contact, width: 402, skid: skid), 160)
         XCTAssertGreaterThan(abs(atTop - atBottom), 60)
         XCTAssert((30...372).contains(atTop) && (30...372).contains(atBottom))
     }

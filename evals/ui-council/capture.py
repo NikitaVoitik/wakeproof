@@ -290,6 +290,7 @@ FOIL_SCENES = [
     ("foil-roll-back", "Rolled to the edge and laid flat again: the intact clock", lambda: foil_state(), {"RiseScene": "foil-roll-back"}, [], 2.6, "dark"),
     ("foil-pin-minutes", "Mid-gesture: off-centre thumb, hour open, three minute detents; the contact stays under the thumb", lambda: foil_state(), {"RiseScene": "foil-pin-minutes"}, [], 1.8, "dark"),
     ("foil-splay", "Coincident folds fanned apart", lambda: foil_state(), {"RiseScene": "foil-splay"}, [], 2.2, "dark"),
+    ("foil-splay-tuesday", "Tuesday picked at the shared 06:43 root: one stationary root, First train and Bins out each led to its own Tuesday tip, Monday still", lambda: foil_state(), {"RiseScene": "foil-splay-tuesday"}, [], 2.2, "dark"),
     ("foil-ridge", "Touched ridge readout", lambda: foil_state(), {"RiseScene": "foil-ridge"}, [], 1.5, "dark"),
     ("foil-scrub", "Scrubbing the dated edge", lambda: foil_state(), {"RiseScene": "foil-scrub"}, [], 1.5, "dark"),
     ("foil-make", "Making: hour sweep", lambda: foil_state(), {"RiseScene": "foil-make"}, [], 1.8, "dark"),

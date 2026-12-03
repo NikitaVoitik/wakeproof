@@ -63,6 +63,17 @@ enum FoilDebug {
                 sheet.minutesOpen = true
                 sheet.nudge(3)
                 sheet.shownTouches = [thumb]
+            case "foil-splay-tuesday":
+                // Tuesday picked where First train and Bins out share their 06:43 root: the root stays,
+                // the two Tuesday tips fan apart, each name led to its own; Monday's fold stays still.
+                if let bins = store.configs.first(where: { $0.label == "Bins out" }),
+                   let train = store.configs.first(where: { $0.label == "First train" }),
+                   let tuesday = (0..<7).first(where: { sheet.dayMask(bins) & (1 << $0) != 0 }) {
+                    sheet.touchedID = bins.id
+                    sheet.touchedDay = tuesday
+                    sheet.splayFinger = sheet.deformedTip(train, day: tuesday)
+                }
+                sheet.stage.redraw()
             case "foil-splay":
                 if let first { sheet.splayFinger = sheet.stage.screen(sheet.dentPoint(first)); sheet.touchedID = first.id }
                 sheet.stage.redraw()

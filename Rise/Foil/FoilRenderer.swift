@@ -39,6 +39,8 @@ struct FoilGPUUniforms {
     var aperture: SIMD4<Float> = .zero
     /// The week opened around a contact: sheet x, y, local fan 0…1, hinge open 0…1.
     var roll: SIMD4<Float> = .zero
+    /// The opening drawn out into a slit: unit direction x, y, and its half-length (0: round).
+    var apertureAxis: SIMD4<Float> = .zero
 }
 
 struct FoilGlyphInstance: Equatable {
@@ -327,6 +329,8 @@ struct FoilFrame {
     var underside: Double = 0
     /// An opening in today's face over the evening print (the morning's meeting).
     var aperture: SIMD4<Float> = .zero
+    /// The opening drawn out along the meeting lips: unit direction and half-length (0: round).
+    var apertureAxis: SIMD4<Float> = .zero
 }
 
 // MARK: Renderer
@@ -477,6 +481,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         u.inkAlpha = Float(f.inkAlpha)
         u.fan = Float(f.pose.fan)
         u.aperture = f.aperture
+        u.apertureAxis = f.apertureAxis
         u.roll = SIMD4(Float(f.pose.rollCenter.x), Float(f.pose.rollCenter.y), Float(f.pose.roll), Float(f.pose.open))
         u.inkOn = f.glyphs.isEmpty || inkTexture == nil ? 0 : 1
         return u

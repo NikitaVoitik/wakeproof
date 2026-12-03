@@ -309,19 +309,23 @@ struct FoilFaceOverlay: View {
             let twins = sheet.coincident(c)
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
             let root = sheet.dentPoint(c)
-            let off = sheet.focusDay.flatMap { splay[FoilOccurrence(id: c.id, day: $0)] } ?? 0
-            let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
-            let rootScreen = sheet.stage.screen(root, z: -14)
+            let fanned = fannedTip(c, splay: splay)
+            let off: Double = fanned == nil ? 0 : 2
+            let apex = fanned?.tip ?? sheet.stage.screen(root, z: sheet.labelDepth(c))
+            let rootScreen = fanned?.root ?? sheet.stage.screen(root, z: -14)
             let lip = sheet.lipScreen(c)
             ZStack(alignment: .topLeading) {
-                if abs(off) > 1 {
-                    Path { p in p.move(to: rootScreen); p.addLine(to: apex) }
-                        .stroke(FoilInk.boneFaint, lineWidth: 0.8)
+                if let fanned {
+                    // The picked date's own fold: from the stationary root it shares to its own tip,
+                    // and the name led straight to that tip.
+                    FoilLeader(from: fanned.root, to: fanned.tip, ring: false)
+                    if let at = layout[c.id] {
+                        FoilLeader(from: CGPoint(x: at.x - 34, y: at.y + 6), to: fanned.tip, ring: true)
+                    }
                 }
                 if let lip, let at = layout[c.id] {
                     // Opened: the name sits in the cleared space beside the hinge, led to its own lip.
-                    Path { p in p.move(to: CGPoint(x: at.x + 36, y: at.y)); p.addLine(to: lip) }
-                        .stroke(FoilInk.boneFaint, lineWidth: 0.7)
+                    FoilLeader(from: CGPoint(x: at.x + 36, y: at.y), to: lip, ring: true)
                 }
                 if showAll || !c.enabled {
                     VStack(alignment: .leading, spacing: 0) {
@@ -350,6 +354,12 @@ struct FoilFaceOverlay: View {
         }
     }
 
+    /// A fanned occurrence of the date in focus: its stationary root and its own tip as drawn.
+    private func fannedTip(_ c: AlarmConfig, splay: [FoilOccurrence: Double]) -> (root: CGPoint, tip: CGPoint)? {
+        guard let day = sheet.focusDay, let off = splay[FoilOccurrence(id: c.id, day: day)], abs(off) > 1 else { return nil }
+        return (sheet.deformedTip(c, day: day), sheet.occurrenceScreen(c, day: day))
+    }
+
     /// The rectangles the engraved names occupy right now (to keep the readout off them).
     private func labelRects() -> [CGRect] {
         labelLayout().values.map { CGRect(x: $0.x - 34, y: $0.y - 18, width: 68, height: 36) }
@@ -363,9 +373,17 @@ struct FoilFaceOverlay: View {
         let bounds = labelBounds
         var wanted: [(UUID, CGPoint)] = []
         for c in store.configs where showAll || !c.enabled {
-            let off = sheet.focusDay.flatMap { splay[FoilOccurrence(id: c.id, day: $0)] } ?? 0
+            let fanned = fannedTip(c, splay: splay)
+            let off: Double = fanned == nil ? 0 : 2
             let root = sheet.dentPoint(c)
-            let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
+            let apex = fanned?.tip ?? sheet.stage.screen(root, z: sheet.labelDepth(c))
+            if let fanned {
+                // Fanned: the name stands just above and outside its own tip, on the side it fanned to.
+                let side: CGFloat = fanned.tip.x >= fanned.root.x ? 1 : -1
+                wanted.append((c.id, CGPoint(x: min(max(fanned.tip.x + side * 52, bounds.minX), bounds.maxX),
+                                             y: min(max(fanned.tip.y - 34, bounds.minY), bounds.maxY))))
+                continue
+            }
             let twins = sheet.coincident(c)
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
             if let lip = sheet.lipScreen(c) {
@@ -430,12 +448,7 @@ struct FoilFaceOverlay: View {
         let edgeX = right ? x - half - 4 : x + half + 4
         let leaderEnd = CGPoint(x: edgeX, y: y - tall + 18)
         return ZStack {
-            Path { path in
-                path.move(to: leaderEnd)
-                path.addLine(to: CGPoint(x: right ? p.x + 6 : p.x - 6, y: p.y))
-            }
-            .stroke(FoilInk.bone.opacity(0.55), lineWidth: 0.6)
-            Circle().stroke(FoilInk.bone.opacity(0.7), lineWidth: 0.6).frame(width: 6, height: 6).position(p)
+            FoilLeader(from: leaderEnd, to: p, ring: true)
             readoutText(c, dated: dated).position(x: x, y: y)
         }
         .allowsHitTesting(true)
@@ -645,7 +658,8 @@ struct FoilFaceOverlay: View {
     /// they register with the sheet's) and only then is the alarm restored; a neighbour sharing the
     /// root was never cut and stays as it is.
     private func looseImpression(_ c: AlarmConfig) -> some View {
-        let g = FoilPatchGeometry.of(c, layout: sheet.layout, now: sheet.now, text: sheet.looseText)
+        // The cut as it was frozen at detachment (silhouette and lettering), never recomputed.
+        let g = sheet.loosePatch ?? FoilPatchGeometry.of(c, layout: sheet.layout, now: sheet.now, text: sheet.looseText)
         let at = sheet.looseAt ?? CGPoint(x: sheet.size.width / 2, y: sheet.nearEdge.minY - 120)
         let void = g.center(contactAt: at)
         // Loose: slid a little down and aside, kept on the glass.
@@ -743,5 +757,32 @@ struct FoilCrease: View {
         let action = check ? "Answer the wake-up check" : "Resume \(FoilSpec.name(kind))"
         if several { return "\(label) · \(action)" }
         return check ? "Wake-up check · Answer" : "Missions unfinished · \(action)"
+    }
+}
+
+
+/// A leader engraved into the foil: a cut line with its lit lower lip and a shadowed upper one, so it
+/// stays legible across the graduations, ending in a small ring around the tip it names.
+struct FoilLeader: View {
+    let from: CGPoint
+    let to: CGPoint
+    var ring = true
+
+    var body: some View {
+        let len = max(hypot(to.x - from.x, to.y - from.y), 0.001)
+        // Stop short of the tip so the ring, not the line, marks it.
+        let stop = ring ? min(5, len) : 0
+        let end = CGPoint(x: to.x - (to.x - from.x) / len * stop, y: to.y - (to.y - from.y) / len * stop)
+        let line = Path { p in p.move(to: from); p.addLine(to: end) }
+        ZStack {
+            line.stroke(Color.black.opacity(0.75), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                .offset(y: -0.6)
+            line.stroke(FoilInk.bone.opacity(0.95), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+            if ring {
+                Circle().stroke(Color.black.opacity(0.75), lineWidth: 2.4).frame(width: 9, height: 9).position(to)
+                Circle().stroke(FoilInk.bone.opacity(0.95), lineWidth: 1.1).frame(width: 9, height: 9).position(to)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

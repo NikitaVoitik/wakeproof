@@ -91,6 +91,10 @@ final class FoilSheet {
         /// A still first finger whose picked material point the roll pivots about: it keeps that
         /// point on its pixel until it lifts, whatever the other finger does.
         var planted = false
+        /// The visible triangle's material point (its layer and sheet coordinates) under this touch in
+        /// the frame it landed on: the first pick's own answer, kept for the hold, the roll and the settle.
+        var material: FoilMaterialPoint?
+        var firstPickPending = false
 
         /// Down and not yet travelling: it can be the thumb a second finger rolls the week around
         /// (bare foil, a pick still pending, a saved ridge, or a hold that already opened).
@@ -343,11 +347,20 @@ final class FoilSheet {
         return -14 - Double(deepest) * FoilLayout.gap * 0.45
     }
 
-    /// Opened, where an alarm's lip crosses the hinge: on the bend of its nearest day, at its minute.
+    /// The date an alarm's name leads to: the one picked for it, else the date in focus (picked,
+    /// scrubbed or the page's front date) when the alarm rings then, else its nearest date.
+    func lipDay(_ c: AlarmConfig) -> Int? {
+        let mask = dayMask(c)
+        if touchedID == c.id, let d = touchedDay, d < 7, mask & (1 << d) != 0 { return d }
+        if let d = focusDay, d < 7, mask & (1 << d) != 0 { return d }
+        return (0..<7).first { mask & (1 << $0) != 0 }
+    }
+
+    /// Opened, where an alarm's lip crosses the hinge: on the bend of the date its name leads to, at
+    /// its minute.
     func lipScreen(_ c: AlarmConfig) -> CGPoint? {
         guard mode == .edge, stage.pose.open > 0.3 else { return nil }
-        let mask = dayMask(c)
-        guard let day = (0..<7).first(where: { mask & (1 << $0) != 0 }) else { return nil }
+        guard let day = lipDay(c) else { return nil }
         let y = dentPoint(c).y
         let x = stage.pose.rollCenter.x - FoilDeform.hingeRadius * 0.9
         let m = FoilMaterialPoint(sheet: CGPoint(x: x, y: y), layer: Double(day))
@@ -406,8 +419,12 @@ final class FoilSheet {
         measuringSplay = true
         defer { measuringSplay = false }
         let bit: UInt32 = 1 << UInt32(day)
+        let page = pages[currentPage]
         let near = store.configs.compactMap { c -> (AlarmConfig, CGPoint)? in
             guard dayMask(c) & bit != 0 else { return nil }
+            // Only occurrences actually drawn on the page in view fan (a dense date's other pages stay put).
+            let k = ordinal(c, day: day)
+            guard page.contains(where: { $0.day == day && $0.range.contains(k) }) else { return nil }
             // Proximity to the tip as drawn now (its own date's deformed layer), not the flat sheet.
             let p = deformedTip(c, day: day)
             return hypot(p.x - finger.x, p.y - finger.y) < 90 ? (c, p) : nil
@@ -439,6 +456,8 @@ final class FoilSheet {
         // One tip per occurrence: each of an alarm's days gets its own dent, position and pick ID.
         for (i, c) in store.configs.enumerated() where mode != .history {
             if draft?.config.id == c.id { continue }
+            // Restored on the press but still seating: the patch is what is drawn there until it lands.
+            if seatingID == c.id { continue }
             let print = c.touchPrint
             let radius = Float(min(max((print?.meanRadius ?? 20) * 0.85, 13), 30))
             let skid = print.map { SIMD2(Float($0.skid.dx * size.width * 3), Float($0.skid.dy * size.height * 3)) } ?? .zero
@@ -662,7 +681,7 @@ final class FoilSheet {
                 holdTimer = nil
                 track.role = .roll
                 track.baseTurn = 0
-                plantRoll(at: thumb.location)
+                plantRoll(at: thumb.location, thumb: thumbID)
                 break
             }
             if others.contains(where: { $0.role == .anchor }) {
@@ -693,7 +712,7 @@ final class FoilSheet {
                     tracks[thumbID]?.planted = true
                     track.role = .roll
                     track.baseTurn = rollProgress
-                    plantRoll(at: anchor.location)
+                    plantRoll(at: anchor.location, thumb: thumbID)
                 } else {
                     startMaking(at: anchor.location, isNew: true)
                     tracks = tracks.mapValues { var v = $0; if v.role == .bare { v.role = .anchor }; return v }
@@ -718,12 +737,14 @@ final class FoilSheet {
             } else if mode == .face, outstandingMorning == nil, leaveCorner.contains(p) {
                 track.role = .bare
                 scheduleHold(for: t.id, at: p)  // the actual touch, not a fixed point
+                track.firstPickPending = true
+                let id = t.id
+                stage.pickMaterial(p) { [weak self] pick in self?.resolveFirstPick(pick, track: id) }
             } else {
                 track.role = .undecided
+                track.firstPickPending = true
                 let id = t.id
-                stage.pick(p) { [weak self] ident in
-                    self?.resolvePick(ident, track: id)
-                }
+                stage.pickMaterial(p) { [weak self] pick in self?.resolveFirstPick(pick, track: id) }
             }
         }
         tracks[t.id] = track
@@ -733,6 +754,20 @@ final class FoilSheet {
     func pressIdents() { _ = frame(pose: stage.pose, time: CACurrentMediaTime()) }
     /// The pick identity of one of an alarm's pressed occurrences (as the GPU pick would return it).
     func pickIdent(of id: UUID) -> UInt32? { identMap.filter { $0.value == id }.keys.min() }
+
+    /// The first-contact frame's pick: the touch keeps the visible triangle's material point (whatever
+    /// the sheet has done since), and a roll already planted on it moves its pin onto that point.
+    func resolveFirstPick(_ pick: FoilPick, track id: ObjectIdentifier) {
+        if var track = tracks[id], track.firstPickPending {
+            track.firstPickPending = false
+            if let m = pick.material { track.material = m }
+            tracks[id] = track
+            if track.planted, plantedRoll, let m = track.material, let pin = stage.pin {
+                stage.pin = FoilPin(material: m, pixel: pin.pixel)
+            }
+        }
+        resolvePick(pick.ident, track: id)
+    }
 
     func resolvePick(_ ident: UInt32, track id: ObjectIdentifier) {
         guard var track = tracks[id], track.role == .undecided else { return }
@@ -957,6 +992,10 @@ final class FoilSheet {
         let next = all[min(max(current + delta, 0), all.count - 1)]
         scrubDay = next.day
         scrubIndex = next.index
+        // As with ordinary scrubbing, the scrubbed occurrence is now the subject: a previous touched
+        // selection must not keep its own page in view.
+        touchedID = nil
+        touchedDay = nil
         FoilHaptics.detent()
         stage.redraw()
     }
@@ -1135,9 +1174,13 @@ final class FoilSheet {
     /// Pivot the roll on the touched surface point, open the week around it, and hold that material
     /// point under the thumb's pixel: a CPU estimate at once, then the visible triangle's own point
     /// from the GPU pick. Every frame its current deformation is evaluated (FoilStage.pinned).
-    func plantRoll(at screenPoint: CGPoint) {
+    func plantRoll(at screenPoint: CGPoint, thumb: ObjectIdentifier? = nil) {
         plantedRoll = true
-        let estimate = materialPoint(at: screenPoint)
+        // The thumb's own first-contact pick when it has one (a deeper lip stays that lip); only a
+        // thumb whose pick has not answered yet starts from the front-face estimate, and its answer
+        // replaces it when it lands (resolveFirstPick), however far the roll has gone by then.
+        let first = thumb.flatMap { tracks[$0] }
+        let estimate = first?.material ?? materialPoint(at: screenPoint)
         if let estimate {
             let z = FoilDeform.position(estimate, pose: stage.pose, dents: stage.dents(stage.pose)).p.z
             stage.set { $0.anchor = screenPoint; $0.anchorZ = z; $0.rollCenter = estimate.sheet }
@@ -1146,6 +1189,7 @@ final class FoilSheet {
         // The GPU pick may refine the point only while the sheet still stands as it did at first contact:
         // once the roll has moved it, the pick would describe a different point, and the thumb keeps the
         // one it first touched.
+        if first?.material != nil || first?.firstPickPending == true { return }
         let contactPose = stage.pose
         stage.pickMaterial(screenPoint) { [weak self] pick in
             guard let self, self.plantedRoll, let m = pick.material, self.stage.pin?.pixel == screenPoint || self.stage.pin == nil else { return }
@@ -1381,6 +1425,31 @@ final class FoilSheet {
     var looseText: CGRect?
     /// The make face's engraving block, measured where it stands (overlay points).
     @ObservationIgnored var faceTextFrame: CGRect?
+    /// The make face's engraved lines' ink, measured where they stand (overlay points): the date and
+    /// time, the label, then each wrapped line of the recurrence as laid out at its measured width.
+    var faceLineFrames: [CGRect]? {
+        guard let date = faceDateFrame, let rec = faceRecurrenceFrame, let draft else { return nil }
+        var out = [date]
+        let label = draft.config.label
+        if let lf = faceLabelFrame, !label.isEmpty {
+            let w = ceil((label as NSString).size(withAttributes: [.font: FoilPatchGeometry.labelFont]).width)
+            let h = ceil(FoilPatchGeometry.labelFont.lineHeight)
+            out.append(CGRect(x: lf.minX, y: lf.midY - h / 2, width: min(w, lf.width), height: h))
+        }
+        out += FoilPatchGeometry.wrappedLines(FoilText.schedule(draft.resolved(now: now), now: now),
+                                              font: FoilPatchGeometry.recurrenceFont, in: rec)
+        return out
+    }
+    /// The face's date line, label field and recurrence block where they stand (overlay points).
+    @ObservationIgnored var faceDateFrame: CGRect?
+    @ObservationIgnored var faceLabelFrame: CGRect?
+    @ObservationIgnored var faceRecurrenceFrame: CGRect?
+    /// The date and time line exactly as the face engraves it.
+    @ObservationIgnored var faceDateLine: String?
+    /// The loose piece's cut, frozen at detachment.
+    var loosePatch: FoilPatchGeometry?
+    /// The alarm already restored by an accepted Undo while its patch is still seating.
+    private(set) var seatingID: UUID?
     /// Capture scenes only: the height of the keyboard stood in for on a simulator that raises none.
     var standInKeyboard: CGFloat = 0
 
@@ -1396,10 +1465,17 @@ final class FoilSheet {
         // The face's lettering goes with the patch, at the place it stood relative to the impression.
         let held = point ?? CGPoint(x: draft.anchor.x, y: draft.anchor.y)
         looseText = faceTextFrame.map { $0.offsetBy(dx: -held.x, dy: -held.y) }
+        // Frozen at detachment: the silhouette and the lettering exactly as the face showed them (the
+        // draft's own label and lines, measured where they stood), not recomputed from the saved alarm
+        // or the clock while it lies loose or seats.
+        let patch = FoilPatchGeometry.of(draft.config, layout: layout, now: now, text: looseText,
+                                          lines: faceLineFrames.map { $0.map { $0.offsetBy(dx: -held.x, dy: -held.y) } },
+                                          dateLine: faceDateLine)
         // The sheet lays flat as the draft closes: the vacancy is the impression's resting place.
         looseAt = dentPoint(config)
         // A piece still seating from an accepted Undo goes home first; any other loose piece lapses.
         if undoAccepted { pressBack() } else { finalizeLoose() }
+        loosePatch = patch
         // A morning this alarm is in stays open (with the chain it rang with) until finished or stopped.
         store.mutate { state in state.removeAlarm(config.id, now: Date()) }
         loose = config
@@ -1425,10 +1501,15 @@ final class FoilSheet {
     /// lapse cannot overtake the seating. False when there is nothing loose (or it is already seating).
     @discardableResult
     func acceptUndo() -> Bool {
-        guard loose != nil, !undoAccepted else { return false }
+        guard let config = loose, !undoAccepted else { return false }
         looseTimer?.cancel()
         looseTimer = nil
         undoAccepted = true
+        // Saved on the press: if Rise is killed while the patch seats, the alarm is already back
+        // (and armed); the seating only finishes what is drawn.
+        seatingID = config.id
+        store.upsert(config)
+        Task { await AlarmScheduler.sync() }
         return true
     }
 
@@ -1436,17 +1517,23 @@ final class FoilSheet {
     func pressBack() {
         guard let config = loose else { return }
         looseTimer?.cancel()
+        let saved = seatingID == config.id
         undoAccepted = false
+        seatingID = nil
         loose = nil
-        store.upsert(config)
+        loosePatch = nil
         FoilHaptics.commit()
-        Task { await AlarmScheduler.sync() }
+        if !saved {
+            store.upsert(config)
+            Task { await AlarmScheduler.sync() }
+        }
         stage.redraw()
     }
 
     private func finalizeLoose() {
         guard let config = loose, !undoAccepted else { return }
         loose = nil
+        loosePatch = nil
         var photos = Set(config.missions.compactMap(\.photoID))
         if let p = config.photoID { photos.insert(p) }
         for p in photos.subtracting(store.state.photosInUse) { PhotoStore.delete(p) }
