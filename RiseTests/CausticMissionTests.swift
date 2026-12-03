@@ -73,8 +73,8 @@ final class CausticMissionTests: XCTestCase {
 
     func testIrisResistanceGrowsWithTheTwist() {
         XCTAssertEqual(CausticIrisSpring.resist(delta: 10, twist: 0, target: 120), 10, accuracy: 1e-9)
-        XCTAssertEqual(CausticIrisSpring.resist(delta: 10, twist: 60, target: 120), 8.25, accuracy: 1e-9)
-        XCTAssertEqual(CausticIrisSpring.resist(delta: 10, twist: 120, target: 120), 6.5, accuracy: 1e-9)
+        XCTAssertEqual(CausticIrisSpring.resist(delta: 10, twist: 60, target: 120), 9, accuracy: 1e-9)
+        XCTAssertEqual(CausticIrisSpring.resist(delta: 10, twist: 120, target: 120), 8, accuracy: 1e-9)
         // Unwinding is never resisted.
         XCTAssertEqual(CausticIrisSpring.resist(delta: -10, twist: 100, target: 120), -10, accuracy: 1e-9)
         // A steady clockwise sweep still reaches the lock, it just takes more travel.
@@ -84,8 +84,9 @@ final class CausticMissionTests: XCTestCase {
             travel += 1
         }
         XCTAssertGreaterThanOrEqual(twist, 120)
-        XCTAssertGreaterThan(travel, 140)
-        XCTAssertLessThan(travel, 175)
+        // One comfortable wrist turn (≤ 140°), not the old ~148°.
+        XCTAssertGreaterThan(travel, 125)
+        XCTAssertLessThan(travel, 140)
     }
 
     // MARK: Scan brackets

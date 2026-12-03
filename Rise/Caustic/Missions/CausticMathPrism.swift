@@ -115,7 +115,10 @@ struct CausticMathPrism: View {
     }
 
     private func type(_ d: Int) {
-        guard !through, input.count < 5 else { return }
+        guard !through else { return }
+        // Typing straight on after a miss starts the next try (never swallowed).
+        if scatter { input = ""; scatter = false }
+        guard input.count < 5 else { return }
         input.append(String(d))
         let expected = String(equation.answer)
         if input == expected {
@@ -132,10 +135,10 @@ struct CausticMathPrism: View {
             // Wrong answers scatter softly in dim vermilion and clear, no penalty.
             CausticHaptics.shared.dullThud()
             withAnimation(.easeOut(duration: 0.25)) { scatter = true }
+            let missed = input
             Task {
                 try? await Task.sleep(for: .milliseconds(280))
-                input = ""
-                scatter = false
+                if input == missed { input = ""; scatter = false }
             }
         }
     }
@@ -312,9 +315,14 @@ struct CausticBasaltKey: View {
         }
         .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
         .contentShape(Rectangle())
+        // The switch clicks under the thumb on press; the key fires on release
+        // unless the thumb slid well off it.
         .gesture(DragGesture(minimumDistance: 0)
             .updating($pressed) { _, s, _ in if !s { s = true } }
-            .onEnded { _ in CausticHaptics.shared.keySwitch(); action() })
+            .onEnded { v in
+                if hypot(v.translation.width, v.translation.height) < CausticFeel.keySlideCancel { action() }
+            })
+        .onChange(of: pressed) { _, down in if down { CausticHaptics.shared.keySwitch() } }
         .accessibilityLabel(label == "⌫" ? "Delete" : label == "CLR" ? "Clear" : label)
         .accessibilityAddTraits([.isButton, .isKeyboardKey])
         .accessibilityAction { action() }

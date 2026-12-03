@@ -65,6 +65,9 @@ struct CausticEmergencyShutter: View {
                 .ignoresSafeArea(.container)
             }
         }
+        // The seal sits in the home-indicator corner: a thumb holding it must
+        // not be read as a swipe home (a deliberate second swipe still is).
+        .defersSystemGestures(on: .bottom)
         .onDisappear { loop?.cancel(); CausticHaptics.shared.stopContinuous("shutter") }
         #if DEBUG
         .task {
@@ -256,6 +259,8 @@ struct CausticShutterSeal: View {
     let bottom: CGFloat
     let onPress: () -> Void
     let onRelease: () -> Void
+    /// Resets on end *and* on a system cancel (onEnded never runs for a cancel).
+    @GestureState private var pressing = false
 
     /// The display's corner radius the bezel follows.
     private static let corner: CGFloat = 55
@@ -312,8 +317,10 @@ struct CausticShutterSeal: View {
         .brightness(held ? -0.06 : 0)
         .contentShape(Circle().inset(by: -10))
         .gesture(DragGesture(minimumDistance: 0)
+            .updating($pressing) { _, s, _ in s = true }
             .onChanged { _ in onPress() }
             .onEnded { _ in onRelease() })
+        .onChange(of: pressing) { _, down in if !down { onRelease() } }
         .accessibilityElement()
         .accessibilityLabel("Emergency shutter")
         .accessibilityHint("Press and hold for 30 seconds to stop the alarm without the mission. It's logged.")

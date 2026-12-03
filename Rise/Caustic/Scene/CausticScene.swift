@@ -169,11 +169,14 @@ final class CausticScene {
     }
 
     fileprivate func tick(_ l: CADisplayLink) {
+        CausticFrameStats.shared.tick(timestamp: l.timestamp, duration: l.duration)
         let now = CACurrentMediaTime()
         let dt = min(1.0 / 30, max(1.0 / 240, now - lastTick))
         lastTick = now
         var moving = false
-        func step(_ s: inout CausticSpring) { if !s.settled { s.step(dt); moving = true } else if s.value != s.target { s.snap() } }
+        // The owner's animation speed scales spring time (all springs are critically damped).
+        let adt = dt * CausticFeel.animationSpeed
+        func step(_ s: inout CausticSpring) { if !s.settled { s.step(adt); moving = true } else if s.value != s.target { s.snap() } }
 
         step(&benchT); step(&archiveT); step(&missionT); step(&dipT); step(&closeT); step(&pan)
         step(&loupe); step(&heat); step(&napPull); step(&flint); step(&turretAngle); step(&turretRise)
@@ -185,7 +188,7 @@ final class CausticScene {
 
         // Drum flywheel: heavy weighted inertia, then a gentle stop.
         if var s = scrollSpring {
-            s.step(dt)
+            s.step(adt)
             scroll = CausticTimeManifold.wrap(s.value)
             if s.settled { scrollSpring = nil } else { scrollSpring = s }
             moving = true
@@ -230,12 +233,17 @@ final class CausticScene {
         if l.preferredFrameRateRange.preferred != rate {
             l.preferredFrameRateRange = CAFrameRateRange(minimum: sweepOnly ? 15 : 30, maximum: rate, preferred: rate)
         }
+        // A resting thumb keeps the clock alive (loupe watchdog) but is not a
+        // reason to redraw an unchanged frame; observed state changes redraw
+        // on their own, so only time-driven motion bumps the frame counter.
+        let animating = moving
         if touchDown { moving = true; loupeWatchdog(now: date) }
 
-        frame &+= 1
+        if animating { frame &+= 1 }
         if !moving {
             link?.invalidate()
             link = nil
+            CausticFrameStats.shared.sleep()
         }
     }
 

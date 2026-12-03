@@ -46,11 +46,16 @@ struct CausticGestureState {
     var longPressed = false
     var longPressTask: Task<Void, Never>?
     var velocity = CGVector.zero
+    /// Finger travel scaled by velocity acceleration (slow = fine, fast = coarse).
+    var travel = CGVector.zero
+    /// Did a strum change any string during this gesture (then it is not a flick).
+    var strummed = false
 
     // Dial state
     var dialManifold: CausticTimeManifold?
     var dialStartMinute: Double = 0
     var dialAnchorY: Double = 0
+    var dialAnchorTravel: Double = 0
     var slowSince: Date?
     var lastMinute: Int = -1
     var isNew = false
@@ -71,6 +76,10 @@ extension CausticScene {
 
     func touchBegan(_ p: CGPoint, layout: CausticLayout) {
         touchDown = true
+        // A touch catches a spinning drum or a gliding archive (it does not resume on release).
+        flywheel = 0
+        // Wake the haptic engine now so the first detent under the thumb is not late.
+        CausticHaptics.shared.ensureRunning()
         CausticMotion.shared.touch(true)
         gesture.longPressTask?.cancel()
         var g = CausticGestureState()
@@ -89,8 +98,10 @@ extension CausticScene {
         let dt = max(1.0 / 240, now.timeIntervalSince(gesture.lastTime))
         let v = CGVector(dx: (p.x - gesture.last.x) / dt, dy: (p.y - gesture.last.y) / dt)
         gesture.velocity = CGVector(dx: gesture.velocity.dx * 0.6 + v.dx * 0.4, dy: gesture.velocity.dy * 0.6 + v.dy * 0.4)
+        gesture.travel.dx += (p.x - gesture.last.x) * CausticFeel.accel(abs(Double(gesture.velocity.dx)))
+        gesture.travel.dy += (p.y - gesture.last.y) * CausticFeel.accel(abs(Double(gesture.velocity.dy)))
         gesture.moved = max(gesture.moved, hypot(p.x - gesture.start.x, p.y - gesture.start.y))
-        if gesture.axis == 0, gesture.moved > 8 {
+        if gesture.axis == 0, gesture.moved > CausticFeel.axisSlop {
             gesture.axis = abs(p.x - gesture.start.x) > abs(p.y - gesture.start.y) ? 1 : 2
             if !gesture.longPressed { gesture.longPressTask?.cancel() }
         }
@@ -103,12 +114,49 @@ extension CausticScene {
         gesture.longPressTask?.cancel()
         touchDown = false
         CausticMotion.shared.touch(false)
-        let isTap = gesture.moved < 10 && Date().timeIntervalSince(gesture.startTime) < 0.4 && !gesture.longPressed
+        let isTap = gesture.moved < CausticFeel.tapSlop && Date().timeIntervalSince(gesture.startTime) < CausticFeel.tapMaxDuration && !gesture.longPressed
         endTarget(p, layout: layout, tap: isTap)
         if isTap {
             gesture.lastTapTarget = gesture.target
             gesture.lastTapTime = Date()
         }
+        heat.target = 0
+        loupe.target = 1
+        gutterStress = 0
+        animate()
+    }
+
+    /// A second finger joined (pinch / twist): the single-finger gesture under
+    /// way is abandoned without committing anything it was dragging.
+    func cancelSingleTouch() {
+        gesture.longPressTask?.cancel()
+        switch gesture.target {
+        case .none, .ignition: return
+        default: break
+        }
+        if case .bench(let id) = mode { draft[id] = nil; dragLift[id] = nil }
+        if let id = gesture.dialID { draft[id] = nil; dragLift[id] = nil }
+        if let e = embryo, gesture.isNew { embryo = nil; rise[e.id] = nil; heat.target = 0 }
+        crystalDrag = nil
+        socketGlide = [:]
+        gutterStress = 0
+        napMinutes = nil; napPull.target = 0
+        flint.target = 0
+        loupe.target = 1
+        strumLast = nil; strumValue = nil
+        mirrorTip.target = mirrorTip.value.rounded(); mirrorGap.target = mirrorGap.value.rounded()
+        irisSlide.target = irisSlide.value.rounded()
+        turretAngle.target = turretAngle.value.rounded()
+        difficultyLift.target = difficultyLift.value.rounded()
+        gesture.target = .none
+        animate()
+    }
+
+    /// The system took the touch away: abandon it like a second finger would.
+    func touchCancelled() {
+        cancelSingleTouch()
+        touchDown = false
+        CausticMotion.shared.touch(false)
         heat.target = 0
         loupe.target = 1
         gutterStress = 0
@@ -159,7 +207,7 @@ extension CausticScene {
             break
         }
         if let ring = layout.ringingID { return .ignition(ring) }
-        if let e = ember, hypot(p.x - e.point.x, p.y - e.point.y) < 26 { return .ember }
+        if let e = ember, hypot(p.x - e.point.x, p.y - e.point.y) < 30 { return .ember }
         let H = layout.size.height
         if p.y > H - 64 { return .rim }
         // Nap teardrops.
@@ -171,15 +219,21 @@ extension CausticScene {
             let prism = layout.prism(id)!
             var string: Int?
             if prism.span != nil {
-                for k in 0..<7 {
-                    let sp = layout.camera.point(layout.floor(x: layout.stringX[k], linear: prism.linear, lift: 14))
-                    if abs(sp.x - p.x) < 7, layout.stringX[k] >= prism.x0, layout.stringX[k] <= prism.x1 { string = k }
+                // Each string answers across half the gap to its neighbours (≥ 44 pt
+                // wide where they are spread; never overlapping a neighbour).
+                let xs = (0..<7).map { Double(layout.camera.point(layout.floor(x: layout.stringX[$0], linear: prism.linear, lift: 14)).x) }
+                let gap = (xs[6] - xs[0]) / 6
+                let reach = min(CausticFeel.minTargetRadius, gap * 0.5)
+                var best = reach
+                for k in 0..<7 where layout.stringX[k] >= prism.x0 && layout.stringX[k] <= prism.x1 {
+                    let d = abs(xs[k] - Double(p.x))
+                    if d < best { best = d; string = k }
                 }
             }
             return .prism(id, string: string)
         }
         let nowY = layout.camera.point(layout.floor(x: layout.size.width / 2, linear: layout.nowLinear)).y
-        if abs(p.y - nowY) < 16, p.x > 40 { return .nowLine }
+        if abs(p.y - nowY) < CausticFeel.minTargetRadius, p.x > 40 { return .nowLine }
         return .floor
     }
 
@@ -214,7 +268,7 @@ extension CausticScene {
             let h = 38 * (spec?.crystalHeight ?? 1) + difficultyLift.value * 8
             if cfg.missions.indices.contains(i) {
                 let kind = cfg.missions[i].kind
-                if kind == .scan, near(r.at(x + 14, 0, 6), 18) { return .closeFeature(i, "pin") }
+                if kind == .scan, near(r.at(x + 14, 0, 6), CausticFeel.minTargetRadius + 2) { return .closeFeature(i, "pin") }
                 if [.photo, .scan, .typing].contains(kind), near(r.at(x, 9, h * 0.55), 26) { return .closeFeature(i, kind == .photo ? "pinhole" : kind == .scan ? "grating" : "slate") }
             }
             if near(r.at(x, 0, h * 0.5), 90) { return .closeUp(i) }
@@ -257,7 +311,7 @@ extension CausticScene {
         for i in 0..<4 where near(r.at(CausticBenchStation.socketDX[i], 0, 22), 40) { return .socket(i) }
         let plinth = cam.point(r.at(0, CausticBenchStation.plinthDY, 6))
         let plinthL = cam.point(r.at(-CausticBenchRenderer.plinthHalf, CausticBenchStation.plinthDY, 6))
-        if abs(p.y - plinth.y) < 20, abs(p.x - plinth.x) < abs(plinth.x - plinthL.x) { return .plinth }
+        if abs(p.y - plinth.y) < CausticFeel.minTargetRadius + 2, abs(p.x - plinth.x) < abs(plinth.x - plinthL.x) { return .plinth }
         // The prism body.
         if near(r.at(0, 0, 34), 44) { return .benchPrism }
         // Strings: only on the bridge band behind the prism.
@@ -265,16 +319,22 @@ extension CausticScene {
         let crest = cam.point(r.at(0, y, r.bridgeLift(0)))
         let first = cam.point(r.at(layout.stringX[0] - layout.benchOrigin.x, y, 12)).x
         let last = cam.point(r.at(layout.stringX[6] - layout.benchOrigin.x, y, 12)).x
-        if abs(p.y - crest.y) < 20, p.x > first - 14, p.x < last + 14 { return .strings }
+        if abs(p.y - crest.y) < CausticFeel.minTargetRadius + 2, p.x > first - CausticFeel.minTargetRadius, p.x < last + CausticFeel.minTargetRadius { return .strings }
         // Micrometer rings: explicit radial bands on the stone around the base.
         let floorZ = layout.drumZ(y: layout.benchOrigin.y)
         if let w = cam.onPlane(p, normal: V3(0, 0, 1), d: floorZ) {
             let dx = w.x - layout.benchOrigin.x, dy = w.y - layout.benchOrigin.y
             let rad = hypot(dx, dy)
-            let outer = CausticBenchRenderer.outerRing
-            if rad > outer - 5, rad < outer + CausticBenchRenderer.outerRingW + 6 { return .outerRing }
-            let inner = CausticBenchRenderer.innerRing
-            if rad > inner - 7, rad < inner + 3 { return .innerRing }
+            // Bands are at least 44 pt deep on screen: widened outward for the
+            // hour ring, and split at the midpoint between the two rings.
+            let ptPerUnit = max(0.2, cam.project(V3(layout.benchOrigin.x, layout.benchOrigin.y, floorZ)).scale)
+            let minBand = 2 * (CausticFeel.minTargetRadius + 2) / ptPerUnit
+            let outer = CausticBenchRenderer.outerRing, inner = CausticBenchRenderer.innerRing
+            let split = (inner + 3 + outer - 5) / 2
+            let outerEnd = max(outer + CausticBenchRenderer.outerRingW + 6, split + minBand)
+            let innerStart = min(inner - 7, split - minBand)
+            if rad >= split, rad < outerEnd { return .outerRing }
+            if rad > innerStart, rad < split { return .innerRing }
         }
         return .benchPan
     }
@@ -288,8 +348,8 @@ extension CausticScene {
             // Press and hold bare obsidian for 0.25 s: the stone heats into a
             // glowing amber meniscus and a fresh prism rises.
             gesture.longPressTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(250))
-                guard let self, !Task.isCancelled, self.touchDown, self.gesture.moved < 10 else { return }
+                try? await Task.sleep(for: .seconds(CausticFeel.createHold))
+                guard let self, !Task.isCancelled, self.touchDown, self.gesture.moved < CausticFeel.axisSlop else { return }
                 self.createPrism(at: p, layout: layout)
             }
             gesture.startValue = scroll
@@ -313,8 +373,8 @@ extension CausticScene {
             gesture.startValue = difficultyLift.value
         case .socket(let i):
             gesture.longPressTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(300))
-                guard let self, !Task.isCancelled, self.touchDown, self.gesture.moved < 10,
+                try? await Task.sleep(for: .seconds(CausticFeel.crystalHold))
+                guard let self, !Task.isCancelled, self.touchDown, self.gesture.moved < CausticFeel.axisSlop,
                       case .bench(let id) = self.mode, let c = self.config(id), c.missions.indices.contains(i) else { return }
                 self.gesture.longPressed = true
                 self.crystalDrag = (i, 0)
@@ -351,7 +411,7 @@ extension CausticScene {
         case .prism(let id, _):
             if gesture.axis == 2 {
                 dial(id, p, layout: layout, now: now)
-            } else if gesture.axis == 1, abs(gesture.velocity.dx) < 600 {
+            } else if gesture.axis == 1, abs(gesture.velocity.dx) < CausticFeel.armFlick {
                 strumOverview(id, p, layout: layout)
             }
         case .nowLine:
@@ -370,15 +430,15 @@ extension CausticScene {
         case .benchExit:
             if dy > 60 { riseToZenith(); gesture.target = .none } else if gesture.axis == 1 { gesture.target = .benchPan; gesture.startValue = pan.value }
         case .benchPan:
-            let world = dx / 0.95
+            let world = dx * CausticFeel.panGain
             pan.value = (gesture.startValue - world).clamped(CausticBenchStation.panRange.lowerBound, CausticBenchStation.panRange.upperBound)
             pan.target = pan.value
         case .strings:
             strumBench(p, layout: layout)
         case .outerRing, .innerRing:
             guard case .bench(let id) = mode else { return }
-            let perStep = gesture.target == .outerRing ? 16.0 : 7.0
-            let steps = Int((dx / perStep).rounded(.towardZero))
+            let perStep = gesture.target == .outerRing ? CausticFeel.hourStep : CausticFeel.minuteStep
+            let steps = Int((Double(gesture.travel.dx) / perStep).rounded(.towardZero))
             var m = Int(gesture.startValue)
             if gesture.target == .outerRing { m = ((m / 60 + steps) % 24 + 24) % 24 * 60 + m % 60 }
             else { m = (m / 60) * 60 + ((m % 60 + steps) % 60 + 60) % 60 }
@@ -389,13 +449,13 @@ extension CausticScene {
         case .rearMirror:
             if gesture.axis == 1 {
                 // Slide the rear mirror across the five interval detents.
-                let g = (gesture.startValue2 - dx / 30).clamped(1, 5)
+                let g = (gesture.startValue2 - dx / CausticFeel.mirrorGapStep).clamped(1, 5)
                 let old = Int(mirrorGap.value.rounded())
                 mirrorGap.value = g; mirrorGap.target = g
                 if Int(g.rounded()) != old { CausticHaptics.shared.coarseDetent() }
             } else if gesture.axis == 2 {
                 // Slide along the silver tilt edge: reflectivity notch by notch.
-                let n = (gesture.startValue - dy / 9).clamped(0, Double(CausticEcho.infinityNotch))
+                let n = (gesture.startValue - Double(gesture.travel.dy) / CausticFeel.mirrorNotchStep).clamped(0, Double(CausticEcho.infinityNotch))
                 let old = Int(mirrorTip.value.rounded())
                 mirrorTip.value = n; mirrorTip.target = n
                 let new = Int(n.rounded())
@@ -405,27 +465,27 @@ extension CausticScene {
             }
         case .iris:
             guard gesture.axis == 1, irisRaise.target > 0.5 else { return }
-            let m = (gesture.startValue + dx / (170.0 / 27)).clamped(3, 30)
+            let m = (gesture.startValue + Double(gesture.travel.dx) / CausticFeel.irisMinuteStep).clamped(3, 30)
             let old = Int(irisSlide.value.rounded())
             irisSlide.value = m; irisSlide.target = m
             if Int(m.rounded()) != old { CausticHaptics.shared.escapement(minute: Int(m.rounded())) }
         case .flint:
-            let pull = max(0, -dx / 60).clamped(0, 1)
+            let pull = max(0, -dx / CausticFeel.flintTravel).clamped(0, 1)
             if pull >= 0.85, flint.value < 0.85 { CausticHaptics.shared.uprightClick() }
             flint.value = pull; flint.target = pull
         case .socket(let i):
             if let d = crystalDrag, d.from == i {
-                crystalDrag = (i, dx / 0.95)
-                glideNeighbours(dragging: i, dx: dx / 0.95)
+                crystalDrag = (i, dx * CausticFeel.panGain)
+                glideNeighbours(dragging: i, dx: dx * CausticFeel.panGain)
             }
         case .turret:
-            let a = gesture.startValue - dx / 34
+            let a = gesture.startValue - dx / CausticFeel.turretStep
             let old = Int(turretAngle.value.rounded())
             turretAngle.value = a; turretAngle.target = a
             if Int(a.rounded()) != old { CausticHaptics.shared.coarseDetent() }
         case .closeUp(let i):
             guard i >= 0, gesture.axis == 2, case .bench(let id) = mode, let cfg = config(id), cfg.missions.indices.contains(i) else { return }
-            let lift = (gesture.startValue - dy / 40).clamped(0, 2)
+            let lift = (gesture.startValue - dy / CausticFeel.difficultyStep).clamped(0, 2)
             difficultyLift.value = lift; difficultyLift.target = lift
             let level = Difficulty.allCases[Int(lift.rounded())]
             if level != cfg.missions[i].difficulty {
@@ -437,7 +497,7 @@ extension CausticScene {
             if gesture.axis == 2, dy > 0 {
                 // Dragging the prism straight down off the front titanium lip.
                 let lipY = layout.size.height - 90
-                let stress = ((Double(p.y) - lipY) / 60).clamped(0, 1)
+                let stress = ((Double(p.y) - lipY) / CausticFeel.lipStressTravel).clamped(0, 1)
                 if stress > 0, Int(stress * 6) != Int(gutterStress * 6) { CausticHaptics.shared.crystalStress(Float(stress)) }
                 gutterStress = stress
                 dragLift[id] = dy / gesture.scale
@@ -483,7 +543,7 @@ extension CausticScene {
         case .prism(let id, let string):
             if tap {
                 if let string { pluck(id, string) } else { enterBench(id) }
-            } else if gesture.axis == 1, abs(v.dx) > 600 {
+            } else if gesture.axis == 1, abs(v.dx) > CausticFeel.armFlick, !gesture.strummed {
                 toggleArmed(id)
             } else if gesture.axis == 2 {
                 endDial(id, layout: layout)
@@ -588,9 +648,9 @@ extension CausticScene {
             }
         case .benchPrism:
             guard case .bench(let id) = mode else { break }
-            if gutterStress > 0.6 {
+            if gutterStress > CausticFeel.lipDeleteStress {
                 deletePrism(id, at: p)
-            } else if gesture.axis == 1, abs(v.dx) > 500 {
+            } else if gesture.axis == 1, abs(v.dx) > CausticFeel.armFlick {
                 toggleArmed(id)
             }
             dragLift[id] = nil
@@ -622,7 +682,7 @@ extension CausticScene {
         let lipY = layout.size.height - 90
         if y > lipY, !gesture.isNew {
             // Over the front lip: the prism hangs above the Abyss Gutter.
-            let stress = ((y - lipY) / 60).clamped(0, 1)
+            let stress = ((y - lipY) / CausticFeel.lipStressTravel).clamped(0, 1)
             if Int(stress * 6) != Int(gutterStress * 6) { CausticHaptics.shared.crystalStress(Float(stress)) }
             gutterStress = stress
             dragLift[id] = (y - lipY) / gesture.scale
@@ -632,18 +692,19 @@ extension CausticScene {
         dragLift[id] = nil
         let speed = abs(Double(gesture.velocity.dy))
         // Slow (< 25 pt/s for 120 ms) → the cylindrical loupe sweeps over the meridian.
-        if speed < 25 {
+        if speed < CausticFeel.loupeStill {
             if gesture.slowSince == nil { gesture.slowSince = now }
-        } else if speed > 60 {
+        } else if speed > CausticFeel.loupeStill * 1.5 {
             gesture.slowSince = nil
         }
-        let slow = gesture.slowSince.map { now.timeIntervalSince($0) >= 0.12 } ?? false
+        let slow = gesture.slowSince.map { now.timeIntervalSince($0) >= CausticFeel.loupeDwell } ?? false
         if slow, loupe.target < 2 {
             engageLoupe(id, y: y)
-        } else if !slow, speed > 60, loupe.target > 2 {
+        } else if !slow, speed > CausticFeel.loupeLeave, loupe.target > 2 {
             loupe.target = 1
             gesture.dialStartMinute = Double(draft[id] ?? Int(gesture.dialStartMinute))
             gesture.dialAnchorY = y
+            gesture.dialAnchorTravel = Double(gesture.travel.dy)
         }
         var minute: Int
         if loupe.target > 2 {
@@ -655,7 +716,9 @@ extension CausticScene {
             if minute != gesture.lastMinute { CausticHaptics.shared.escapement(minute: minute % 60) }
         } else {
             // Fast drags scrub 5-minute detents across hours.
-            let pos = m.position(gesture.dialStartMinute) + (y - gesture.dialAnchorY) / gesture.scale
+            // Accelerated: a slow thumb moves the prism with the stone, a fast one
+            // carries it across hours in one stroke.
+            let pos = m.position(gesture.dialStartMinute) + (Double(gesture.travel.dy) - gesture.dialAnchorTravel) / gesture.scale * CausticFeel.dragGain
             let raw = m.minute(at: pos)
             minute = Int((raw / 5).rounded()) * 5 % 1440
             if minute != gesture.lastMinute { CausticHaptics.shared.coarseDetent() }
@@ -671,6 +734,7 @@ extension CausticScene {
         loupe.target = CausticTimeManifold.loupeGain(density: m.density(loupeMinute), scale: gesture.scale)
         gesture.dialStartMinute = loupeMinute
         gesture.dialAnchorY = y
+        gesture.dialAnchorTravel = Double(gesture.travel.dy)
         gesture.slowSince = nil
         CausticHaptics.shared.escapement(minute: Int(loupeMinute) % 60)
     }
@@ -679,7 +743,7 @@ extension CausticScene {
     /// 120 ms opens the loupe even though no drag events arrive.
     func loupeWatchdog(now: Date) {
         guard touchDown, let id = gesture.dialID, gesture.dialManifold != nil, loupe.target < 2, gutterStress == 0,
-              now.timeIntervalSince(gesture.lastTime) >= 0.12 else { return }
+              now.timeIntervalSince(gesture.lastTime) >= CausticFeel.loupeDwell else { return }
         switch gesture.target {
         case .prism where gesture.axis == 2: break           // dialling an existing prism
         case .floor where gesture.longPressed && embryo?.id == id: break   // dialling a new one
@@ -689,7 +753,7 @@ extension CausticScene {
     }
 
     private func endDial(_ id: UUID, layout: CausticLayout) {
-        if gutterStress > 0.6, !gesture.isNew {
+        if gutterStress > CausticFeel.lipDeleteStress, !gesture.isNew {
             deletePrism(id, at: gesture.last)
             return
         }
@@ -777,12 +841,14 @@ extension CausticScene {
     private func strum(_ id: UUID, stringIndexAt x: (Int) -> Double, p: CGPoint) {
         guard let c = config(id) else { return }
         let k = (0..<7).min { abs(x($0) - Double(p.x)) < abs(x($1) - Double(p.x)) }!
-        guard abs(x(k) - Double(p.x)) < 12 else { return }
+        let gap = abs(x(6) - x(0)) / 6
+        guard abs(x(k) - Double(p.x)) < min(CausticFeel.minTargetRadius, gap * 0.45) else { return }
         if strumValue == nil { strumValue = !c.weekdays.contains(Weekday.mondayFirst[k]) }
         guard strumLast != k else { return }
         let from = strumLast ?? k
         for j in min(from, k)...max(from, k) { setDay(id, j, strumValue!) }
         strumLast = k
+        gesture.strummed = true
     }
 
     private func strumOverview(_ id: UUID, _ p: CGPoint, layout: CausticLayout) {
@@ -817,7 +883,7 @@ extension CausticScene {
         guard let c = config(id) else { return }
         CausticHaptics.shared.fracture()
         dust = (point, Date(), c.enabled ? CausticPalette.amber : CausticPalette.slate)
-        ember = (c, CGPoint(x: point.x, y: size.height - 70), Date().addingTimeInterval(3))
+        ember = (c, CGPoint(x: point.x, y: size.height - 70), Date().addingTimeInterval(CausticFeel.emberUndo))
         if case .bench = mode { riseToZenith() }
         dragLift[id] = nil
         store.delete(id: id)
@@ -842,7 +908,7 @@ extension CausticScene {
             return
         }
         let occupied = cfg.missions.indices.contains(i)
-        if occupied, abs(v.dy) > 500, v.dy < 0 || gesture.axis == 2 {
+        if occupied, gesture.axis == 2, v.dy < -CausticFeel.crystalFlick, gesture.moved > CausticFeel.crystalFlickTravel {
             // Flicked off the beam rail: lifts out and dissolves.
             dissolving = (i, Date())
             CausticHaptics.shared.crystalSwell(steps: 1)
@@ -855,7 +921,7 @@ extension CausticScene {
             return
         }
         guard tap else { return }
-        let doubleTap = gesture.lastTapTarget == .socket(i) && Date().timeIntervalSince(gesture.lastTapTime) < 0.35
+        let doubleTap = gesture.lastTapTarget == .socket(i) && Date().timeIntervalSince(gesture.lastTapTime) < CausticFeel.doubleTapWindow
         if !occupied || doubleTap {
             turretSelection = occupied ? (CausticSpec.turretOrder.firstIndex(of: cfg.missions[i].kind) ?? 0) : 0
             turretAngle.value = Double(turretSelection); turretAngle.target = turretAngle.value

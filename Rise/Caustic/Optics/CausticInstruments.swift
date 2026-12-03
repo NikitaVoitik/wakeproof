@@ -215,7 +215,7 @@ struct CausticTorchToggle: View {
         }
         .frame(width: 40, height: 40)
         .shadow(color: .black.opacity(0.7), radius: 4, y: 3)
-        .contentShape(Circle())
+        .contentShape(Circle().inset(by: -4))   // 48 pt target around the 40 pt stud
         .onTapGesture { CausticHaptics.shared.snick(); action() }
         .accessibilityLabel(on ? "Torch on" : "Torch off")
         .accessibilityAddTraits(.isButton)

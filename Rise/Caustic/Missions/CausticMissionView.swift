@@ -62,7 +62,11 @@ struct CausticMissionView: View {
         .simultaneousGesture(MagnifyGesture().onEnded { v in
             // Pinch out of the beam: back to the chamber (backups keep coming;
             // the ringing prism waits in Ignition Override).
-            if v.magnification < 0.7, finale == nil, !shutterHeld { store.pendingMission = nil }
+            // Never while two fingers are busy (the Wake Iris twist, a thermal
+            // hold): only a decisive squeeze leaves.
+            if v.magnification < CausticFeel.missionExitPinch, finale == nil, !shutterHeld, !pending.isCheck, dawnGateOnly || step.kind != .none {
+                store.pendingMission = nil
+            }
         })
     }
 
@@ -355,8 +359,9 @@ struct CausticDawnGate: View {
                             let k = Int(offset / travel * 12)
                             if k != lastTick { lastTick = k; CausticHaptics.shared.microTick() }
                         }
-                        .onEnded { _ in
-                            if offset > travel * 0.9 {
+                        .onEnded { v in
+                            // Most of the way, or a decisive flick toward the housing, opens it.
+                            if offset > travel * CausticFeel.gateOpenFraction || v.predictedEndTranslation.width > travel * 1.1 {
                                 open = true
                                 withAnimation(.easeOut(duration: 0.2)) { offset = travel }
                                 onOpen()

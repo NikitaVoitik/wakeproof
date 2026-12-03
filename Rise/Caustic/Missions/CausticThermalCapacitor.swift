@@ -15,6 +15,8 @@ struct CausticThermalCapacitor: View {
     @State private var inputs = ThermalInputs()
     @State private var charge = 0.0
     @State private var touching = false
+    /// Resets on end *and* on a system cancel (onEnded never runs for a cancel).
+    @GestureState private var pressing = false
     @State private var touch = CGPoint(x: 0.5, y: 0.5)
     @State private var orbit = 0.0
     @State private var onTarget = true
@@ -68,11 +70,13 @@ struct CausticThermalCapacitor: View {
             .frame(width: lens, height: lens)
             .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 0)
+                .updating($pressing) { _, s, _ in s = true }
                 .onChanged { v in
                     touch = CGPoint(x: v.location.x / lens, y: v.location.y / lens)
                     if !touching { begin() }
                 }
                 .onEnded { _ in end() })
+            .onChange(of: pressing) { _, down in if !down, touching { end() } }
             .accessibilityElement()
             .accessibilityLabel("Thermal lens")
             .accessibilityValue("\(Int(charge * 100)) percent")

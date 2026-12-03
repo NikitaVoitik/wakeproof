@@ -11,6 +11,10 @@ struct CausticChamberView: View {
     @State private var motion = CausticMotion.shared
     @State private var authorization: CausticAuthorization = CausticChamberView.initialAuthorization()
     @State private var didApplyDebug = false
+    @State private var showTuning = false
+    @State private var showMeter = CausticFrameStats.meterEnabled
+    /// Resets on end *and* on a system cancel; onEnded never runs for a cancel.
+    @GestureState private var chamberPressing = false
 
     static func initialAuthorization() -> CausticAuthorization {
         if DebugScene.fakeAuthorized { return .authorized }
@@ -43,6 +47,16 @@ struct CausticChamberView: View {
             }
             .onChange(of: timeline.date) { _, _ in scene.animate() }
         }
+        .background(CausticTuningTrigger {
+            scene.cancelSingleTouch()
+            showTuning = true
+        })
+        .overlay(alignment: .topLeading) {
+            if showMeter { CausticFrameMeter().padding(.top, 52).padding(.leading, 8) }
+        }
+        .sheet(isPresented: $showTuning, onDismiss: { showMeter = CausticFrameStats.meterEnabled }) {
+            CausticTuningPanel(runProbe: { CausticFrameProbe.run(scene: scene, store: store) })
+        }
         .ignoresSafeArea()
         .background(Color.black)
         .preferredColorScheme(.dark)
@@ -71,15 +85,34 @@ struct CausticChamberView: View {
     @ViewBuilder
     private func chamber(_ layout: CausticLayout, now: Date) -> some View {
         ZStack {
-            CausticMetalChamber(list: drawList(layout, now: now))
+            CausticMetalChamber(list: timedDrawList(layout, now: now))
                 .allowsHitTesting(false)
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(chamberGesture(layout))
-                .simultaneousGesture(MagnifyGesture().onEnded { v in scene.pinch(v.magnification) })
-                .simultaneousGesture(RotateGesture().onEnded { v in scene.twist(v.rotation.degrees, layout: layout, at: CGPoint(x: layout.size.width / 2, y: layout.size.height / 2)) })
+                .onChange(of: chamberPressing) { _, down in
+                    // A cancelled touch (system gesture, call, Control Centre) must not
+                    // leave the chamber "held"; a normal end has already cleared it.
+                    if !down { DispatchQueue.main.async { if scene.touchDown { scene.touchCancelled() } } }
+                }
+                // A second finger (pinch / twist) abandons the one-finger gesture under way.
+                .simultaneousGesture(MagnifyGesture()
+                    .onChanged { v in if abs(v.magnification - 1) > CausticFeel.multiTouchPinch { scene.cancelSingleTouch() } }
+                    .onEnded { v in scene.pinch(v.magnification) })
+                .simultaneousGesture(RotateGesture()
+                    .onChanged { v in if abs(v.rotation.degrees) > CausticFeel.multiTouchTwist { scene.cancelSingleTouch() } }
+                    .onEnded { v in scene.twist(v.rotation.degrees, layout: layout, at: v.startLocation) })
                 .allowsHitTesting(store.pendingMission == nil)
         }
+    }
+
+    private func timedDrawList(_ layout: CausticLayout, now: Date) -> CausticDrawList {
+        let state = CausticFrameStats.signposts.beginInterval("drawList")
+        let t0 = CACurrentMediaTime()
+        let d = drawList(layout, now: now)
+        CausticFrameStats.shared.build.add((CACurrentMediaTime() - t0) * 1000)
+        CausticFrameStats.signposts.endInterval("drawList", state)
+        return d
     }
 
     func drawList(_ layout: CausticLayout, now: Date) -> CausticDrawList {
@@ -175,6 +208,7 @@ struct CausticChamberView: View {
 
     private func chamberGesture(_ layout: CausticLayout) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .updating($chamberPressing) { _, s, _ in s = true }
             .onChanged { v in
                 if !scene.touchDown { scene.touchBegan(v.startLocation, layout: layout) }
                 scene.touchMoved(v.location, layout: CausticLayout(scene: scene, tilt: motion.tilt))
@@ -207,7 +241,11 @@ struct CausticChamberView: View {
         if store.configs.isEmpty { scene.breath.value = 0; scene.breath.target = 1
             Task { try? await Task.sleep(for: .milliseconds(900)); scene.breath.target = 0.45; scene.animate() }
         }
-        if !didApplyDebug { didApplyDebug = true; CausticDebugScenes.apply(scene: scene, store: store) }
+        if !didApplyDebug {
+            didApplyDebug = true
+            CausticDebugScenes.apply(scene: scene, store: store)
+            CausticFrameProbe.runIfRequested(scene: scene, store: store)
+        }
         scene.animate()
     }
 }

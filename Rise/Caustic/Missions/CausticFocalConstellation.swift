@@ -63,8 +63,9 @@ struct CausticFocalConstellation: View {
                     CausticConcaveLens(n: l.n, r: l.r, lit: l.n < next, isNext: l.n == next, wrong: wrong == l.n, blaze: blaze)
                         .scaleEffect(1 - l.depth * 0.18)
                         .position(position(l, size: size, tilt: tilt))
-                        .onTapGesture { tap(l.n) }
+                        .allowsHitTesting(false)
                         .accessibilityLabel("Lens \(l.n)")
+                        .accessibilityAction { tap(l.n) }
                         .accessibilityAddTraits(.isButton)
                 }
 
@@ -72,6 +73,12 @@ struct CausticFocalConstellation: View {
                 CausticEntryPrism(lit: true)
                     .frame(width: 34, height: 58)
                     .position(x: 14, y: size.height / 2)
+            }
+            // One field-wide tap picks the nearest lens: every lens answers across
+            // at least 44 pt (the drawn glass alone was a numeral-sized target).
+            .contentShape(Rectangle())
+            .onTapGesture(coordinateSpace: .local) { pt in
+                if let n = lens(at: pt, size: size, tilt: tilt) { tap(n) }
             }
             .onAppear { if lenses.isEmpty { scatter(in: size) } }
         }
@@ -82,6 +89,17 @@ struct CausticFocalConstellation: View {
     private func position(_ l: (n: Int, p: CGPoint, depth: Double, r: Double), size: CGSize, tilt: SIMD2<Double>) -> CGPoint {
         // Deeper lenses parallax more with the hand's tilt.
         CGPoint(x: l.p.x + tilt.x * 400 * l.depth, y: l.p.y + tilt.y * 400 * l.depth)
+    }
+
+    private func lens(at pt: CGPoint, size: CGSize, tilt: SIMD2<Double>) -> Int? {
+        var best: (Int, Double)?
+        for l in lenses {
+            let c = position(l, size: size, tilt: tilt)
+            let d = hypot(pt.x - c.x, pt.y - c.y)
+            let reach = max(l.r * (1 - l.depth * 0.18) + 8, CausticFeel.minTargetRadius)
+            if d < reach, best == nil || d < best!.1 { best = (l.n, d) }
+        }
+        return best?.0
     }
 
     private func scatter(in size: CGSize) {

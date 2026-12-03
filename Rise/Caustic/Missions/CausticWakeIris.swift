@@ -12,6 +12,7 @@ struct CausticWakeIris: View {
     @State private var deadline: Date = .now.addingTimeInterval(109)
     @State private var twist = 0.0            // degrees, clockwise positive
     @State private var lastDetent = 0
+    @State private var regrip: Task<Void, Never>?
     @State private var open = false
     @State private var flood = 0.0
     @State private var side: CGFloat = 340
@@ -42,7 +43,10 @@ struct CausticWakeIris: View {
                     // One finger circling, or two fingers twisting, anywhere inside the
                     // housing; UIKit recognisers run side by side so neither cancels the other.
                     CausticTwistSurface(enabled: !open,
-                                        onTwist: { d in apply(twist + CausticIrisSpring.resist(delta: d, twist: twist, target: target)) },
+                                        onTwist: { d in
+                                            regrip?.cancel(); regrip = nil
+                                            apply(twist + CausticIrisSpring.resist(delta: d * CausticFeel.scrubGain, twist: twist, target: target))
+                                        },
                                         onRelease: release)
                 }
                 .accessibilityElement(children: .combine)
@@ -136,9 +140,15 @@ struct CausticWakeIris: View {
 
     private func release() {
         guard !open else { return }
-        // The spring pulls the blades back unless the pin locked.
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { twist = 0 }
-        lastDetent = 0
+        // The spring pulls the blades back unless the pin locked, but only after
+        // a short regrip grace: lifting to re-plant the fingers keeps the twist.
+        regrip?.cancel()
+        regrip = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(CausticFeel.irisRegrip))
+            guard !Task.isCancelled, !open else { return }
+            withAnimation(.spring(response: 0.45, dampingFraction: 1)) { twist = 0 }
+            lastDetent = 0
+        }
     }
 
     private func lock() {
@@ -157,11 +167,13 @@ struct CausticWakeIris: View {
 
 /// Progressive spring resistance (§6.6): every clockwise degree of finger
 /// travel turns the blades a little less the further they are already turned
-/// (35 % stiffer at the lock); unwinding is never resisted.
+/// (20 % stiffer at the lock, so 120° of blade is ~134° of thumb, one wrist
+/// turn); unwinding is never resisted.
 enum CausticIrisSpring {
+    static let stiffness = 0.2
     static func resist(delta: Double, twist: Double, target: Double) -> Double {
         guard delta > 0, target > 0 else { return delta }
-        return delta * (1 - 0.35 * min(max(twist / target, 0), 1))
+        return delta * (1 - stiffness * min(max(twist / target, 0), 1))
     }
 }
 

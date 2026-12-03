@@ -41,6 +41,7 @@ struct CausticFinale: View {
     @State private var sweep = 0.0       // wake-check pass: the dawn beam crossing the viewport
     @State private var seal = 0.0        // wake-check pass: the gold Sun-Seal setting into the plate
     @State private var finished = false
+    @State private var player: Task<Void, Never>?
 
     private var labels: [String] {
         let roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"]
@@ -143,10 +144,12 @@ struct CausticFinale: View {
             }
         }
         .contentShape(Rectangle())
-        .onTapGesture { if finished { onDone() } }
+        // A tap mid-sequence fast-forwards to the forged plate; the next one leaves.
+        .onTapGesture { if finished { player?.cancel(); onDone() } else { skipToEnd() } }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(outcome.escaped ? "Alarm stopped with the shutter" : "Awake. \(outcome.telemetry)")
-        .task { await play() }
+        .onAppear { if player == nil { player = Task { await play() } } }
+        .onDisappear { player?.cancel() }
     }
 
     private var footer: String {
@@ -163,23 +166,23 @@ struct CausticFinale: View {
     private func play() async {
         if outcome.escaped {
             withAnimation(.easeOut(duration: 1.0)) { plate = 1 }
-            try? await Task.sleep(for: .milliseconds(1200))
+            guard await pause(1200) else { return }
             finished = true
-            try? await Task.sleep(for: .milliseconds(DebugScene.active ? 60_000 : 3_200))
+            guard await pause(DebugScene.active ? 60_000 : 3_200) else { return }
             onDone()
             return
         }
-        try? await Task.sleep(for: .milliseconds(320))   // half a breath, taut
+        guard await pause(320) else { return }   // half a breath, taut
         CausticHaptics.shared.dominoChord(count: labels.count - 1)
         for i in labels.indices {
             withAnimation(.spring(response: 0.2, dampingFraction: 0.6)) { lit = i }
-            try? await Task.sleep(for: .milliseconds(160))
+            guard await pause(160) else { return }
         }
         withAnimation(.easeOut(duration: 0.45)) { ribbon = 1 }
         withAnimation(.easeOut(duration: 1.4)) { mist = 1 }
-        try? await Task.sleep(for: .milliseconds(500))
+        guard await pause(500) else { return }
         withAnimation(.easeOut(duration: 0.8)) { plate = 1 }
-        try? await Task.sleep(for: .milliseconds(wasCheck ? 900 : 1300))
+        guard await pause(wasCheck ? 900 : 1300) else { return }
         if wasCheck {
             // The dawn beam crosses the whole viewport; as it passes the plate's
             // right edge the gold Sun-Seal sets into the quartz.
@@ -188,10 +191,10 @@ struct CausticFinale: View {
             if DebugScene.active, freeze > 0 { withAnimation(.easeOut(duration: 0.8)) { sweep = freeze }; return }
             #endif
             withAnimation(.easeInOut(duration: 1.3)) { sweep = 1 }
-            try? await Task.sleep(for: .milliseconds(900))
+            guard await pause(900) else { return }
             CausticHaptics.shared.opticalLock()
             withAnimation(.spring(response: 0.45, dampingFraction: 0.7)) { seal = 1 }
-            try? await Task.sleep(for: .milliseconds(1100))
+            guard await pause(1100) else { return }
         }
         #if DEBUG
         // Design eval: hold the freshly forged plate in view (RiseHoldSolved).
@@ -203,10 +206,35 @@ struct CausticFinale: View {
         #endif
         if outcome.check != nil { withAnimation(.easeInOut(duration: 2.4)) { spark = 1 } }
         withAnimation(.easeIn(duration: 1.3)) { sink = 1 }
-        try? await Task.sleep(for: .milliseconds(1200))
+        guard await pause(1200) else { return }
         finished = true
-        try? await Task.sleep(for: .milliseconds(DebugScene.active ? 60_000 : 3_000))
+        guard await pause(DebugScene.active ? 60_000 : 3_000) else { return }
         onDone()
+    }
+
+    /// Sleeps; false if the sequence was cancelled (skipped or dismissed).
+    private func pause(_ ms: Int) async -> Bool {
+        try? await Task.sleep(for: .milliseconds(ms))
+        return !Task.isCancelled
+    }
+
+    private func skipToEnd() {
+        player?.cancel()
+        withAnimation(.easeOut(duration: 0.35)) {
+            if outcome.escaped {
+                plate = 1
+            } else {
+                lit = labels.count - 1; ribbon = 1; mist = 1; plate = 1
+                if wasCheck { sweep = 1; seal = 1 }
+                if outcome.check != nil { spark = 1 }
+                sink = 1
+            }
+        }
+        finished = true
+        player = Task {
+            guard await pause(3_000) else { return }
+            onDone()
+        }
     }
 
     @ViewBuilder

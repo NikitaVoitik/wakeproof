@@ -331,6 +331,12 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
     }
 
     private func render(_ view: MTKView) {
+        let t0 = CACurrentMediaTime()
+        let signpost = CausticFrameStats.signposts.beginInterval("encode")
+        defer {
+            CausticFrameStats.shared.encode.add((CACurrentMediaTime() - t0) * 1000)
+            CausticFrameStats.signposts.endInterval("encode", signpost)
+        }
         guard let l = list, let drawable = view.currentDrawable else { return }
         let px = view.drawableSize
         ensureTargets(px)
@@ -596,6 +602,10 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             e.endEncoding()
         }
         cmd.present(drawable)
+        cmd.addCompletedHandler { b in
+            let ms = (b.gpuEndTime - b.gpuStartTime) * 1000
+            Task { @MainActor in CausticFrameStats.shared.gpu.add(ms) }
+        }
         cmd.commit()
     }
 }

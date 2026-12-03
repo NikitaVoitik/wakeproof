@@ -18,6 +18,7 @@ final class CausticHaptics {
     /// `isAutoShutdownEnabled` lets iOS stop the engine while idle; the
     /// stopped handler records that so the next pattern restarts it first.
     private var running = false
+    private var lastSwell = Date.distantPast
     let supported = CHHapticEngine.capabilitiesForHardware().supportsHaptics
 
     private init() { start() }
@@ -83,14 +84,14 @@ final class CausticHaptics {
 
     private func transient(_ t: TimeInterval = 0, intensity: Float, sharpness: Float) -> CHHapticEvent {
         CHHapticEvent(eventType: .hapticTransient, parameters: [
-            CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: min(1, intensity * CausticFeel.hapticStrength)),
             CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness),
         ], relativeTime: t)
     }
 
     private func ring(_ t: TimeInterval, duration: TimeInterval, intensity: Float, sharpness: Float) -> CHHapticEvent {
         CHHapticEvent(eventType: .hapticContinuous, parameters: [
-            CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
+            CHHapticEventParameter(parameterID: .hapticIntensity, value: min(1, intensity * CausticFeel.hapticStrength)),
             CHHapticEventParameter(parameterID: .hapticSharpness, value: sharpness),
         ], relativeTime: t, duration: duration)
     }
@@ -103,7 +104,7 @@ final class CausticHaptics {
     }
 
     private func play(_ events: [CHHapticEvent], curves: [CHHapticParameterCurve] = []) {
-        guard let engine, ensureRunning() else { return }
+        guard CausticFeel.hapticStrength > 0.01, let engine, ensureRunning() else { return }
         do {
             let pattern = try CHHapticPattern(events: events, parameterCurves: curves)
             try engine.makePlayer(with: pattern).start(atTime: CHHapticTimeImmediate)
@@ -146,6 +147,11 @@ final class CausticHaptics {
 
     /// Crystal alignment / completion: rising resonant crystalline swell.
     func crystalSwell(steps: Int = 3) {
+        // One completion = one swell: a mission's own swell and the mission
+        // shell's "aligned" swell a moment later must not double up.
+        let now = Date()
+        if now.timeIntervalSince(lastSwell) < 1.2 { return }
+        lastSwell = now
         var events: [CHHapticEvent] = []
         for i in 0..<steps {
             let t = Double(i) * 0.09
@@ -274,7 +280,7 @@ final class CausticHaptics {
     /// Starts (or retargets) a looping continuous player. Used for the iron
     /// shutter rumble (0.35 / 0.12), the thermal turbine and the phosphor slosh.
     func startContinuous(_ key: String, intensity: Float, sharpness: Float) {
-        guard let engine, continuous[key] == nil, ensureRunning() else { return }
+        guard CausticFeel.hapticStrength > 0.01, let engine, continuous[key] == nil, ensureRunning() else { return }
         continuousParams[key] = (intensity, sharpness)
         func make() throws -> CHHapticAdvancedPatternPlayer {
             let pattern = try CHHapticPattern(events: [ring(0, duration: 30, intensity: intensity, sharpness: sharpness)], parameters: [])
