@@ -317,6 +317,12 @@ final class FoilSheet {
             let k = ordinal(c, day: d)
             if let i = ps.firstIndex(where: { $0.contains { $0.day == d && $0.range.contains(k) } }) { return i }
         }
+        if let d = scrubDay, let f = featured, d < 7 {
+            // The scrubbed occurrence itself: the page holding its ordinal on that date, so its own
+            // dent (a 257th, say, on a second page) is the one brought onto the glass.
+            let k = ordinal(f.config, day: d)
+            if let i = ps.firstIndex(where: { $0.contains { $0.day == d && $0.range.contains(k) } }) { return i }
+        }
         if let d = scrubDay ?? touchedDay, let i = ps.firstIndex(where: { $0.contains { $0.day == d && !$0.range.isEmpty } }) { return i }
         return min(densePage, ps.count - 1)
     }
@@ -372,20 +378,38 @@ final class FoilSheet {
         return FoilDeform.screen(m, pose: stage.pose, dents: stage.dents(stage.pose), layout: layout)
     }
 
+    /// The date picked for an alarm: the touched lip, else its first date this week (7: none).
+    func pickedDay(_ c: AlarmConfig) -> Int {
+        (touchedID == c.id ? touchedDay : nil) ?? (0..<7).first { dayMask(c) & (1 << $0) != 0 } ?? 7
+    }
+
+    @ObservationIgnored private var measuringSplay = false
+
     /// The touched occurrence's tip (the readout leads to it).
     func touchedTip(_ c: AlarmConfig) -> CGPoint {
-        let day = (touchedID == c.id ? touchedDay : nil) ?? (0..<7).first { dayMask(c) & (1 << $0) != 0 } ?? 7
-        return occurrenceScreen(c, day: day)
+        occurrenceScreen(c, day: pickedDay(c))
+    }
+
+    /// An occurrence's visible tip on the glass as currently deformed, before any splay.
+    func deformedTip(_ c: AlarmConfig, day: Int) -> CGPoint {
+        let m = FoilMaterialPoint(sheet: occurrencePoint(c, day: day), layer: Double(min(day, 6)))
+        return FoilDeform.screen(m, pose: stage.pose, dents: stage.dents(stage.pose), layout: layout)
     }
 
     /// Splay: dense or coincident folds of one date spread around an approaching finger, keeping their
     /// roots. Only that date's tips move (picking Tuesday spreads Tuesday; Monday stays put).
     func splayOffsets() -> [FoilOccurrence: Double] {
+        // Measuring the drawn tips builds a frame, which asks for the splay again: inside that
+        // measurement the tips are unsplayed.
+        guard !measuringSplay else { return [:] }
         guard let finger = splayFinger, mode == .face || mode == .edge, let day = focusDay, day < 7 else { return [:] }
+        measuringSplay = true
+        defer { measuringSplay = false }
         let bit: UInt32 = 1 << UInt32(day)
         let near = store.configs.compactMap { c -> (AlarmConfig, CGPoint)? in
             guard dayMask(c) & bit != 0 else { return nil }
-            let p = stage.screen(occurrencePoint(c, day: day))
+            // Proximity to the tip as drawn now (its own date's deformed layer), not the flat sheet.
+            let p = deformedTip(c, day: day)
             return hypot(p.x - finger.x, p.y - finger.y) < 90 ? (c, p) : nil
         }
         guard near.count > 1 else { return [:] }
@@ -960,9 +984,9 @@ final class FoilSheet {
     /// The planted thumb lifted: its point is let go where it is, and a face-on sheet eases home.
     private func releasePlant() {
         plantedRoll = false
-        let pan = stage.pose.pan
-        stage.pin = nil
-        stage.set { $0.pan = pan }
+        // Only the pan constraint goes: the turn, pitch, scale and opening keep running to the endpoint
+        // the gesture chose (a face-on settle a few frames in must not strand the week half open).
+        stage.releasePin()
         if mode == .face { stage.settle(response: 0.55) { $0.pan = .zero } }
     }
 
@@ -1119,8 +1143,13 @@ final class FoilSheet {
             stage.set { $0.anchor = screenPoint; $0.anchorZ = z; $0.rollCenter = estimate.sheet }
             stage.pin = FoilPin(material: estimate, pixel: screenPoint)
         }
+        // The GPU pick may refine the point only while the sheet still stands as it did at first contact:
+        // once the roll has moved it, the pick would describe a different point, and the thumb keeps the
+        // one it first touched.
+        let contactPose = stage.pose
         stage.pickMaterial(screenPoint) { [weak self] pick in
             guard let self, self.plantedRoll, let m = pick.material, self.stage.pin?.pixel == screenPoint || self.stage.pin == nil else { return }
+            guard self.stage.pin == nil || self.stage.pose == contactPose else { return }
             self.stage.pin = FoilPin(material: m, pixel: screenPoint)
         }
     }
@@ -1352,6 +1381,8 @@ final class FoilSheet {
     var looseText: CGRect?
     /// The make face's engraving block, measured where it stands (overlay points).
     @ObservationIgnored var faceTextFrame: CGRect?
+    /// Capture scenes only: the height of the keyboard stood in for on a simulator that raises none.
+    var standInKeyboard: CGFloat = 0
 
     /// Peel the labelled impression through the perforation.
     func erase(at point: CGPoint? = nil) {
@@ -1367,25 +1398,45 @@ final class FoilSheet {
         looseText = faceTextFrame.map { $0.offsetBy(dx: -held.x, dy: -held.y) }
         // The sheet lays flat as the draft closes: the vacancy is the impression's resting place.
         looseAt = dentPoint(config)
-        finalizeLoose()
+        // A piece still seating from an accepted Undo goes home first; any other loose piece lapses.
+        if undoAccepted { pressBack() } else { finalizeLoose() }
         // A morning this alarm is in stays open (with the chain it rang with) until finished or stopped.
         store.mutate { state in state.removeAlarm(config.id, now: Date()) }
         loose = config
         FoilHaptics.slip()
         Task { await AlarmScheduler.sync() }
+        undoAccepted = false
         looseTimer?.cancel()
+        let lifetime = looseLifetime
         looseTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(9))
+            try? await Task.sleep(for: lifetime)
             guard !Task.isCancelled else { return }
             self?.finalizeLoose()
         }
         close(after: 0)
     }
 
+    /// How long the loose piece lies there before the erase is final.
+    @ObservationIgnored var looseLifetime: Duration = .seconds(9)
+    /// Undo was pressed: the piece is seating and can no longer lapse.
+    private(set) var undoAccepted = false
+
+    /// Undo is pressed: accept it now, before the patch has travelled home, so the loose piece's
+    /// lapse cannot overtake the seating. False when there is nothing loose (or it is already seating).
+    @discardableResult
+    func acceptUndo() -> Bool {
+        guard loose != nil, !undoAccepted else { return false }
+        looseTimer?.cancel()
+        looseTimer = nil
+        undoAccepted = true
+        return true
+    }
+
     /// Press the loose impression back: Undo.
     func pressBack() {
         guard let config = loose else { return }
         looseTimer?.cancel()
+        undoAccepted = false
         loose = nil
         store.upsert(config)
         FoilHaptics.commit()
@@ -1394,7 +1445,7 @@ final class FoilSheet {
     }
 
     private func finalizeLoose() {
-        guard let config = loose else { return }
+        guard let config = loose, !undoAccepted else { return }
         loose = nil
         var photos = Set(config.missions.compactMap(\.photoID))
         if let p = config.photoID { photos.insert(p) }

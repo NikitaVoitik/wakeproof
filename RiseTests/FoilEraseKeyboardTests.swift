@@ -31,12 +31,15 @@ final class FoilEraseKeyboardTests: XCTestCase {
         // The block sits where it stood relative to the impression.
         XCTAssertEqual(g.textFrame.minX - g.contact.x, text.minX, accuracy: 0.001)
         XCTAssertEqual(g.textFrame.minY - g.contact.y, text.minY, accuracy: 0.001)
-        XCTAssertGreaterThanOrEqual(g.size.width, text.width)
+        // Wide enough for its longest line (round 5: the cut follows the lines, not the block).
+        XCTAssertGreaterThanOrEqual(g.size.width, (g.lines.map(\.width).max() ?? 0) + FoilPatchGeometry.margin.width * 2)
         // One piece: the impression, the block and the foil between them are all inside the cut.
         let outline = g.outline
         XCTAssertTrue(outline.contains(g.contact))
-        XCTAssertTrue(outline.contains(CGPoint(x: g.textFrame.midX, y: g.textFrame.midY)))
-        XCTAssertTrue(outline.contains(CGPoint(x: g.contact.x, y: (g.contact.y + g.textFrame.maxY) / 2)), "the bridge joins them")
+        for r in g.lineFrames { XCTAssertTrue(outline.contains(CGPoint(x: r.midX, y: r.midY))) }
+        // The shoulder joins them (round 5: flared from the skid, not a straight stalk).
+        let mid = g.shoulderSpine(0.5)!
+        XCTAssertTrue(outline.contains(CGPoint(x: mid.x + g.contact.x, y: mid.y + g.contact.y)), "the shoulder joins them")
     }
 
     func testSeatedThePatchsRulesAreExactlyTheSheetsTenMinuteRules() {

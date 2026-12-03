@@ -296,14 +296,26 @@ enum AlarmScheduler {
     /// the caller then clears `pendingMission` itself.
     static func completeMission(configID: UUID?, testID: UUID? = nil, morning: MorningKey? = nil, clearPending: Bool = true,
                                 escaped: Bool = false, touch: CGPoint? = nil, print: TouchPrint? = nil) async {
+        if clearPending { AlarmStore.shared.pendingMission = nil }
+        finish(configID: configID, testID: testID, morning: morning, escaped: escaped, touch: touch, print: print)
+        if configID != nil { await sync() }
+    }
+
+    /// Finishes a morning synchronously, at the instant it happens (the last target met, the check
+    /// answered, the stop held through): silences that morning's chain, withdraws its backups,
+    /// records it and persists the finish with the check it actually arms. Returns that receipt
+    /// (nil when nothing was finished: a test alarm, or a morning no longer open). The caller
+    /// syncs AlarmKit behind it.
+    @discardableResult
+    static func finish(configID: UUID?, testID: UUID? = nil, morning: MorningKey? = nil, escaped: Bool,
+                       touch: CGPoint? = nil, print: TouchPrint? = nil, contact: FinishContact? = nil,
+                       now: Date = Date()) -> FinishReceipt? {
         let store = AlarmStore.shared
-        let key = configID.flatMap { morning ?? store.boundMorning(for: $0) }
-        if clearPending { store.pendingMission = nil }
         guard let configID else {
             if let test = testID { cancelTestAlarm(id: test) }
-            return
+            return nil
         }
-        let now = Date()
+        let key = morning ?? store.boundMorning(for: configID)
         store.settle(now: now)
         // Only the ringing chain's own alarms are silenced (never another morning's).
         if let ringing = store.state.sessions[configID], !ringing.completed, key == nil || ringing.key(configID) == key {
@@ -314,12 +326,14 @@ enum AlarmScheduler {
             }
         }
         let photosBefore = store.state.photosInUse
+        var done = false
         store.mutate { state in
-            Self.complete(&state, configID: configID, morning: key, now: now, escaped: escaped, touch: touch, print: print)
+            done = Self.complete(&state, configID: configID, morning: key, now: now, escaped: escaped, touch: touch,
+                                 print: print, contact: contact)
         }
         // The morning's held reference photos go once nothing needs them any more.
         for p in photosBefore.subtracting(store.state.photosInUse) { PhotoStore.delete(p) }
-        await sync()
+        return done ? store.state.finish : nil
     }
 
     /// The pure part of finishing a morning (testable): records what happened on that morning
@@ -327,7 +341,7 @@ enum AlarmScheduler {
     /// restarted attempt alike) and releases the rest of that chain. Returns whether it acted.
     @discardableResult
     static func complete(_ state: inout PersistedState, configID: UUID, morning key: MorningKey? = nil, now: Date,
-                         escaped: Bool, touch: CGPoint? = nil, print: TouchPrint? = nil) -> Bool {
+                         escaped: Bool, touch: CGPoint? = nil, print: TouchPrint? = nil, contact: FinishContact? = nil) -> Bool {
         state.settle(now: now)
         // An open morning, or a promised check that has not rung yet (its stop cancels it).
         let target = key.map { state.morning($0, at: now) ?? state.pendingCheck($0, at: now) }
@@ -357,6 +371,11 @@ enum AlarmScheduler {
         check?.origin = morningAt
         check?.held = config
         check?.attempt = attempt
+        // The finish as it happened, with the check it actually arms (none when suppressed).
+        state.finish = FinishReceipt(morning: skey, label: config.displayLabel, at: now, escaped: escaped,
+                                     wasCheck: session.phase == .check, checkAt: check?.occurrence, ringAt: morningAt,
+                                     x: touch.map { Double($0.x) }, y: touch.map { Double($0.y) },
+                                     contact: escaped ? nil : contact, print: escaped ? nil : print)
 
         let finish = WakeMark(kind: escaped ? .emergency : .finished, at: now, attempt: attempt, print: escaped ? nil : print)
         switch session.phase {
@@ -389,10 +408,14 @@ enum AlarmScheduler {
             if escaped {
                 // An emergency during the check (or before it rings) cancels the occurrence and cuts
                 // its history at the stop. The check is marked as rung only if its time had come.
+                // The stop proves only that it was ringing by then.
                 if session.occurrence <= now {
-                    state.mark(configID: configID, morningAt: morningAt, WakeMark(kind: .checkRang, at: session.occurrence, attempt: attempt))
+                    state.mark(configID: configID, morningAt: morningAt,
+                               WakeMark(kind: .checkRang, at: session.occurrence, attempt: attempt, observedAt: now, evidence: .emergency))
                 }
-                state.mark(configID: configID, morningAt: morningAt, finish)
+                var stop = finish
+                stop.appointment = session.occurrence
+                state.mark(configID: configID, morningAt: morningAt, stop)
                 if let i = state.recordIndex(configID: configID, morningAt: morningAt) {
                     state.history[i].outcome = .escaped
                     state.history[i].check = nil

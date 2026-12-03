@@ -145,6 +145,32 @@ final class FoilStage {
         redraw()
     }
 
+    /// Lets go of the pinned point without disturbing the gesture in flight: only the pan constraint is
+    /// released (the pan carries on from where the pin held it and stays there); turn, pitch, scale,
+    /// roll and opening keep their targets and velocities, so a settle already under way reaches its
+    /// chosen endpoint instead of stopping at the intermediate pose it had reached.
+    func releasePin() {
+        guard pin != nil else { return }
+        pin = nil
+        springs[4].target = springs[4].value; springs[4].velocity = 0
+        springs[5].target = springs[5].value; springs[5].velocity = 0
+        start()
+    }
+
+    /// Advances the springs by `seconds` as the display link would (tests drive the settle with it).
+    func advance(_ seconds: Double, frame: Double = 1.0 / 60) {
+        var t = 0.0
+        while t < seconds {
+            for i in springs.indices {
+                for _ in 0..<2 { springs[i].step(frame / 2, response: response) }
+                if springs[i].settled { springs[i].snap() }
+            }
+            pose = pinned(read())
+            t += frame
+        }
+        tick &+= 1
+    }
+
     /// Lets the pose settle to `change`'s result with a damped spring.
     func settle(response: Double = 0.55, _ change: (inout FoilPose) -> Void) {
         var p = targetPose

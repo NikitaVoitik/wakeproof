@@ -100,7 +100,9 @@ static float faceDepth(float2 xy, float day, float z, float xs, constant FoilUni
             out = mix(out, tip, w);
         } else if (di == 0) {
             // The front face carries every dent's impression, even for other days.
-            out += -d.depth * 0.45 * exp(-r2 * 0.5) * (1.0 - 0.55 * d.shim) * (1.0 - 0.35 * e);
+            // Face-on only: opened, another day's alarm no longer dents today's face, so it does not
+            // drag the leaves between into that alarm's diagonal.
+            out += -d.depth * 0.45 * exp(-r2 * 0.5) * (1.0 - 0.55 * d.shim) * (1.0 - e);
         }
     }
     return out;
@@ -152,11 +154,23 @@ static Deformed deformSheet(float4 rest, float day, constant FoilUniforms &u, co
         int di = int(day + 0.5);
         float sep = 0.3 + 0.02 * u.gap * F;
         float zs[7];
+        float g[7];
         for (int k = 0; k < 7; k++) {
             zs[k] = k == di ? zFace : faceDepth(xy, float(k), -float(k) * u.gap * F, xs, u, dents);
+            // How far an impression gathers this day here (0: none). Only gathered days are kept in
+            // order; a day with no alarm at this point keeps its depth and is crossed in projection,
+            // so its lip never joins another alarm's tip. Smooth, so no lip jumps.
+            g[k] = k > 0 ? smoothstep(8.0, 24.0, zs[k] + float(k) * u.gap * F) : 1.0;
         }
-        for (int k = 5; k >= 1; k--) zs[k] = max(zs[k], zs[k + 1] + sep);
-        for (int k = 1; k < 7; k++) zs[k] = min(zs[k], zs[k - 1] - sep);
+        // Nearer gathered days hold the deeper ones behind them (a partly gathered Sunday pushes the
+        // weekdays behind it back for clearance rather than being pulled into their tip).
+        float nearZ = zs[0];
+        for (int k = 1; k < 7; k++) {
+            float alone = min(zs[k], zs[0] - sep * float(k));
+            zs[k] = mix(alone, min(zs[k], nearZ - sep), g[k]);
+            // A barely gathered day hardly constrains the ones behind it (no pull toward its far depth).
+            nearZ = min(nearZ, zs[k] + (1.0 - g[k]) * 200.0);
+        }
         zFace = mix(zFace, zs[min(di, 6)], min(e * 4.0, 1.0));
     }
     float zRest = e > 0.0 || u.fan != 1.0 ? faceDepth(xy, day, faceZ, 1.0, u, dents) : zFace;
@@ -246,13 +260,22 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     // The morning's opening in today's face: the evening print on the face behind shows through,
     // and the opening's rim is the waking face's own lip.
     float apertureLip = 0;
+    float daylight = 0;   // the last hairline of light between the lips as they close
     // Both of today's layers (its face and the night return folded behind it) are opened, so the
     // evening face's print is what shows through.
     if (u.aperture.w > 0.001 && in.day < 0.5) {
         float r = length(in.sheet - u.aperture.xy);
         float R = u.aperture.z * u.aperture.w;
         if (r < R) discard_fragment();
-        apertureLip = 1.0 - smoothstep(R, R + 7.0, r);
+        apertureLip = (1.0 - smoothstep(R, R + 7.0, r)) * step(0.05, R);
+    }
+    // A narrow opening is lit from beyond: a fine line of daylight along the meeting lips (on the
+    // waking lip and on the evening face it is pressed against), gone at contact.
+    if (u.aperture.w > 0.001 && in.day < 1.5) {
+        float r = length(in.sheet - u.aperture.xy);
+        float R = u.aperture.z * u.aperture.w;
+        float band = abs(r - R - 0.6);
+        daylight = (1.0 - smoothstep(0.25, 0.9, band)) * (1.0 - smoothstep(1.5, 10.0, R)) * step(0.05, R) * u.aperture.w;
     }
     // Registration: each stroke of the time is printed on the pleat it belongs to; every nearer
     // layer is cut through along that stroke, so face-on the numeral reads whole and, turned,
@@ -301,9 +324,9 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     if (in.face > 0.5) {
         // Analytic normal from the height field: smooth at any magnification.
         float e = 0.75 / max(u.zoom, 0.2);
-        float z0 = faceDepth(in.sheet, in.day, 0, xs, u, dents);
-        float zx = faceDepth(in.sheet + float2(e, 0), in.day, 0, xs, u, dents);
-        float zy = faceDepth(in.sheet + float2(0, e), in.day, 0, xs, u, dents);
+        float z0 = faceDepth(in.sheet, in.day, 0, squash(u), u, dents);
+        float zx = faceDepth(in.sheet + float2(e, 0), in.day, 0, squash(u), u, dents);
+        float zy = faceDepth(in.sheet + float2(0, e), in.day, 0, squash(u), u, dents);
         float3 local = normalize(float3(-(zx - z0) / e, -(zy - z0) / e, 1.0));
 
         // Graduations: minute ridges, buckling into whorls around each touch.
@@ -386,7 +409,8 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         // Topside: smoke-violet foil with dry bone graduations.
         float3 base = mix(float3(0.215, 0.180, 0.275), float3(0.060, 0.052, 0.082), u.night);
         float3 bone = mix(float3(0.86, 0.82, 0.74), float3(0.55, 0.52, 0.47), u.night);
-        float ao = 1.0 - 0.45 * smoothstep(0.1, 1.0, dentField);
+        // Opened, today's impression is a compression shadow, not a bore: shallower occlusion.
+        float ao = 1.0 - 0.45 * smoothstep(0.1, 1.0, dentField) * (in.day < 0.5 ? 1.0 - 0.6 * u.roll.z : 1.0);
         color = base * (0.35 + 0.85 * diff) * ao;
         color += float3(0.75, 0.70, 0.85) * spec * 0.35 * (1.0 - u.night * 0.7);
         color += float3(0.95, 0.88, 1.0) * graze * 0.5 * (1.0 - u.night * 0.6);
@@ -405,6 +429,11 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         color += float3(0.25, 0.32, 0.55) * spec * 0.4;
         color += float3(0.18, 0.24, 0.45) * graze * 0.6;
         color = mix(color, float3(0.10, 0.16, 0.34), clamp(dentField, 0.0, 1.0) * (0.4 + 0.6 * u.underside));
+        // Opened, wherever a face turns away the ruled underside shows: the same graduations, in
+        // carbon, so a turned wall reads as the back of the sheet rather than a black facet.
+        float opened = smoothstep(0.05, 0.4, u.roll.z) * (1.0 - step(0.5, u.underside));
+        color = mix(color, color + float3(0.10, 0.10, 0.16), opened);
+        color = mix(color, float3(0.34, 0.36, 0.50) * (0.6 + 0.4 * diff), clamp(ridges, 0.0, 1.0) * 0.45 * opened);
     }
     color *= depthFade;
     // The hinge's bends: today's is the one lit midnight bend, the deeper days' are its lips.
@@ -417,6 +446,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     color *= 1.0 - 0.22 * blind;
     // The opening's rim: a lit lip catching the low light on its inner edge.
     color = mix(color, color * 0.45 + float3(0.25, 0.22, 0.2) * apertureLip, apertureLip * 0.6);
+    color += float3(0.95, 0.86, 0.66) * daylight * 0.85;
     if (front && inkCover > 0) {
         // Ink keeps its value face-on whatever pleat holds it; it only dims as its face turns away.
         float3 bone = mix(float3(0.90, 0.86, 0.78), float3(0.60, 0.57, 0.51), u.night);

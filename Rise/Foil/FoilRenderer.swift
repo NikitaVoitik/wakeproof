@@ -227,7 +227,7 @@ enum FoilDeform {
                 let tip = -Double(d.depth) * (1 - 0.55 * shim) * (di == 0 ? 1 - 0.35 * e : 1) - Double(di) * 0.6
                 out += (tip - out) * w
             } else if di == 0 {
-                out += -Double(d.depth) * 0.45 * exp(-r2 * 0.5) * (1 - 0.55 * shim) * (1 - 0.35 * e)
+                out += -Double(d.depth) * 0.45 * exp(-r2 * 0.5) * (1 - 0.55 * shim) * (1 - e)
             }
         }
         return out
@@ -251,8 +251,15 @@ enum FoilDeform {
         let di = min(Int(day + 0.5), 6)
         let sep = 0.3 + 0.02 * gap * F
         var zs = (0..<7).map { k in k == di ? zFace : faceDepth(xy, day: Double(k), z: -Double(k) * gap * F, xs: squash(pose), dents: dents) }
-        for k in stride(from: 5, through: 1, by: -1) { zs[k] = max(zs[k], zs[k + 1] + sep) }
-        for k in 1..<7 { zs[k] = min(zs[k], zs[k - 1] - sep) }
+        // Only days an impression gathers here are kept in order (smoothly); the rest keep their depth.
+        func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
+        let g = (0..<7).map { k in k > 0 ? smooth(8, 24, zs[k] + Double(k) * gap * F) : 1 }
+        var nearZ = zs[0]
+        for k in 1..<7 {
+            let alone = min(zs[k], zs[0] - sep * Double(k))
+            zs[k] = alone + (min(zs[k], nearZ - sep) - alone) * g[k]
+            nearZ = min(nearZ, zs[k] + (1 - g[k]) * 200)
+        }
         return zFace + (zs[di] - zFace) * min(pose.roll * 4, 1)
     }
 

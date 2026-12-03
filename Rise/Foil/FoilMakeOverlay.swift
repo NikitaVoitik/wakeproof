@@ -38,7 +38,12 @@ struct FoilMakeOverlay: View {
                             // A simulator with a hardware keyboard raises no keys: stand the keyboard
                             // in at its real height so the capture shows the face reaching it.
                             try? await Task.sleep(for: .milliseconds(900))
-                            if keyboardTop == nil { debugKeyboard = true; keyboardTop = size.height - FoilKeyboardFaceLayout.debugKeyboardHeight }
+                            if keyboardTop == nil {
+                                debugKeyboard = true
+                                keyboardTop = size.height - FoilKeyboardFaceLayout.debugKeyboardHeight
+                                // The Emergency strip rides on the stand-in keys as on real ones.
+                                sheet.standInKeyboard = FoilKeyboardFaceLayout.debugKeyboardHeight
+                            }
                         }
                     }
                 }
@@ -222,7 +227,10 @@ struct FoilMakeOverlay: View {
         let room = FoilKeyboardFaceLayout.room
         // With the keyboard open the face carries its three lines down onto the keyboard-facing
         // section: the working text rides just above the keys, from a high or a low hold alike.
-        let kbFace = keyboardTop.map { FoilKeyboardFaceLayout(anchorY: a.y, keyboardTop: $0, safeTop: sheet.safeTop) }
+        // While a morning is outstanding its Emergency strip rides on the keys: the lines stand
+        // above the strip's actual top, not behind it.
+        let kbFace = keyboardTop.map { FoilKeyboardFaceLayout(anchorY: a.y, keyboardTop: $0, safeTop: sheet.safeTop,
+                                                              emergency: sheet.outstandingMorning != nil) }
         if let kbFace { edge = kbFace.textBottom; growsUp = true }
         return VStack(alignment: .leading, spacing: 3) {
             Text("\(dateText) · \(FoilText.time(draft.config.hour, draft.config.minute))")
@@ -885,17 +893,34 @@ struct FoilKeyboardFaceLayout: Equatable {
     static let debugKeyboardHeight: CGFloat = 336
     /// The height the date, the label and the full recurrence take, with their margins.
     static let room: CGFloat = 220
+    /// The Emergency strip's band riding on the keys while a morning is outstanding (as
+    /// `FoilSheetBody` lays it out): its top margin, the strip itself and its gap above the keys.
+    static let stripTopPad: CGFloat = 6
+    static let stripHeight: CGFloat = 46
+    static let stripKeyGap: CGFloat = 8
+    static let emergencyBand: CGFloat = stripTopPad + stripHeight + stripKeyGap
     var anchorY: CGFloat
     var keyboardTop: CGFloat
     var safeTop: CGFloat
+    /// What stands on the keys between them and the face: the Emergency strip's band, or nothing.
+    var reserved: CGFloat = 0
+
+    init(anchorY: CGFloat, keyboardTop: CGFloat, safeTop: CGFloat, emergency: Bool = false) {
+        self.anchorY = anchorY
+        self.keyboardTop = keyboardTop
+        self.safeTop = safeTop
+        self.reserved = emergency ? Self.emergencyBand : 0
+    }
 
     var bottom: CGFloat { keyboardTop }
+    /// The top of whatever rides on the keys (the strip's actual top), or the keys themselves.
+    var stripTop: CGFloat { keyboardTop - reserved }
     /// Where the face starts: the lip just under the held point, raised (never lowered) so the
-    /// lines always fit; never above the clock's header.
-    var top: CGFloat { max(min(anchorY + 34, keyboardTop - Self.room - 8), safeTop + 8) }
+    /// lines always fit above the strip; never above the clock's header.
+    var top: CGFloat { max(min(anchorY + 34, stripTop - Self.room - 8), safeTop + 8) }
     var height: CGFloat { max(bottom - top, 0) }
-    /// The last line's baseline area ends just above the keys.
-    var textBottom: CGFloat { keyboardTop - 8 }
+    /// The last line's baseline area ends just above the strip (or the keys).
+    var textBottom: CGFloat { stripTop - 8 }
     var textTop: CGFloat { textBottom - Self.room }
 }
 

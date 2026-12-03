@@ -19,9 +19,10 @@ final class FoilRound5ChainMissionTests: XCTestCase {
         // With plenty of room, three layers leave the rest as the distance between the faces.
         let slabs = FoilChainLayout.slabs(count: 3, active: 2, top: 150, bottom: 620, activeHeight: walk)
         XCTAssertEqual(slabs[2].height, walk, accuracy: 0.001)
-        let evening = FoilChainLayout.eveningEdge(stackBottom: slabs.last!.bottom, reserve: 96, limit: 680)
-        XCTAssertLessThan(evening, 680, "tonight's face comes up under the stack")
-        XCTAssertEqual(evening, slabs.last!.bottom + 96 + 10, accuracy: 0.001)
+        // Round 5: tonight's face rests at its limit; the room between is the ruled underside.
+        let evening = FoilChainLayout.eveningEdge(limit: 680)
+        XCTAssertEqual(evening, 680)
+        XCTAssertFalse(FoilChainLayout.underside(from: slabs.last!.bottom, to: evening, minutes: 480).isEmpty)
         // With too little room it never takes more than there is.
         let tight = FoilChainLayout.slabs(count: 4, active: 0, top: 150, bottom: 300, activeHeight: photo)
         XCTAssertLessThanOrEqual(tight[0].height, 300 - 150 - 3 * (FoilChainLayout.lip - FoilChainLayout.overlap) + 0.001)

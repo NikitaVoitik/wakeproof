@@ -15,10 +15,17 @@ struct PersistedState: Codable {
     /// still open, silently, each with its own chain and target, until it is finished or stopped.
     /// A later ring of the same alarm never evicts one.
     var unfinished: [UUID: [WakeSession]] = [:]
+    /// The morning the person last opened (from an alarm, Resume, the crease or capture), with its
+    /// attempt: kept through Week, backgrounding and relaunch, so every entry returns to it while
+    /// it is open.
+    var selected: MorningKey?
+    /// The latest finish, persisted at the instant its last target was met (its time, input and
+    /// the check it actually armed), so a kill during the release reopens that same finale.
+    var finish: FinishReceipt?
 
     init() {}
 
-    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history, unfinished }
+    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history, unfinished, selected, finish }
 
     /// Every field optional, so state saved by an older build still loads.
     init(from decoder: Decoder) throws {
@@ -34,6 +41,8 @@ struct PersistedState: Codable {
             // Older builds kept one per alarm.
             unfinished = single.mapValues { [$0] }
         }
+        selected = try? c.decodeIfPresent(MorningKey.self, forKey: .selected)
+        finish = try? c.decodeIfPresent(FinishReceipt.self, forKey: .finish)
     }
 
     func config(_ id: UUID) -> AlarmConfig? { configs.first { $0.id == id } }
@@ -107,11 +116,20 @@ struct PersistedState: Codable {
         if let key {
             candidates = morning(key, at: now).map { [(key.configID, $0)] } ?? []
         } else if let configID {
-            candidates = mornings(for: configID, at: now).map { (configID, $0) }
+            candidates = Self.selectedFirst(mornings(for: configID, at: now).map { (configID, $0) }, selected)
         } else {
-            candidates = openMornings(at: now)
+            // Foreground entry returns to the morning last opened while it is still open.
+            candidates = Self.selectedFirst(openMornings(at: now), selected)
         }
-        guard let (id, s) = candidates.first else { return nil }
+        guard let (id, s) = candidates.first else {
+            // Nothing open: a finish that was killed during its release reopens its own finale
+            // (its time, contact and the check it actually armed), until it is seen.
+            if key == nil, configID == nil, let f = finish, f.restorable(at: now) {
+                let steps = (sessions[f.morning.configID]?.held ?? config(f.morning.configID))?.missionSteps ?? []
+                return PendingMission(configID: f.morning.configID, steps: steps, startAt: steps.count, morning: f.morning, finish: f)
+            }
+            return nil
+        }
         if s.acceptsConfirmation(at: now) {
             return PendingMission(configID: id, steps: [], isCheck: true, morning: s.key(id))
         }
@@ -120,6 +138,14 @@ struct PersistedState: Codable {
         // A last layer committed before its release finished resumes as finished (startAt == count).
         return PendingMission(configID: id, steps: steps, startAt: min(s.progress?.solved ?? 0, steps.count),
                               morning: s.key(id))
+    }
+
+    /// The selected morning first (when it is still among them), the rest in their own order.
+    static func selectedFirst(_ list: [(id: UUID, session: WakeSession)], _ selected: MorningKey?) -> [(id: UUID, session: WakeSession)] {
+        guard let selected, let i = list.firstIndex(where: { $0.id == selected.configID && $0.session.key($0.id) == selected }) else { return list }
+        var out = list
+        out.insert(out.remove(at: i), at: 0)
+        return out
     }
 
     /// Reference photos something still needs: every alarm's, and every open morning's (its chain
@@ -170,7 +196,10 @@ struct PersistedState: Codable {
             if s.checkLapsed(at: now) {
                 recordCheck(configID: id, morningAt: s.recordMorning, attempt: s.attempt, .missed, checkAt: s.occurrence, at: s.confirmBy)
                 if let c = config(id) ?? s.held {
-                    sessions[id] = WakePlanner.restartAfterMissedCheck(s, config: c)
+                    let restarted = WakePlanner.restartAfterMissedCheck(s, config: c)
+                    sessions[id] = restarted
+                    // The selection follows its morning into the restarted attempt.
+                    if selected == s.key(id) { selected = restarted.key(id) }
                 } else {
                     sessions[id]?.completed = true
                 }
@@ -269,10 +298,14 @@ struct PersistedState: Codable {
         history[index].check = result
         guard let checkAt, let at else { return }
         var marks = history[index].marks ?? []
-        // An answer proves the check was ringing; an elapsed window proves only the miss (whether
-        // the check's alarm was delivered is not known), so no ring is recorded for it.
-        if result == .passed { marks.append(WakeMark(kind: .checkRang, at: checkAt, attempt: attempt)) }
-        marks.append(WakeMark(kind: result == .passed ? .checkPassed : .checkMissed, at: at, attempt: attempt))
+        // An answer in Rise proves the check was ringing by the answer, not when it began: the
+        // appointment stays open and the answer is placed at its own time. An elapsed window
+        // proves only the miss (whether the check's alarm was delivered is not known), so no ring
+        // is recorded for it.
+        if result == .passed {
+            marks.append(WakeMark(kind: .checkRang, at: checkAt, attempt: attempt, observedAt: at, evidence: .confirmed))
+        }
+        marks.append(WakeMark(kind: result == .passed ? .checkPassed : .checkMissed, at: at, attempt: attempt, appointment: checkAt))
         history[index].marks = marks
     }
 
@@ -357,8 +390,18 @@ final class AlarmStore {
     }
 
     /// The morning the person last opened (from an alarm, Resume, the crease or capture): it keeps
-    /// the reserved lower strip, the crease and Resume while the week is in view, until it closes.
-    var selectedMorning: MorningKey?
+    /// the reserved lower strip, the crease and Resume while the week is in view, and foreground
+    /// entry returns to it, until it closes. Persisted (Week, backgrounding and relaunch keep it).
+    var selectedMorning: MorningKey? {
+        get { state.selected }
+        set { if newValue != state.selected { mutate { $0.selected = newValue } } }
+    }
+
+    /// The finale has been seen: a later launch does not reopen it.
+    func finaleSeen() {
+        guard let f = state.finish, !f.seen else { return }
+        mutate { $0.finish?.seen = true }
+    }
 
     /// The morning an action on `id` belongs to: the one on screen, else the alarm's open morning.
     func boundMorning(for id: UUID, now: Date = Date()) -> MorningKey? {
@@ -509,6 +552,46 @@ final class AlarmStore {
     }
 }
 
+/// A morning's finish, persisted at the instant it happened (the last target met, the check
+/// answered, the emergency stop held through): when, with what contact, and the check it actually
+/// armed. The finale reads this rather than recomputing it, so a kill during the release, or a
+/// reopening minutes later, shows the same finish and the same check.
+struct FinishReceipt: Codable, Equatable, Sendable {
+    var morning: MorningKey
+    var label: String
+    var at: Date
+    var escaped: Bool
+    var wasCheck: Bool
+    /// The wake-up check this finish armed. nil: none (off, an escape, a check answered), or
+    /// suppressed because another morning of the same alarm is ringing or owes its own check.
+    var checkAt: Date?
+    /// The morning's first ring.
+    var ringAt: Date
+    /// The finishing contact, as measured: normalized position, and radius and slip in points.
+    var x: Double?
+    var y: Double?
+    var contact: FinishContact?
+    var print: TouchPrint?
+    /// The finale was shown to the end (or dismissed): nothing to reopen.
+    var seen = false
+
+    /// How long a finish killed during its release still reopens as its finale.
+    static let restoreWindow: TimeInterval = 15 * 60
+
+    /// Reopened as the finale: not yet seen, recent, and its check (if any) still to come. A check
+    /// already ringing or lapsed takes over through its own morning instead.
+    func restorable(at now: Date) -> Bool {
+        !seen && now >= at && now < at.addingTimeInterval(Self.restoreWindow) && checkAt.map { now < $0 } ?? true
+    }
+}
+
+/// A waking contact's size and slip on the glass (points).
+struct FinishContact: Codable, Equatable, Sendable {
+    var radius: Double
+    var dx: Double
+    var dy: Double
+}
+
 struct PendingMission: Identifiable, Equatable {
     let id = UUID()
     /// nil for the "test alarm".
@@ -526,6 +609,8 @@ struct PendingMission: Identifiable, Equatable {
     /// The occurrence and attempt this screen belongs to: progress, completion and the
     /// emergency stop act on it and nothing else.
     var morning: MorningKey? = nil
+    /// Reopening a finish killed during its release: its own finale, from what was persisted.
+    var finish: FinishReceipt? = nil
 
     var mission: MissionKind { steps.first?.kind ?? .none }
 

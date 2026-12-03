@@ -103,6 +103,98 @@ final class FoilRound5GestureTests: XCTestCase {
         XCTAssertFalse(s.plantedRoll)
     }
 
+    // MARK: Round 5 #6 the planted roll finishes after the thumb lifts
+
+    /// Roll with a planted thumb, lift the roller (a settle begins), then lift the thumb `frames` in.
+    private func rollThenLift(to dx: CGFloat, thumbAfter frames: Int) -> FoilSheet {
+        let (s, _) = sheet()
+        let thumb = Finger(), roller = Finger()
+        s.handle(touch(thumb, .began, thumbAt, 0))
+        s.handle(touch(roller, .began, edgeAt, 0.05))
+        s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - dx, y: edgeAt.y), 0.2))
+        s.handle(touch(roller, .ended, CGPoint(x: edgeAt.x - dx, y: edgeAt.y), 0.3))
+        s.stage.advance(Double(frames) / 60)
+        s.handle(touch(thumb, .ended, thumbAt, 0.3 + Double(frames) / 60))
+        return s
+    }
+
+    func testThumbUpAFewFramesIntoAFaceOnSettleStillReachesFaceOn() {
+        let s = rollThenLift(to: 60, thumbAfter: 4)
+        XCTAssertEqual(s.mode, .face)
+        XCTAssertNil(s.stage.pin)
+        // Mid-settle the pose is still part rolled…
+        XCTAssertGreaterThan(s.stage.pose.roll + s.stage.pose.open + abs(s.stage.pose.turn), 0.01)
+        // …but every target is still face-on: the thumb only let the pan go.
+        let t = s.stage.targetPose
+        XCTAssertEqual(t.turn, 0); XCTAssertEqual(t.pitch, 0); XCTAssertEqual(t.scale, 1)
+        XCTAssertEqual(t.roll, 0); XCTAssertEqual(t.open, 0); XCTAssertEqual(t.pan, .zero)
+        s.stage.advance(4)
+        XCTAssertEqual(s.stage.pose.roll, 0, accuracy: 0.002)
+        XCTAssertEqual(s.stage.pose.open, 0, accuracy: 0.002)
+        XCTAssertEqual(s.stage.pose.turn, 0, accuracy: 0.002)
+        XCTAssertEqual(s.stage.pose.scale, 1, accuracy: 0.002)
+    }
+
+    func testThumbUpAFewFramesIntoAnEdgeSettleStillReachesTheEdge() {
+        let s = rollThenLift(to: 260, thumbAfter: 3)
+        XCTAssertEqual(s.mode, .edge)
+        XCTAssertNil(s.stage.pin)
+        let edge = FoilSheet.rollPose(1)
+        let t = s.stage.targetPose
+        XCTAssertEqual(t.turn, edge.turn, accuracy: 1e-9)
+        XCTAssertEqual(t.pitch, edge.pitch, accuracy: 1e-9)
+        XCTAssertEqual(t.scale, edge.scale, accuracy: 1e-9)
+        XCTAssertEqual(t.open, edge.open, accuracy: 1e-9)
+        s.stage.advance(4)
+        XCTAssertEqual(s.stage.pose.open, edge.open, accuracy: 0.002, "the week is not stranded half open")
+        XCTAssertEqual(s.stage.pose.turn, edge.turn, accuracy: 0.002)
+        // The pan the pin left stays put rather than snapping back.
+        XCTAssertEqual(s.stage.targetPose.pan, s.stage.pose.pan)
+    }
+
+    func testTheThumbKeepsTheMaterialPointItFirstTouchedOnceTheRollHasMoved() async throws {
+        let (s, _) = sheet()
+        let thumb = Finger(), roller = Finger()
+        s.handle(touch(thumb, .began, thumbAt, 0))
+        s.handle(touch(roller, .began, edgeAt, 0.05))
+        let first = try XCTUnwrap(s.stage.pin)
+        // The roll moves the sheet before the GPU pick can land.
+        s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 120, y: edgeAt.y), 0.06))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(s.stage.pin?.material, first.material, "the late pick does not swap the held point")
+    }
+
+    // MARK: Round 5 #4 the meeting
+
+    func testALateNightNextImpressionKeepsRoomBelowItForTheCheckLine() {
+        for minute in stride(from: 0.0, through: 1439, by: 30) {
+            let next = FoilHeldImpression(x: 0.5, minute: minute, radius: 24, skid: .zero)
+            let y = FoilMissionView.framedPoint(next, layout: layout).y
+            XCTAssertLessThanOrEqual(y + FoilMissionView.checkRoom(radius: 24), layout.size.height + 0.5, "minute \(minute)")
+        }
+        // Daytime framing is unchanged: the impression comes to the framing line.
+        let mid = FoilHeldImpression(x: 0.5, minute: 9 * 60, radius: 20, skid: .zero)
+        XCTAssertEqual(FoilMissionView.framedPoint(mid, layout: layout).y, layout.size.height * FoilPrintState.framedAt, accuracy: 0.5)
+    }
+
+    func testWalkShakeAndScanFinishHandsFreeAndClearEarlierTouches() {
+        XCTAssertTrue(FoilMissionView.finishesHandsFree(.walk, escaped: false))
+        XCTAssertTrue(FoilMissionView.finishesHandsFree(.shake, escaped: false))
+        XCTAssertTrue(FoilMissionView.finishesHandsFree(.scan, escaped: false))
+        XCTAssertFalse(FoilMissionView.finishesHandsFree(MissionKind.none, escaped: false), "Hold is solved by a finger")
+        XCTAssertFalse(FoilMissionView.finishesHandsFree(.math, escaped: false))
+        XCTAssertFalse(FoilMissionView.finishesHandsFree(nil, escaped: false), "the check is a touch")
+        XCTAssertFalse(FoilMissionView.finishesHandsFree(.walk, escaped: true))
+    }
+
+    func testTheSolvingFingerIsMeasuredWhileItIsStillDown() {
+        // A Hold finishing under a finger that has not lifted: the samples so far already measure it.
+        let down: [(CGPoint, CGFloat)] = [(CGPoint(x: 200, y: 400), 18), (CGPoint(x: 196, y: 404), 20)]
+        let m = FoilWakingContact.measured(down)
+        XCTAssertEqual(m?.radius ?? 0, 19, accuracy: 0.001)
+        XCTAssertEqual(m?.skid, CGVector(dx: -4, dy: 4))
+    }
+
     // MARK: #13 a Nap seals only on a fresh press
 
     func testTheNapReleaseTable() {
@@ -221,5 +313,61 @@ final class FoilRound5GestureTests: XCTestCase {
         s.touchedDay = 3
         s.splayFinger = nil
         XCTAssertNotEqual(s.touchedTip(a), tip, "another date's tip is another place")
+    }
+
+    // MARK: Round 5 #7 the inscription and the page follow the occurrence picked
+
+    func testScrubbingToThe257thOccurrenceTurnsToThePageHoldingItsOwnDent() {
+        let defaults = UserDefaults(suiteName: "FoilRound5GestureTests-\(UUID().uuidString)")!
+        let store = AlarmStore(defaults: defaults)
+        for i in 0..<260 {
+            var c = AlarmConfig()
+            c.hour = i / 60; c.minute = i % 60; c.label = "N\(i)"
+            c.weekdays = Set(Weekday.allCases)
+            store.upsert(c)
+        }
+        let s = FoilSheet(store: store)
+        s.stage.resize(layout.size)
+        XCTAssertGreaterThan(s.pages.count, 1)
+        s.scrubDay = 0
+        s.scrubIndex = 256
+        let picked = try! XCTUnwrap(s.featured?.config)
+        let k = s.ordinal(picked, day: 0)
+        XCTAssertEqual(k, 256)
+        let page = s.pages[s.currentPage]
+        XCTAssertTrue(page.contains { $0.day == 0 && $0.range.contains(256) }, "the page in view presses the 257th")
+        let firstWithDay = s.pages.firstIndex { $0.contains { $0.day == 0 && !$0.range.isEmpty } }
+        XCTAssertNotEqual(s.currentPage, firstWithDay, "not merely the first page holding its date")
+    }
+
+    func testOpenedSplayMeasuresProximityToTheDeformedTipsAndNamesThePickedDate() {
+        let defaults = UserDefaults(suiteName: "FoilRound5GestureTests-\(UUID().uuidString)")!
+        let store = AlarmStore(defaults: defaults)
+        for (i, label) in ["First train", "Bins out"].enumerated() {
+            var c = AlarmConfig()
+            c.hour = 6; c.minute = 43; c.label = label
+            c.weekdays = Set(Weekday.allCases)
+            c.touchPrint = TouchPrint(samples: [.init(x: 0.42 + Double(i) * 0.03, y: 0.4, radius: 20, t: 0)])
+            store.upsert(c)
+        }
+        let s = FoilSheet(store: store)
+        s.stage.resize(layout.size)
+        s.pressIdents()
+        s.freezeRoll(1)
+        let a = store.configs[0]
+        s.touchedID = a.id
+        s.touchedDay = 4
+        let deformed = s.deformedTip(a, day: 4)
+        let flat = s.stage.screen(s.occurrencePoint(a, day: 4))
+        let gap = hypot(deformed.x - flat.x, deformed.y - flat.y)
+        XCTAssertGreaterThan(gap, 5, "opened, the drawn tip is not where the flat sheet's point is")
+        // A finger 86 pt beyond the drawn tip, on the side away from the flat point: near the tips as
+        // drawn (they fan), though more than 90 pt from where the undeformed sheet would put them.
+        let away = CGVector(dx: (deformed.x - flat.x) / gap, dy: (deformed.y - flat.y) / gap)
+        s.splayFinger = CGPoint(x: deformed.x + away.dx * 86, y: deformed.y + away.dy * 86)
+        XCTAssertGreaterThan(hypot(s.splayFinger!.x - flat.x, s.splayFinger!.y - flat.y), 90)
+        XCTAssertFalse(s.splayOffsets().isEmpty, "a finger near the drawn tips fans them")
+        XCTAssertTrue(s.splayOffsets().keys.allSatisfy { $0.day == 4 }, "only the picked date's tips fan")
+        XCTAssertEqual(s.pickedDay(a), 4, "the readout names the date picked")
     }
 }

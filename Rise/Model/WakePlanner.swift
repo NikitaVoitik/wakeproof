@@ -221,6 +221,10 @@ enum RingEvidence: String, Codable, Sendable {
     case stopped
     /// The alarm's own Mission button.
     case opened
+    /// Answered in Rise ("I'm up" during the check's window).
+    case confirmed
+    /// The emergency stop held through in Rise.
+    case emergency
 }
 
 /// Pure scheduling logic, kept free of AlarmKit so it can be unit-tested.

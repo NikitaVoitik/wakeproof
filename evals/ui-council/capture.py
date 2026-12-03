@@ -304,6 +304,10 @@ FOIL_SCENES = [
     ("foil-label", "Making: typing the label with the keyboard open", lambda: foil_state(), {"RiseScene": "foil-label"}, [], 2.6, "dark"),
     ("foil-label-high", "Making: typing the label from a high hold, the face carried down to the keyboard", lambda: foil_state(), {"RiseScene": "foil-label-high"}, [], 2.6, "dark"),
     ("foil-label-low", "Making: typing the label from a low hold the keyboard covers, the face still full height", lambda: foil_state(), {"RiseScene": "foil-label-low"}, [], 2.6, "dark"),
+    ("foil-label-morning-high", "Making while a morning is outstanding, high hold: the lines stand above the Emergency strip riding on the keys",
+     foil_ringing, {"RiseScene": "foil-label-high"}, [], 2.6, "dark"),
+    ("foil-label-morning-low", "Making while a morning is outstanding, low hold: the lines stand above the Emergency strip riding on the keys",
+     foil_ringing, {"RiseScene": "foil-label-low"}, [], 2.6, "dark"),
     ("foil-chain", "Inside the contact: mission chain", lambda: foil_state(), {"RiseScene": "foil-chain"}, [], 2.2, "dark"),
     ("foil-sample", "Plate sample demonstrating", lambda: foil_state(), {"RiseScene": "foil-sample"}, [], 2.2, "dark"),
     ("foil-insert", "Inside the contact: an impression carried to its insertion point", lambda: foil_state(), {"RiseScene": "foil-insert"}, [], 2.4, "dark"),
@@ -352,8 +356,10 @@ FOIL_SCENES = [
      lambda: foil_mission("scan"), {"RiseScene": "mission", "RiseFakeCamera": True, "RiseHeld": True, "RiseScanSymbol": "bars"}, [], 2.4, "dark"),
     ("foil-meet", "Finishing: the two surfaces meet (lips touching, the beat)", foil_ringing, {"RiseScene": "finale", "RiseHeld": True}, [], 2.0, "dark"),
     ("foil-meet-closing", "Finishing: the last release, the gap closing (0.15 s after it)", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.15}, [], 2.0, "dark"),
+    ("foil-meet-hairline", "Finishing: the final layer withdrawing (0.33 s after the last release), the last hairline of daylight between the two lips", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.33}, [], 2.0, "dark"),
     ("foil-meet-gap", "Mid-morning: one of three layers solved, the opposing faces and the gap still open", lambda: foil_ringing_chain(1), {"RiseScene": "mission", "RiseChainStep": 1}, [], 2.2, "dark"),
     ("foil-meet-contact", "Finishing: the faces in contact (0.9 s after the last release), the centre clear of text", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.9}, [], 2.0, "dark"),
+    ("foil-meet-late-night", "After the beat with the next impression late at night: room kept below it for Check at", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6, "RiseNextMinute": 1405}, [], 2.0, "dark"),
     ("foil-meet-due-soon", "After the beat with another alarm due inside the next minute: that impression framed, with its own radius and skid", foil_ringing_due_soon, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6}, [], 2.0, "dark"),
     ("foil-meet-handsfree", "A hands-free finish at the instant of contact: the withdrawing layer closes the gap, last night's slip on the lit lip", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.9, "RiseHandsFree": 1}, [], 2.0, "dark"),
     ("foil-meet-after", "After the beat: today's deformation removed, the next impression held", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6}, [], 2.0, "dark"),
@@ -407,7 +413,7 @@ class Device:
 
 
 def base_values(scene_state, extra):
-    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False, "RiseHideLabels": False, "RiseScanSymbol": "", "RiseSeat": -1.0, "RiseHandsFree": -1.0, "RiseBeat": -1.0, "RiseRoll": -1.0,
+    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False, "RiseHideLabels": False, "RiseScanSymbol": "", "RiseSeat": -1.0, "RiseHandsFree": -1.0, "RiseBeat": -1.0, "RiseRoll": -1.0, "RiseNextMinute": -1.0,
               **HEALTHY, "rise.state.v1": json.dumps(scene_state).encode()}
     values.update(extra)
     return values

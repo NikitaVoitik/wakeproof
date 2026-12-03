@@ -63,12 +63,14 @@ struct FoilChainView: View {
     private var plateTop: CGFloat { size.height - sheet.safeBottom - sheet.reservedBottom - 214 }
     private var top: CGFloat { contact.y + (gapTop - contact.y) * opened }
     private var bottom: CGFloat { contact.y + (restBottom - contact.y) * opened }
-    /// Tonight's face at rest: right under the layers (and the return fold's room). The space the
-    /// layers do not need is shown as the measured distance between the two faces, not a form.
-    private var restBottom: CGFloat {
-        let rest = FoilChainLayout.slabs(count: steps.count, active: activeIndex, top: gapTop, bottom: gapBottom - Self.foldReserve,
-                                         insertion: insertion, looking: looking != nil, activeHeight: activeHeight)
-        return FoilChainLayout.eveningEdge(stackBottom: rest.last?.bottom ?? gapTop + 40, reserve: Self.foldReserve, limit: gapBottom)
+    /// Tonight's face at rest: just above the tooling plate. The room the layers do not need is the
+    /// last layer's exposed, ruled underside reaching back to tonight, not a blank band.
+    private var restBottom: CGFloat { FoilChainLayout.eveningEdge(limit: gapBottom) }
+
+    /// Minutes from tonight (now, as it is set) back to the waking face.
+    private var nightMinutes: Int {
+        guard let c = sheet.draft?.config else { return 0 }
+        return FoilChainLayout.nightMinutes(hour: c.hour, minute: c.minute, now: Date())
     }
     /// The stop the turned layer shows (the one under the finger while it is dragged sideways).
     private var activeStop: Int {
@@ -99,6 +101,7 @@ struct FoilChainView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             faces
+            underside
             crease
             layers
             insertionPoint
@@ -202,6 +205,9 @@ struct FoilChainView: View {
         }
     }
 
+    /// "Close the contact", where the crease must not cross it either.
+    private var closeButton: CGRect { CGRect(x: size.width - 180, y: sheet.safeTop - 6, width: 176, height: 44) }
+
     /// The faces' inscriptions, where the crease must not cross them.
     private var inscriptionRects: [CGRect] {
         let wakingLeft = creaseX(top) > size.width / 2
@@ -218,8 +224,10 @@ struct FoilChainView: View {
         // caption crosses it so no stroke runs through words.
         // Deep into both faces (the waking face up past its inscription's band, tonight's face down
         // through its own), broken only where it would cross words.
-        let y0 = top - 84, y1 = bottom + 60
-        let runs = FoilChainLayout.creaseRuns(from: y0, to: y1, avoidingAll: [foldGeometry.caption.insetBy(dx: -8, dy: -6)] + inscriptionRects) { creaseX($0) }
+        // On through tonight's face to the tooling plate's edge, where it leaves its nick.
+        let y0 = top - 84, y1 = plateTop
+        let runs = FoilChainLayout.creaseRuns(from: y0, to: y1, avoidingAll: [foldGeometry.caption.insetBy(dx: -8, dy: -6), undersideCaption, closeButton] + inscriptionRects) { creaseX($0) }
+        let nx = creaseX(plateTop)
         return ZStack {
             Path { p in
                 for r in runs {
@@ -235,8 +243,74 @@ struct FoilChainView: View {
                 }
             }
             .stroke(FoilInk.bone.opacity(0.55), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+            // The crease's nick in the plate's upper edge.
+            Path { p in
+                p.move(to: CGPoint(x: nx - 6, y: plateTop))
+                p.addLine(to: CGPoint(x: nx, y: plateTop + 4))
+                p.addLine(to: CGPoint(x: nx + 6, y: plateTop))
+            }
+            .stroke(FoilInk.bone.opacity(0.6), lineWidth: 1)
         }
         .opacity(Double(min(opened * 1.6, 1)))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// Where the underside's caption sits: on tonight's side of the exposed underside, at the margin.
+    private var undersideCaption: CGRect {
+        let exit = slabs.last?.bottom ?? top
+        let eveningLeft = creaseX(bottom) > size.width / 2
+        let w: CGFloat = 170
+        return CGRect(x: eveningLeft ? 24 : size.width - 24 - w, y: max(bottom - 34, exit + 4), width: w, height: 18)
+    }
+
+    /// The last layer's exposed underside between its edge and tonight's face: the foil's own ten-
+    /// minute rules, one for each ten minutes back to tonight, receding toward tonight, each hour's
+    /// rule a little stronger. The crease crosses every one of them on its way to the plate.
+    private var underside: some View {
+        let exit = slabs.last?.bottom ?? top
+        let rules = FoilChainLayout.underside(from: exit, to: bottom, minutes: nightMinutes)
+        let avoid = [foldGeometry.caption.insetBy(dx: -8, dy: -4), foldGeometry.curl.insetBy(dx: -4, dy: -4), undersideCaption.insetBy(dx: -6, dy: -3)]
+        let eveningLeft = creaseX(bottom) > size.width / 2
+        return ZStack(alignment: .topLeading) {
+            // The underside itself: the last layer's foil seen from below, lit at its edge and
+            // receding into the dark toward tonight.
+            LinearGradient(colors: [Color(red: 0.17, green: 0.14, blue: 0.22), FoilInk.night.opacity(0)], startPoint: .top, endPoint: .bottom)
+                .frame(width: size.width - 24, height: max(bottom - exit, 0))
+                .position(x: size.width / 2, y: (exit + bottom) / 2)
+            Canvas { g, _ in
+                for r in rules {
+                    // Broken around the words and the fold, and dipping where the crease folds it.
+                    var spans: [ClosedRange<CGFloat>] = [22...(size.width - 22)]
+                    for a in avoid where (a.minY...a.maxY).contains(r.y) {
+                        spans = spans.flatMap { s -> [ClosedRange<CGFloat>] in
+                            let lo = max(a.minX, s.lowerBound), hi = min(a.maxX, s.upperBound)
+                            guard lo < hi else { return [s] }
+                            return [s.lowerBound...lo, hi...s.upperBound].filter { $0.upperBound - $0.lowerBound > 2 }
+                        }
+                    }
+                    let cx = creaseX(r.y)
+                    for sp in spans {
+                        var p = Path()
+                        var x = sp.lowerBound
+                        p.move(to: CGPoint(x: x, y: r.y))
+                        while x < sp.upperBound {
+                            x = min(x + 4, sp.upperBound)
+                            let u = (x - cx) / 10
+                            p.addLine(to: CGPoint(x: x, y: r.y + 1.6 * exp(-u * u)))
+                        }
+                        g.stroke(p, with: .color(FoilInk.bone.opacity(r.hour ? 0.3 : 0.12)), lineWidth: r.hour ? 0.9 : 0.6)
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            Text(FoilChainLayout.nightLabel(nightMinutes))
+                .font(.foil(10)).engraved(FoilInk.boneFaint).fixedSize()
+                .frame(width: undersideCaption.width, alignment: eveningLeft ? .leading : .trailing)
+                .position(x: undersideCaption.midX, y: undersideCaption.midY)
+                .opacity(textIn && bottom - exit > 60 ? 1 : 0)
+        }
+        .opacity(Double(opened))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -344,17 +418,23 @@ struct FoilChainView: View {
         .accessibilityAction(named: "Lift clear") { remove(i) }
     }
 
-    /// The layer in use, turned toward the reader: its name and setting along the top, its opening
-    /// (what it will ask, or the camera and scanner looking out) and its three labelled stops.
+    /// The layer in use, turned toward the reader: its name and setting engraved along the top, what
+    /// it will ask pressed into the face itself from lip to lip (no inset, no form), and its three
+    /// stops cut into its lower edge. Only a camera or scanner gets an aperture: a real hole
+    /// through the layer, looking out.
     private func activeLayer(_ step: MissionStep, index i: Int, live: MissionStep, demonstrating: Bool, height h: CGFloat) -> some View {
         let open = looking == i
         let lipX = creaseX(slabs.indices.contains(i) ? slabs[i].top + h / 2 : contact.y)
+        let chosen = FoilStop.index(live.difficulty)
+        let aperture = open || FoilChainLayout.hasAperture(step.kind)
         return ZStack(alignment: .topLeading) {
-            FoilFaceShape(creaseX: lipX - 12)
+            FoilFaceShape(creaseX: lipX - 12, chosen: open ? nil : chosen)
                 .fill(LinearGradient(colors: [Color(red: 0.36, green: 0.31, blue: 0.44), Color(red: 0.22, green: 0.18, blue: 0.29)],
                                      startPoint: .top, endPoint: .bottom))
-                .overlay(FoilFaceShape(creaseX: lipX - 12)
+                .overlay(FoilFaceShape(creaseX: lipX - 12, chosen: open ? nil : chosen)
                     .stroke(LinearGradient(colors: [FoilInk.bone.opacity(0.6), .black.opacity(0.8)], startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                // The chosen stop's notch is cut through: its walls catch the light.
+                .overlay(FoilStopCut(chosen: open ? nil : chosen).stroke(FoilInk.amber.opacity(0.9), lineWidth: 1.4))
                 .shadow(color: .black.opacity(0.9), radius: 10, y: 8)
                 .frame(width: size.width - 24, height: h)
                 .offset(x: 12)
@@ -367,25 +447,39 @@ struct FoilChainView: View {
                         .contentTransition(.numericText())
                         .lineLimit(1).minimumScaleFactor(0.7)
                 }
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6).fill(FoilInk.night.opacity(0.92))
-                    opening(step, live: live, index: i, demonstrating: demonstrating)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipShape(.rect(cornerRadius: 6))
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.3)], startPoint: .top, endPoint: .bottom), lineWidth: 1.2)
-                        .allowsHitTesting(false)
+                .padding(.horizontal, 14)
+                Group {
+                    if aperture {
+                        // A real aperture through the layer: the dark beyond it, its cut walls lit
+                        // below and shadowed above.
+                        ZStack {
+                            Rectangle().fill(FoilInk.night)
+                            opening(step, live: live, index: i, demonstrating: demonstrating)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .clipShape(.rect(cornerRadius: 3))
+                            RoundedRectangle(cornerRadius: 3)
+                                .strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.35)], startPoint: .top, endPoint: .bottom), lineWidth: 1.2)
+                                .allowsHitTesting(false)
+                        }
+                        .clipShape(.rect(cornerRadius: 3))
+                        .padding(.horizontal, 14)
+                    } else {
+                        // Pressed into the face itself, from one lip to the other.
+                        opening(step, live: live, index: i, demonstrating: demonstrating)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .padding(.horizontal, 2)
+                    }
                 }
                 .frame(maxWidth: .infinity, minHeight: 34, maxHeight: .infinity)
                 if open {
-                    lookingControls(step, index: i)
+                    lookingControls(step, index: i).padding(.horizontal, 14)
                 } else {
                     stops(live, index: i)
                 }
             }
-            .padding(.horizontal, 26)
+            .padding(.horizontal, 12)
             .padding(.top, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, open ? 8 : 0)
             .frame(width: size.width, height: h, alignment: .topLeading)
             .opacity(textIn ? 1 : 0)
         }
@@ -399,27 +493,25 @@ struct FoilChainView: View {
         .accessibilityAction(named: "Lift clear") { remove(i) }
     }
 
-    /// The three stops, labelled, cut along the turned layer's lower edge: the chosen one cut
-    /// through and lit.
+    /// The three stops, cut into the turned layer's lower edge: each label engraved just above its
+    /// own notch, the chosen notch cut through and lit. Each third of the edge takes its stop.
     private func stops(_ live: MissionStep, index i: Int) -> some View {
         let chosen = FoilStop.index(live.difficulty)
-        return HStack(spacing: 8) {
+        return HStack(spacing: 0) {
             ForEach(0..<3, id: \.self) { k in
                 Button { setStop(i, k); FoilHaptics.detent() } label: {
-                    HStack(spacing: 5) {
-                        FoilStopNotch(depth: k, chosen: k == chosen).frame(width: 14, height: 12)
-                        Text(FoilStop.title(FoilStop.at(k))).font(.foil(11, k == chosen ? .semibold : .medium))
-                            .engraved(k == chosen ? FoilInk.amber : FoilInk.boneDim)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 30)
-                    .contentShape(.rect)
+                    Text(FoilStop.title(FoilStop.at(k))).font(.foil(11, k == chosen ? .semibold : .medium))
+                        .engraved(k == chosen ? FoilInk.amber : FoilInk.boneDim)
+                        .frame(maxWidth: .infinity, minHeight: 38, alignment: .top)
+                        .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(FoilStop.title(FoilStop.at(k)))
                 .accessibilityAddTraits(k == chosen ? .isSelected : [])
             }
         }
-        .frame(height: 30)
+        .padding(.horizontal, 2)
+        .frame(height: 38)
     }
 
     /// While the opening looks out: the controls sit on the layer below the opening, never over it.
@@ -577,7 +669,7 @@ struct FoilChainView: View {
         } else {
             HStack(spacing: 8) {
                 if let code = config?.registeredCode {
-                    FoilRaisedCode(code: code).frame(width: 30, height: 26)
+                    FoilRaisedCode(code: code).frame(width: 52, height: 44)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(config?.scanPayload == nil ? "any readable code" : "this code only").font(.foil(10, .semibold)).engraved(FoilInk.bone)
@@ -873,6 +965,19 @@ enum FoilChainLayout {
         }
     }
 
+    /// The camera's layer has a real aperture through it (the reference seen through it); a scanner opens
+    /// one only while it looks out. Every other kind is pressed into the face itself, lip to lip.
+    static func hasAperture(_ kind: MissionKind) -> Bool { kind == .photo }
+
+    /// One stop's notch in the turned face's lower edge (face-local x of its centre): deeper for a
+    /// harder stop, the chosen one cut through. The three sit under their labels, one per third.
+    static func stopNotch(_ k: Int, chosen: Int, faceWidth w: CGFloat) -> (center: CGFloat, width: CGFloat, depth: CGFloat) {
+        let k = min(max(k, 0), 2)
+        let center = 2 + (w - 4) * (CGFloat(k) + 0.5) / 3
+        let depth: CGFloat = 4 + CGFloat(k) * 3 + (k == chosen ? 9 : 0)
+        return (center, 22 + CGFloat(k) * 2, depth)
+    }
+
     /// How much deeper each stop pushes the turned layer's lower edge into the gap.
     static let stopStep: CGFloat = 12
     static func stopDepth(_ stop: Int) -> CGFloat { CGFloat(min(max(stop, 0), 2)) * stopStep }
@@ -883,10 +988,41 @@ enum FoilChainLayout {
         22 + 6 + openingHeight(kind) + 6 + 30 + 18 + stopDepth(stop)
     }
 
-    /// Where tonight's face comes to rest: right under the stack and the return fold's reserve,
-    /// never past the room there is.
-    static func eveningEdge(stackBottom: CGFloat, reserve: CGFloat, limit: CGFloat) -> CGFloat {
-        min(stackBottom + reserve + 10, limit)
+    /// Where tonight's face comes to rest: at its limit just above the tooling plate, whatever the
+    /// stack needs. The room between is the last layer's ruled underside, never a blank band.
+    static func eveningEdge(limit: CGFloat) -> CGFloat { limit }
+
+    /// Minutes from now (tonight, as the alarm is set) to the next `hour:minute`.
+    static func nightMinutes(hour: Int, minute: Int, now: Date, calendar: Calendar = .current) -> Int {
+        let c = calendar.dateComponents([.hour, .minute], from: now)
+        let m = (hour * 60 + minute - ((c.hour ?? 0) * 60 + (c.minute ?? 0)) + 1440) % 1440
+        return m == 0 ? 1440 : m
+    }
+
+    static func nightLabel(_ minutes: Int) -> String {
+        let h = minutes / 60, m = minutes % 60
+        let span = h == 0 ? "\(m) min" : (m == 0 ? "\(h) h" : "\(h) h \(m) min")
+        return "\(span) back to tonight"
+    }
+
+    /// The exposed underside's rules between the last layer's edge `y0` and tonight's face `y1`:
+    /// one per ten minutes of the night, closing up toward tonight as the underside recedes, every
+    /// sixth (each hour) marked. Strictly between the two edges.
+    static func underside(from y0: CGFloat, to y1: CGFloat, minutes: Int) -> [(y: CGFloat, hour: Bool)] {
+        let span = y1 - y0
+        guard span > 8 else { return [] }
+        let n = max(minutes / 10, 1)
+        // Never closer than 2.5 pt: a long night thins its rules rather than turning them grey.
+        let stride = max(1, Int((CGFloat(n) / (span / 2.5)).rounded(.up)))
+        var out: [(y: CGFloat, hour: Bool)] = []
+        var k = stride
+        while k < n {
+            let u = CGFloat(k) / CGFloat(n)
+            let y = y0 + span * (1 - pow(1 - u, 1.5))
+            if y > y0 + 2, y < y1 - 2 { out.append((y, (n - k) % 6 == 0)) }
+            k += stride
+        }
+        return out
     }
 
     /// The tooling plate takes touches only on itself (everything above it stays the gap's).
@@ -1079,12 +1215,15 @@ private struct FoilLipShape: Shape {
     }
 }
 
-/// The turned layer's face: rounded corners and the crease's fold across its upper edge.
+/// The turned layer's face: a sheet edge with the crease's fold across its upper edge and the three
+/// stops cut up into its lower edge, each deeper for a harder stop, the chosen one cut through.
 private struct FoilFaceShape: Shape {
     let creaseX: CGFloat
+    /// The chosen stop (nil while the layer looks out: its lower edge carries the controls).
+    var chosen: Int? = nil
     func path(in rect: CGRect) -> Path {
         var p = Path()
-        let r: CGFloat = 8
+        let r: CGFloat = 3
         let cx = min(max(creaseX - rect.minX, 24), rect.width - 24)
         p.move(to: CGPoint(x: rect.minX, y: rect.minY + r))
         p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
@@ -1095,6 +1234,17 @@ private struct FoilFaceShape: Shape {
         p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r), control: CGPoint(x: rect.maxX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
         p.addQuadCurve(to: CGPoint(x: rect.maxX - r, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+        // The lower edge, right to left, with each stop's notch cut up into it.
+        if let chosen {
+            for k in (0..<3).reversed() {
+                let n = FoilChainLayout.stopNotch(k, chosen: chosen, faceWidth: rect.width)
+                let x = rect.minX + n.center
+                p.addLine(to: CGPoint(x: x + n.width / 2, y: rect.maxY))
+                p.addLine(to: CGPoint(x: x + n.width / 2 - n.depth * 0.35, y: rect.maxY - n.depth))
+                p.addLine(to: CGPoint(x: x - n.width / 2 + n.depth * 0.35, y: rect.maxY - n.depth))
+                p.addLine(to: CGPoint(x: x - n.width / 2, y: rect.maxY))
+            }
+        }
         p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
         p.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - r), control: CGPoint(x: rect.minX, y: rect.maxY))
         p.closeSubpath()
@@ -1102,22 +1252,19 @@ private struct FoilFaceShape: Shape {
     }
 }
 
-/// One stop notch: cut deeper for a harder stop, lit when chosen.
-private struct FoilStopNotch: View {
-    let depth: Int
-    let chosen: Bool
-    var body: some View {
-        Canvas { g, s in
-            let d = s.height * (0.35 + 0.3 * CGFloat(depth))
-            var p = Path()
-            p.move(to: CGPoint(x: 0, y: 0))
-            p.addLine(to: CGPoint(x: s.width * 0.3, y: d))
-            p.addLine(to: CGPoint(x: s.width * 0.7, y: d))
-            p.addLine(to: CGPoint(x: s.width, y: 0))
-            g.fill(p, with: .color(chosen ? FoilInk.amber.opacity(0.85) : Color.black.opacity(0.6)))
-            g.stroke(p, with: .color(FoilInk.bone.opacity(chosen ? 0.8 : 0.35)), lineWidth: 0.8)
-        }
-        .accessibilityHidden(true)
+/// The chosen stop's notch walls, cut through the face's lower edge.
+private struct FoilStopCut: Shape {
+    let chosen: Int?
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        guard let chosen else { return p }
+        let n = FoilChainLayout.stopNotch(chosen, chosen: chosen, faceWidth: rect.width)
+        let x = rect.minX + n.center
+        p.move(to: CGPoint(x: x + n.width / 2, y: rect.maxY))
+        p.addLine(to: CGPoint(x: x + n.width / 2 - n.depth * 0.35, y: rect.maxY - n.depth))
+        p.addLine(to: CGPoint(x: x - n.width / 2 + n.depth * 0.35, y: rect.maxY - n.depth))
+        p.addLine(to: CGPoint(x: x - n.width / 2, y: rect.maxY))
+        return p
     }
 }
 
@@ -1263,6 +1410,12 @@ struct FoilSample: View {
         .accessibilityHidden(true)
     }
 
+    /// The equation's type size: as wide as 90% of the face (a monospaced figure is about 0.62 of
+    /// its size), no taller than 70% of it, never under 12 pt.
+    static func mathSize(_ written: String, in s: CGSize) -> CGFloat {
+        max(min(s.height * 0.7, s.width * 0.9 / (0.62 * CGFloat(max(written.count, 1)))), 12)
+    }
+
     static func draw(_ step: MissionStep, t: Double, in g: inout GraphicsContext, size s: CGSize) {
         let c = FoilInk.bone
         let d = step.difficulty
@@ -1271,8 +1424,8 @@ struct FoilSample: View {
             let q = ["3 + 4 =", "18 + 7 =", "6 × 4 − 9 ="][FoilStop.index(d)]
             let a = ["7", "25", "15"][FoilStop.index(d)]
             let n = Int(t * 2) % 3
-            // The equation spans the opening.
-            let size = min(max(s.height * 0.5, 12), 26)
+            // The equation spans the face it is pressed into, sized to its full written width.
+            let size = mathSize("\(q) \(a)", in: s)
             g.draw(Text(n == 0 ? q : "\(q) \(a.prefix(n))").font(.foilMono(size)).foregroundStyle(c), at: CGPoint(x: s.width / 2, y: s.height / 2))
         case .shake:
             // One tooth per cycle: as many teeth as cycles asked for.

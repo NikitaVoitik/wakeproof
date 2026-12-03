@@ -1,10 +1,13 @@
 import SwiftUI
+import UIKit
 
-/// The patch Erase cuts out of the sheet: exactly what was there. Its outline follows the alarm's own
-/// impression (its recorded contact radius, stretched along its recorded skid) joined to the face's
-/// own engraving where it actually stood (the date and time, the label, the full recurrence, as
-/// many lines as the face had); inside it the sheet's graduations bend into the same whorl the
-/// shader draws around that contact and run on as straight rules at the sheet's own phase. The
+/// The patch Erase cuts out of the sheet: exactly what was there. Its outline is the alarm's own
+/// impression (its recorded contact radius, stretched along its recorded skid), a shoulder that
+/// leaves that impression along the same skid and flares into the lettering, and the outline of
+/// the face's engraved lines themselves (the date and time, the label, each line of the full
+/// recurrence, each as long as its own ink). Inside it the sheet's graduations bend into the same
+/// whorl the shader draws around that contact and run on as straight rules at the sheet's own
+/// phase, softened where they cross the letters and at full register again at the cut edge. The
 /// vacancy it leaves is the same outline, showing the next ruled pleat through the cut.
 struct FoilPatchGeometry: Equatable {
     /// The contact radius and the skid, in screen points at rest (as `FoilSheet.frame` presses them).
@@ -48,23 +51,174 @@ struct FoilPatchGeometry: Equatable {
     /// The whorl's centre, shifted along the skid as in the shader.
     var whorlOffset: CGVector { CGVector(dx: direction.dx * skidLength * 0.35, dy: direction.dy * skidLength * 0.35) }
 
-    /// The impression's reach around the contact (relative to it).
-    private var reach: CGRect {
-        let r = along * 1.18
-        return CGRect(x: whorlOffset.dx - r, y: whorlOffset.dy - r, width: r * 2, height: r * 2)
+    // MARK: The engraving's own lines
+
+    /// The faces the face engraves its three lines in (as `FoilMakeOverlay.face` sets them).
+    static let dateFont = UIFont.monospacedDigitSystemFont(ofSize: 26, weight: .light)
+    static let labelFont = UIFont.systemFont(ofSize: 19, weight: .regular)
+    static let recurrenceFont = UIFont.systemFont(ofSize: 13, weight: .medium)
+    /// How far the cut stands off the lettering, along and across a line.
+    static let margin = CGSize(width: 7, height: 4)
+
+    private static func width(_ s: String, _ font: UIFont) -> CGFloat {
+        ceil((s as NSString).size(withAttributes: [.font: font]).width)
     }
+
+    /// The ink extent of each engraved line (date and time, label, then each wrapped line of the
+    /// recurrence), relative to the contact: the same stack, paddings and wrap width as the face.
+    var lines: [CGRect] {
+        let x = text.minX + 10
+        let avail = max(text.width - 20, 40)
+        var top = text.minY + 6
+        var out: [CGRect] = []
+        let dateH = ceil(Self.dateFont.lineHeight)
+        out.append(CGRect(x: x, y: top, width: min(Self.width(dateLine, Self.dateFont), avail), height: dateH))
+        top += dateH + 3
+        if !label.isEmpty {
+            let h = ceil(Self.labelFont.lineHeight)
+            out.append(CGRect(x: x, y: top + 3, width: min(Self.width(label, Self.labelFont), avail), height: h))
+            top += h + 6 + 3
+        }
+        if !recurrence.isEmpty {
+            let font = Self.recurrenceFont
+            let h = ceil(font.lineHeight)
+            let full = Self.width(recurrence, font)
+            let bound = (recurrence as NSString).boundingRect(with: CGSize(width: avail, height: .greatestFiniteMagnitude),
+                                                             options: [.usesLineFragmentOrigin], attributes: [.font: font], context: nil)
+            let n = max(Int((bound.height / font.lineHeight).rounded()), 1)
+            for i in 0..<n {
+                let w = n == 1 ? min(full, avail)
+                    : i < n - 1 ? min(ceil(bound.width), avail) : min(max(full - CGFloat(n - 1) * avail * 0.92, 30), avail)
+                out.append(CGRect(x: x, y: top + CGFloat(i) * font.lineHeight, width: w, height: h))
+            }
+        }
+        return out
+    }
+
+    /// Each line's own piece of the cut: its ink with the cut's margin.
+    private var lineCuts: [CGRect] { lines.map { $0.insetBy(dx: -Self.margin.width, dy: -Self.margin.height) } }
+
+    // MARK: The shoulder
+
+    /// The line the shoulder runs into (the one whose cut lies nearest the impression), the point it
+    /// enters by and the direction it enters in.
+    private var shoulderTarget: (rect: CGRect, point: CGPoint, enter: CGVector)? {
+        let s = CGPoint(x: whorlOffset.dx, y: whorlOffset.dy)
+        var best: (rect: CGRect, point: CGPoint, enter: CGVector, d: CGFloat)?
+        for r in lineCuts {
+            let inset = min(r.width / 2, 24)
+            let enter: CGVector
+            let q: CGPoint
+            if s.y >= r.maxY || s.y <= r.minY {
+                // Below or above the line: in through its long edge.
+                enter = CGVector(dx: 0, dy: s.y >= r.maxY ? -1 : 1)
+                q = CGPoint(x: min(max(s.x, r.minX + inset), r.maxX - inset), y: s.y >= r.maxY ? r.maxY : r.minY)
+            } else {
+                // Beside it: in through its end.
+                enter = CGVector(dx: s.x <= r.minX ? 1 : -1, dy: 0)
+                q = CGPoint(x: s.x <= r.minX ? r.minX : r.maxX, y: min(max(s.y, r.minY + 4), r.maxY - 4))
+            }
+            let d = hypot(q.x - s.x, q.y - s.y)
+            if best == nil || d < best!.d { best = (r, q, enter, d) }
+        }
+        return best.map { ($0.rect, $0.point, $0.enter) }
+    }
+
+    private var spineControls: (CGPoint, CGPoint, CGPoint, CGPoint)? {
+        guard let target = shoulderTarget else { return nil }
+        let s = CGPoint(x: whorlOffset.dx, y: whorlOffset.dy)
+        let t = target.point
+        let len = hypot(t.x - s.x, t.y - s.y)
+        guard len > across * 1.18 else { return nil }   // the lettering already touches the impression
+        let to = CGVector(dx: (t.x - s.x) / len, dy: (t.y - s.y) / len)
+        var d = direction
+        if d.dx * to.dx + d.dy * to.dy < 0 { d = CGVector(dx: -d.dx, dy: -d.dy) }
+        if skidLength <= 0.5 { d = to }
+        // Mostly the skid, leaning a little toward the line so the curve never doubles back.
+        var tan = CGVector(dx: d.dx * 0.75 + to.dx * 0.25, dy: d.dy * 0.75 + to.dy * 0.25)
+        let tl = max(hypot(tan.dx, tan.dy), 0.001)
+        tan = CGVector(dx: tan.dx / tl, dy: tan.dy / tl)
+        let end = CGPoint(x: t.x + target.enter.dx * 6, y: t.y + target.enter.dy * 6)
+        return (s, CGPoint(x: s.x + tan.dx * len * 0.5, y: s.y + tan.dy * len * 0.5),
+                CGPoint(x: t.x - target.enter.dx * len * 0.45, y: t.y - target.enter.dy * len * 0.45), end)
+    }
+
+    /// The shoulder's spine (relative to the contact), t 0 at the impression … 1 into its line. It
+    /// leaves along the impression's own skid (whichever way faces the lettering) and turns to meet
+    /// the line square to its edge. Nil when the lettering already touches the impression.
+    func shoulderSpine(_ t: CGFloat) -> CGPoint? {
+        guard let b = spineControls else { return nil }
+        let u = 1 - t
+        let x = u * u * u * b.0.x + 3 * u * u * t * b.1.x + 3 * u * t * t * b.2.x + t * t * t * b.3.x
+        let y = u * u * u * b.0.y + 3 * u * u * t * b.1.y + 3 * u * t * t * b.2.y + t * t * t * b.3.y
+        return CGPoint(x: x, y: y)
+    }
+
+    /// The shoulder's half-width at `t`: the impression's own width, flaring into its line.
+    func shoulderHalfWidth(_ t: CGFloat) -> CGFloat {
+        let w0 = across * 0.95
+        let lineHalf = (shoulderTarget?.rect.width ?? 0) / 2
+        let w1 = max(min(lineHalf - 2, 72), w0 + 8)
+        return w0 + (w1 - w0) * pow(t, 2.4)
+    }
+
+    private var shoulder: Path? {
+        guard spineControls != nil else { return nil }
+        let steps = 28
+        var left: [CGPoint] = [], right: [CGPoint] = []
+        for i in 0...steps {
+            let t = CGFloat(i) / CGFloat(steps)
+            guard let p = shoulderSpine(t), let a = shoulderSpine(max(t - 0.01, 0)), let b = shoulderSpine(min(t + 0.01, 1)) else { return nil }
+            let dl = max(hypot(b.x - a.x, b.y - a.y), 0.0001)
+            let n = CGVector(dx: -(b.y - a.y) / dl, dy: (b.x - a.x) / dl)
+            let w = shoulderHalfWidth(t)
+            left.append(CGPoint(x: p.x + n.dx * w, y: p.y + n.dy * w))
+            right.append(CGPoint(x: p.x - n.dx * w, y: p.y - n.dy * w))
+        }
+        return Path { p in
+            p.addLines(left + right.reversed())
+            p.closeSubpath()
+        }
+    }
+
+    /// The cut relative to the contact: the impression stretched along its skid, the shoulder
+    /// flaring from it, and the outline of the engraved lines themselves.
+    private var relativeOutline: Path {
+        let angle = atan2(direction.dy, direction.dx)
+        var out = Path(ellipseIn: CGRect(x: -along * 1.18, y: -across * 1.18, width: along * 2.36, height: across * 2.36))
+            .applying(CGAffineTransform(rotationAngle: angle))
+            .applying(CGAffineTransform(translationX: whorlOffset.dx, y: whorlOffset.dy))
+        let cuts = lineCuts
+        for r in cuts { out = out.union(Path(roundedRect: r, cornerRadius: 6)) }
+        // The lines share their left margin: one straight edge down it (no notch between rows).
+        if let first = cuts.first, let last = cuts.last, cuts.count > 1, let narrow = cuts.map(\.width).min() {
+            out = out.union(Path(CGRect(x: first.minX, y: first.minY + 6, width: max(narrow - 12, 1), height: max(last.maxY - first.minY - 12, 1))))
+        }
+        if let shoulder { out = out.union(shoulder) }
+        return out
+    }
+
     /// Everything the cut takes, relative to the contact.
-    private var bounds: CGRect { reach.union(text).insetBy(dx: -3, dy: -3) }
+    private var bounds: CGRect { relativeOutline.boundingRect.insetBy(dx: -3, dy: -3) }
 
     var size: CGSize { bounds.size }
     /// The contact's centre inside the patch.
     var contact: CGPoint { CGPoint(x: -bounds.minX, y: -bounds.minY) }
     /// The engraving's block inside the patch.
     var textFrame: CGRect { text.offsetBy(dx: contact.x, dy: contact.y) }
+    /// The engraved lines' ink inside the patch.
+    var lineFrames: [CGRect] { lines.map { $0.offsetBy(dx: contact.x, dy: contact.y) } }
 
     /// Where the patch's centre goes so its contact sits on `point` (the impression it was cut from).
     func center(contactAt point: CGPoint) -> CGPoint {
         CGPoint(x: point.x + size.width / 2 - contact.x, y: point.y + size.height / 2 - contact.y)
+    }
+
+    /// Where the loose patch's centre stands as Undo seats it: `seat` 0 lying loose … 1 exactly over
+    /// its vacancy (the patch alone is positioned; nothing beside it shifts its centre).
+    static func piece(void: CGPoint, loose: CGPoint, seat: CGFloat) -> CGPoint {
+        let k = min(max(seat, 0), 1)
+        return CGPoint(x: loose.x + (void.x - loose.x) * k, y: loose.y + (void.y - loose.y) * k + 8 * (1 - k))
     }
 
     /// The screen heights of the patch's straight rules with its contact at `contactY` and the rules
@@ -78,29 +232,23 @@ struct FoilPatchGeometry: Equatable {
         return out
     }
 
-    /// The cut line: the impression's reach (rotated along the skid), the engraving's block, and the
-    /// strip of foil joining them, one piece.
-    var outline: Path {
-        let c = contact
-        let angle = atan2(direction.dy, direction.dx)
-        let ellipse = Path(ellipseIn: CGRect(x: -along * 1.18, y: -across * 1.18, width: along * 2.36, height: across * 2.36))
-            .applying(CGAffineTransform(rotationAngle: angle))
-            .applying(CGAffineTransform(translationX: c.x + whorlOffset.dx, y: c.y + whorlOffset.dy))
-        let block = Path(roundedRect: textFrame, cornerRadius: 4)
-        // The bridge: from the contact to the nearest point of the block, as wide as the impression.
-        let t = textFrame
-        let near = CGPoint(x: min(max(c.x, t.minX + 8), t.maxX - 8), y: min(max(c.y, t.minY + 8), t.maxY - 8))
-        let w = max(across * 2.2, 18)
-        let dx = near.x - c.x, dy = near.y - c.y
-        let len = max(hypot(dx, dy), 0.001)
-        let n = CGPoint(x: -dy / len * w / 2, y: dx / len * w / 2)
-        let bridge = Path { p in
-            p.move(to: CGPoint(x: c.x + n.x, y: c.y + n.y)); p.addLine(to: CGPoint(x: near.x + n.x, y: near.y + n.y))
-            p.addLine(to: CGPoint(x: near.x - n.x, y: near.y - n.y)); p.addLine(to: CGPoint(x: c.x - n.x, y: c.y - n.y))
-            p.closeSubpath()
+    /// How strongly a rule is drawn at a point of the patch: softened where it crosses the
+    /// lettering, back to full before the cut edge (which stands `margin` off the ink).
+    static let softRule: CGFloat = 0.28
+    static let softRamp: CGFloat = 9
+    func ruleWeight(at p: CGPoint) -> CGFloat {
+        var w: CGFloat = 1
+        for r in lineFrames where p.y >= r.minY - 1 && p.y <= r.maxY + 1 {
+            let depth = min(p.x - r.minX, r.maxX - p.x)
+            guard depth > 0 else { continue }
+            let s = min(depth / Self.softRamp, 1)
+            w = min(w, 1 - (1 - Self.softRule) * s * s * (3 - 2 * s))
         }
-        return ellipse.union(block).union(bridge)
+        return w
     }
+
+    /// The cut line (in patch coordinates).
+    var outline: Path { relativeOutline.applying(CGAffineTransform(translationX: contact.x, y: contact.y)) }
 }
 
 /// The patch's outline as a shape (for masking the lettering to the cut).
@@ -157,11 +305,30 @@ struct FoilPatch: View {
                     inner.clip(to: outside, style: FillStyle(eoFill: true))
                 }
                 // The rules at the sheet's phase (slipped while loose; the next pleat's own rules in the vacancy).
-                var lines = Path()
+                let ruleColor = line.opacity(negative ? 1 : 0.6)
+                let frames = negative ? [] : g.lineFrames
                 for y in g.ruleYs(contactY: g.contact.y, slip: slip) {
-                    lines.move(to: CGPoint(x: 0, y: y)); lines.addLine(to: CGPoint(x: g.size.width, y: y))
+                    var rule = Path()
+                    rule.move(to: CGPoint(x: 0, y: y)); rule.addLine(to: CGPoint(x: g.size.width, y: y))
+                    // Where the rule crosses a line of lettering it softens, ramping back to full
+                    // register before it reaches the cut edge.
+                    if let r = frames.first(where: { y >= $0.minY - 1 && y <= $0.maxY + 1 }), r.width > FoilPatchGeometry.softRamp * 2 {
+                        let w = g.size.width
+                        let soft = FoilPatchGeometry.softRule
+                        let stops: [Gradient.Stop] = [
+                            .init(color: ruleColor, location: 0),
+                            .init(color: ruleColor, location: max(r.minX / w, 0)),
+                            .init(color: ruleColor.opacity(soft), location: (r.minX + FoilPatchGeometry.softRamp) / w),
+                            .init(color: ruleColor.opacity(soft), location: (r.maxX - FoilPatchGeometry.softRamp) / w),
+                            .init(color: ruleColor, location: min(r.maxX / w, 1)),
+                            .init(color: ruleColor, location: 1),
+                        ]
+                        inner.stroke(rule, with: .linearGradient(Gradient(stops: stops), startPoint: .zero, endPoint: CGPoint(x: w, y: 0)),
+                                     lineWidth: 0.6)
+                    } else {
+                        inner.stroke(rule, with: .color(ruleColor), lineWidth: 0.6)
+                    }
                 }
-                inner.stroke(lines, with: .color(line.opacity(negative ? 1 : 0.6)), lineWidth: 0.6)
                 if negative {
                     // The contact shadow cast by the cut's upper wall onto the pleat below, and the thin
                     // lit edge of its lower wall.

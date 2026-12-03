@@ -371,6 +371,11 @@ enum FoilText {
         let p = calendar.dateComponents([.hour, .minute], from: date)
         return time(p.hour ?? 0, p.minute ?? 0)
     }
+    /// "06:46:50": an observation's own time, to the second.
+    static func timeSeconds(_ date: Date, calendar: Calendar = .current) -> String {
+        let p = calendar.dateComponents([.hour, .minute, .second], from: date)
+        return String(format: "%02d:%02d:%02d", p.hour ?? 0, p.minute ?? 0, p.second ?? 0)
+    }
 
     /// "Mon Wed Fri · next Wed 06:43", "Once · Tue 8 Dec 06:43".
     static func schedule(_ config: AlarmConfig, now: Date, calendar: Calendar = .current) -> String {

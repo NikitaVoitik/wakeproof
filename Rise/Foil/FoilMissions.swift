@@ -109,6 +109,10 @@ struct FoilBump: Equatable {
     var skid: CGVector = .zero
     /// Whether its outline is drawn as a lit/shadowed rim (a skid's grooves have none).
     var rim = true
+    /// Carried by the sheet's own rules: only the two or three graduations nearest its spine bend
+    /// along it and catch a glint; the surface between them is not displaced, so it never opens a
+    /// bore of its own (Hold's skid).
+    var carried = false
 
     /// Distance from (x, y) to the bump's spine in its own (aspect-scaled) radii: squared, and per axis.
     func r2(_ x: CGFloat, _ y: CGFloat) -> (r2: CGFloat, dx: CGFloat, dy: CGFloat) {
@@ -211,7 +215,7 @@ struct FoilField: View {
 
     static func displacement(_ x: CGFloat, _ y: CGFloat, bumps: [FoilBump]) -> (d: CGFloat, shade: CGFloat) {
         var d: CGFloat = 0, shade: CGFloat = 0
-        for b in bumps where b.height != 0 {
+        for b in bumps where b.height != 0 && !b.carried {
             let (r2, dx, ddy) = b.r2(x, y)
             guard r2 < 6 else { continue }
             let e = exp(-r2 * r2 * 0.55)          // flat-topped: a blister, not a bump
@@ -219,6 +223,27 @@ struct FoilField: View {
             shade += b.height * (-dx * 0.55 - ddy * 0.8) * e * 1.4
         }
         return (d, shade)
+    }
+
+    /// How strongly the graduation passing `lineY` (where it crosses the spine's middle) carries a
+    /// rule-carried bump: the nearest two or three rules only, fading over about one pitch.
+    static func carryWeight(lineY: CGFloat, bump b: FoilBump) -> CGFloat {
+        let mid = b.center.y + b.skid.dy / 2
+        let u = (lineY - mid) / (sheetPitch * 1.1)
+        let w = exp(-u * u)
+        return w < 0.05 ? 0 : w
+    }
+
+    /// A carrying rule's bend at (x, y) along a rule-carried bump's spine, and its glint. The bend
+    /// never exceeds most of one pitch, so neighbouring rules never cross (no dark bore).
+    static func carriedDip(_ x: CGFloat, _ y: CGFloat, bump b: FoilBump) -> (d: CGFloat, glint: CGFloat) {
+        let l2 = b.skid.dx * b.skid.dx + b.skid.dy * b.skid.dy
+        let t = l2 > 0 ? max(0, min(1, ((x - b.center.x) * b.skid.dx + (y - b.center.y) * b.skid.dy) / l2)) : 0
+        let qx = b.center.x + b.skid.dx * t, qy = b.center.y + b.skid.dy * t
+        let s = hypot(x - qx, y - qy) / max(b.radius, 1)
+        let e = exp(-s * s)
+        let strength = min(-b.height, 1)
+        return (sheetPitch * 0.7 * strength * e, strength * e)
     }
 
     /// The graduation polylines crossing a canvas whose top-left sits at `origin` on the glass,
@@ -252,7 +277,15 @@ struct FoilField: View {
     }
 
     static func draw(in g: inout GraphicsContext, size: CGSize, bumps: [FoilBump], tint: Color, ruling: FoilRuling, origin: CGPoint) {
+        let carried = bumps.filter(\.carried)
         for line in graduations(size: size, ruling: ruling, origin: origin) {
+            // Which of the rule-carried bumps this graduation carries, and how strongly.
+            let carrying: [(FoilBump, CGFloat)] = carried.compactMap { b in
+                let mx = b.center.x + b.skid.dx / 2
+                guard let near = line.min(by: { abs($0.x - mx) < abs($1.x - mx) }) else { return nil }
+                let w = carryWeight(lineY: near.y, bump: b)
+                return w > 0 ? (b, w) : nil
+            }
             var prev: CGPoint?
             for (i, p) in line.enumerated() {
                 // Displaced across the graduation (its normal on the glass) by the material under it.
@@ -261,12 +294,19 @@ struct FoilField: View {
                 var n = CGPoint(x: -(b.y - a.y) / len, y: (b.x - a.x) / len)
                 if n.y < 0 { n = CGPoint(x: -n.x, y: -n.y) }
                 let f = displacement(p.x, p.y, bumps: bumps)
-                let q = CGPoint(x: p.x + n.x * f.d, y: p.y + n.y * f.d)
+                var bend: CGFloat = 0, glint: CGFloat = 0
+                for (b, w) in carrying {
+                    let c = carriedDip(p.x, p.y, bump: b)
+                    // The deepest one wins: overlapping segments never stack past one pitch.
+                    bend = max(bend, c.d * w); glint = max(glint, c.glint * w)
+                }
+                let d = f.d + bend
+                let q = CGPoint(x: p.x + n.x * d, y: p.y + n.y * d)
                 if let from = prev {
                     var seg = Path()
                     seg.move(to: from)
                     seg.addLine(to: q)
-                    let lip = lipLight(p.x, p.y, bumps: bumps)
+                    let lip = max(lipLight(p.x, p.y, bumps: bumps), glint * 0.9)
                     let o = 0.13 + max(min(f.shade, 1), -1) * 0.16 + lip * 0.55
                     g.stroke(seg, with: .color(tint.opacity(max(o, 0.03))), lineWidth: 0.9 + lip * 0.7)
                 }
@@ -503,6 +543,8 @@ struct FoilShake: View {
     @State private var motion = CMMotionManager()
     @State private var detector = FoilShakeDetector()
     @State private var area: CGSize = .zero
+    /// Motion is sensed only while Rise is in front; a sample from an earlier session is ignored.
+    @State private var gate = FoilForegroundGate()
 
     private var target: Int { FoilSpec.shakeCycles(step.difficulty) }
 
@@ -535,6 +577,19 @@ struct FoilShake: View {
             start()
         }
         .onDisappear { motion.stopDeviceMotionUpdates() }
+        // Locking the phone need not remove this view: motion stops with the foreground, and
+        // nothing delivered after that counts.
+        .onForeground { active in
+            if active {
+                guard !gate.active else { return }
+                gate.enter()
+                start()
+            } else {
+                gate.leave()
+                motion.stopDeviceMotionUpdates()
+                detector = FoilShakeDetector()
+            }
+        }
     }
 
     /// Two combs of the same pitch. The lower one starts out to the right of the upper and moves
@@ -558,10 +613,12 @@ struct FoilShake: View {
     }
 
     private func start() {
-        guard motion.isDeviceMotionAvailable else { return }
+        guard motion.isDeviceMotionAvailable, gate.active, count < target else { return }
         motion.deviceMotionUpdateInterval = 1.0 / 60
+        let token = gate.session
         motion.startDeviceMotionUpdates(to: .main) { data, _ in
-            guard let a = data?.userAcceleration, let t = data?.timestamp else { return }
+            // A late sample from before Rise left the foreground: rejected.
+            guard gate.accepts(token), let a = data?.userAcceleration, let t = data?.timestamp else { return }
             if detector.feed(x: a.x, y: a.y, z: a.z, at: t) { advance() }
         }
     }
@@ -982,7 +1039,6 @@ struct FoilHold: View {
     @State private var origin: CGPoint = .zero
     @State private var area: CGSize = .zero
     @State private var frozen: Double?   // debug capture: a hold part-way through
-    @Environment(\.scenePhase) private var phase
 
     private var duration: Double { FoilSpec.holdSeconds(step.difficulty) }
     static let hollowRadius: CGFloat = 122
@@ -1039,7 +1095,7 @@ struct FoilHold: View {
         }
         .coordinateSpace(.named("hold"))
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { origin = $0.origin; area = $0.size }
-        .onChange(of: phase) { _, p in if p != .active { release() } }
+        .onForeground { active in if !active { release() } }
         .onAppear {
             guard DebugScene.held else { return }
             Task {
@@ -1142,9 +1198,11 @@ struct FoilHoldSurface: View, Animatable {
         var out = [FoilBump(center: floor(closing: closing, hollow: hollow, thumb: thumb), radius: FoilHold.hollowRadius,
                             height: -(0.55 + 0.35 * f), rim: false)]
         let pts = skidPoints(closing: closing, thumb: thumb, skid: skid)
+        // Last night's skid is not a groove of its own: the two or three rules nearest it carry its
+        // direction as a bend and a glint, toward the thumb as the faces close.
         for (a, b) in zip(pts, pts.dropFirst()) {
-            out.append(FoilBump(center: a.at, radius: max(a.radius * 0.7, 9), height: -(0.7 + 0.7 * f),
-                                skid: CGVector(dx: b.at.x - a.at.x, dy: b.at.y - a.at.y), rim: false))
+            out.append(FoilBump(center: a.at, radius: max(a.radius * 0.6, 8), height: -(0.55 + 0.45 * f),
+                                skid: CGVector(dx: b.at.x - a.at.x, dy: b.at.y - a.at.y), rim: false, carried: true))
         }
         return out
     }
@@ -1194,6 +1252,8 @@ struct FoilPhoto: View {
     /// Where the reference sits on the frozen frame (fraction of the opening).
     @State private var shift: CGSize = .zero
     @State private var box: CGSize = CGSize(width: 350, height: 380)
+    /// The camera looks out only while Rise is in front; a capture from an earlier session is void.
+    @State private var gate = FoilForegroundGate()
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1248,19 +1308,37 @@ struct FoilPhoto: View {
             if DebugScene.held, frozen == nil { await accept(Self.standIn(dx: 14, dy: -10)) }
         }
         .onDisappear { camera.stop() }
+        // Locking the phone need not remove this view: the camera stops with the foreground, and
+        // a frame or measurement that arrives after that is rejected.
+        .onForeground { active in
+            if active {
+                guard !gate.active else { return }
+                gate.enter()
+                if frozen == nil, !registered { camera.start() }
+            } else {
+                gate.leave()
+                camera.stop()
+                checking = false
+                if !registered { frozen = nil; aligned = false }
+            }
+        }
     }
 
     private func sample() {
-        guard !checking, !registered else { return }
+        guard !checking, !registered, gate.active else { return }
         checking = true
+        let token = gate.session
         camera.capture { image in
             Task { @MainActor in
+                // Taken before Rise left the foreground: void.
+                guard gate.accepts(token) else { return }
                 defer { checking = false }
                 #if DEBUG
-                if DebugScene.fakeCamera { await accept(image ?? Self.standIn(dx: 14, dy: -10)); return }
+                if DebugScene.fakeCamera { await accept(image ?? Self.standIn(dx: 14, dy: -10), token: token); return }
                 #endif
                 guard let image, let d = await PhotoStore.distance(from: photoID, to: image) else { FoilHaptics.slip(); return }
-                if d <= FoilSpec.photoTolerance(step.difficulty) { await accept(image) } else {
+                guard gate.accepts(token) else { return }
+                if d <= FoilSpec.photoTolerance(step.difficulty) { await accept(image, token: token) } else {
                     miss = Double(max(0, min(1, 1 - d / 1.2)))
                     FoilHaptics.slip()
                 }
@@ -1275,7 +1353,9 @@ struct FoilPhoto: View {
 
     /// Freeze the accepted frame (upright, cropped as shown), measure where the reference sits on
     /// it in those same coordinates, slide the contour into register, and only then say so.
-    private func accept(_ image: UIImage) async {
+    private func accept(_ image: UIImage, token: Int? = nil) async {
+        let token = token ?? gate.session
+        guard gate.accepts(token) else { return }
         camera.stop()
         guard let up = FoilPhotoFrame.upright(image), let crop = FoilPhotoFrame.crop(up, toAspect: box.width / box.height) else { return }
         frozen = UIImage(cgImage: crop)
@@ -1286,6 +1366,8 @@ struct FoilPhoto: View {
             guard let ref = referenceCrop else { return nil }
             return await FoilPhotoFrame.offset(reference: ref, frame: crop)
         }()
+        // Measured after Rise left the foreground: void; the opening looks out again on return.
+        guard gate.accepts(token) else { frozen = nil; return }
         guard case .registered(let offset) = FoilPhotoFrame.registration(measured) else {
             frozen = nil
             aligned = false
@@ -1297,15 +1379,30 @@ struct FoilPhoto: View {
         }
         unmeasured = false
         shift = offset
-        try? await Task.sleep(for: .milliseconds(250))
-        withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { aligned = true }
-        try? await Task.sleep(for: .milliseconds(600))
-        withAnimation(.easeOut(duration: 0.2)) { registered = true }
-        FoilHaptics.knock()
-        guard !DebugScene.held else { return }
-        commitLayer()
-        try? await Task.sleep(for: .milliseconds(900))
-        onSolved()
+        for step in Self.afterRegistration(held: DebugScene.held) {
+            switch step {
+            case .commit: commitLayer()
+            case .align:
+                try? await Task.sleep(for: .milliseconds(250))
+                withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { aligned = true }
+            case .announce:
+                try? await Task.sleep(for: .milliseconds(600))
+                withAnimation(.easeOut(duration: 0.2)) { registered = true }
+                FoilHaptics.knock()
+            case .release:
+                try? await Task.sleep(for: .milliseconds(900))
+                onSolved()
+            }
+        }
+    }
+
+    enum AfterRegistration: Equatable { case commit, align, announce, release }
+
+    /// Registration succeeded: the layer (the whole morning, when it is the last) is committed
+    /// first, before the contour slides into register, so a kill during the alignment loses
+    /// nothing. A held capture frame commits nothing and never releases.
+    static func afterRegistration(held: Bool) -> [AfterRegistration] {
+        held ? [.align, .announce] : [.commit, .align, .announce, .release]
     }
 
     static func standIn(dx: CGFloat = 0, dy: CGFloat = 0) -> UIImage {
@@ -1543,16 +1640,44 @@ struct FoilScanner: UIViewControllerRepresentable {
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onValue: (FoilCode?) -> Void
         let onLate: ((FoilCode) -> Void)?
-        /// Bars read from a still, per payload (a still is taken once per code).
+        /// Bars read from a still, per code (payload and symbology), read in this foreground session.
         private var bars: [String: FoilSymbol.Modules] = [:]
         private var reading: Set<String> = []
-        /// The code in view now, and how many times the view has changed: a still's result is
-        /// delivered only if the same code has stayed in view since the still was taken.
-        private var inView: String?
+        /// The code in view now, how many times the view has changed, and which foreground session
+        /// this is: a still's result is cached only if it was read in this same session, for the
+        /// same payload and symbology, and applied only if that code has stayed in view since.
+        private var inView: FoilCode?
         private var generation = 0
-        init(onValue: @escaping (FoilCode?) -> Void, onLate: ((FoilCode) -> Void)?) { self.onValue = onValue; self.onLate = onLate }
+        private var gate = FoilForegroundGate()
+        private var observers: [NSObjectProtocol] = []
+        init(onValue: @escaping (FoilCode?) -> Void, onLate: ((FoilCode) -> Void)?) {
+            self.onValue = onValue; self.onLate = onLate
+            super.init()
+            let c = NotificationCenter.default
+            observers = [
+                c.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.leaveForeground() }
+                },
+                c.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.gate.enter() }
+                },
+            ]
+        }
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
+
+        /// Out of the foreground: whatever was in view is forgotten, stills in flight are void and
+        /// nothing reported counts until Rise is in front again.
+        private func leaveForeground() {
+            gate.leave()
+            generation += 1
+            inView = nil
+            reading.removeAll()
+            bars.removeAll()
+            onValue(nil)
+        }
 
         private func report(_ all: [RecognizedItem], in s: DataScannerViewController) {
+            guard gate.active else { return }
             let seen = all.compactMap { item -> (FoilCode, VNBarcodeObservation)? in
                 if case .barcode(let b) = item, let p = b.payloadStringValue {
                     return (FoilCode(payload: p, symbology: b.observation.symbology), b.observation)
@@ -1565,23 +1690,26 @@ struct FoilScanner: UIViewControllerRepresentable {
                 onValue(nil)
                 return
             }
-            if inView != code.payload { generation += 1; inView = code.payload }
-            code.observed = FoilSymbol.observed(observation, in: nil) ?? bars[code.payload]
+            if !code.sameCode(as: inView) { generation += 1; inView = code }
+            let key = FoilStill.key(code)
+            code.observed = FoilSymbol.observed(observation, in: nil) ?? bars[key]
             onValue(code)
-            // A linear code's bars are read from a still of the code in view, once.
-            guard code.observed == nil, !reading.contains(code.payload) else { return }
-            reading.insert(code.payload)
-            let asked = generation
+            // A linear code's bars are read from a still of the code in view, once per session.
+            guard code.observed == nil, !reading.contains(key) else { return }
+            reading.insert(key)
+            let asked = FoilStill(session: gate.session, generation: generation, payload: code.payload, symbology: code.symbology)
             Task { @MainActor in
-                defer { reading.remove(code.payload) }
+                defer { if gate.session == asked.session { reading.remove(key) } }
                 guard let still = try? await s.capturePhoto(), let cg = FoilPhotoFrame.upright(still, maxSide: 2048) else { return }
                 let request = VNDetectBarcodesRequest()
                 try? VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
-                guard let o = request.results?.first(where: { $0.payloadStringValue == code.payload }),
-                      let m = FoilSymbol.observed(o, in: cg) else { return }
-                bars[code.payload] = m
-                // Late: delivered only while that same code has stayed in view since the still.
-                guard FoilScanDwell.stillCurrent(asked: asked, now: generation, inView: inView, payload: code.payload) else { return }
+                let o = request.results?.first { $0.payloadStringValue == code.payload && $0.symbology == code.symbology }
+                // Cached only for the same code read in this same foreground session.
+                guard asked.cacheable(session: gate.session, foreground: gate.active, read: o?.payloadStringValue, symbology: o?.symbology),
+                      let o, let m = FoilSymbol.observed(o, in: cg) else { return }
+                bars[key] = m
+                // Applied only while that same code has stayed in view since the still.
+                guard asked.applies(session: gate.session, foreground: gate.active, generation: generation, inView: inView) else { return }
                 var updated = code
                 updated.observed = m
                 if let onLate { onLate(updated) } else { onValue(updated) }
@@ -1808,6 +1936,69 @@ struct FoilScanDwell {
 
     /// Release only on a dwell that is complete now (not one that was complete before an interruption).
     func complete(at t: Date) -> Bool { !suspended && since != nil && progress(at: t) >= 1 }
+
+    /// Released only once the code's geometry is there to emboss: a dwell that completes before a
+    /// linear code's bars arrive is kept while that same code stays in view, and releases when they
+    /// do. Never an empty rim.
+    func releases(at t: Date, hasGeometry: Bool) -> Bool { complete(at: t) && hasGeometry }
+
+    /// Complete, still in view, but its geometry not read yet: a brief blank, not a release.
+    func awaitingGeometry(at t: Date, hasGeometry: Bool) -> Bool { complete(at: t) && !hasGeometry }
+}
+
+/// A still taken of a code in view: which foreground session and view generation it belongs to,
+/// and which code. Pure, so the late-still rules can be tested.
+struct FoilStill: Equatable {
+    let session: Int
+    let generation: Int
+    let payload: String
+    let symbology: VNBarcodeSymbology
+
+    static func key(_ c: FoilCode) -> String { c.symbology.rawValue + "|" + c.payload }
+
+    /// The still read back the same payload and symbology, in the same foreground session it was
+    /// taken in, while Rise is still in front: its bars may be kept for this code.
+    func cacheable(session now: Int, foreground: Bool, read: String?, symbology s: VNBarcodeSymbology?) -> Bool {
+        foreground && now == session && read == payload && s == symbology
+    }
+
+    /// And the same code has stayed in view since the still was taken: its bars may be applied.
+    func applies(session now: Int, foreground: Bool, generation g: Int, inView: FoilCode?) -> Bool {
+        foreground && now == session && g == generation && inView?.payload == payload && inView?.symbology == symbology
+    }
+}
+
+/// Whether Rise is in the foreground, and which foreground session this is. Anything started in
+/// one session (a still, a capture, motion updates) is accepted only in that same session.
+struct FoilForegroundGate: Equatable {
+    private(set) var session = 0
+    private(set) var active = true
+
+    mutating func leave() { if active { active = false; session += 1 } }
+    mutating func enter() { if !active { active = true; session += 1 } }
+
+    /// A result started under `token` counts only if Rise has stayed in front since.
+    func accepts(_ token: Int) -> Bool { active && token == session }
+}
+
+extension View {
+    /// Rise entering or leaving the foreground, from both the scene phase and the application's
+    /// own notifications (locking the phone need not remove the view).
+    func onForeground(_ change: @escaping (Bool) -> Void) -> some View {
+        modifier(FoilForegroundWatch(change: change))
+    }
+}
+
+private struct FoilForegroundWatch: ViewModifier {
+    let change: (Bool) -> Void
+    @Environment(\.scenePhase) private var phase
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: phase) { _, p in change(p == .active) }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in change(false) }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in change(false) }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in change(true) }
+    }
 }
 
 struct FoilScan: View {
@@ -1822,7 +2013,6 @@ struct FoilScan: View {
     @State private var done = false
     /// A capture frozen at the raised instant: never released.
     @State private var frozenInstant = false
-    @Environment(\.scenePhase) private var phase
 
     init(step: MissionStep, expected: FoilCode?, onSolved: @escaping () -> Void) {
         self.step = step
@@ -1849,13 +2039,21 @@ struct FoilScan: View {
             }
             // Leaving the foreground breaks the dwell, and nothing the camera reports meanwhile
             // counts: back in front, the code must be held again in full.
-            .onChange(of: phase) { _, p in if p != .active { dwell.interrupt() } else { dwell.resume() } }
+            .onForeground { active in
+                if active { dwell.resume() } else { dwell.interrupt(); if !done, !frozenInstant { modules = nil } }
+            }
+            // A dwell that completed before a linear code's bars arrived releases when they do.
+            .onChange(of: modules) { _, m in if dwell.releases(at: Date(), hasGeometry: m != nil) { finish() } }
     }
+
+    /// Complete, but the bars are still being read from a still: no `Embossed` yet.
+    private var awaiting: Bool { !done && dwell.awaitingGeometry(at: Date(), hasGeometry: modules != nil) }
 
     private var content: some View {
         VStack(spacing: 14) {
             FoilInstruction(text: done ? "Embossed" : "Hold a code in the cut",
-                            detail: dwell.wrong ? "A different code" : (done ? nil : (expected == nil ? "Any readable code · keep it readable for \(hold.formatted()) s" : "Keep it readable for \(hold.formatted()) s")))
+                            detail: dwell.wrong ? "A different code" : (done ? nil : (awaiting ? "Keep it there · reading its bars"
+                                : (expected == nil ? "Any readable code · keep it readable for \(hold.formatted()) s" : "Keep it readable for \(hold.formatted()) s"))))
                 .padding(.top, 20)
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: dwell.since == nil)) { ctx in
                 let f = dwell.progress(at: ctx.date)
@@ -1894,7 +2092,7 @@ struct FoilScan: View {
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 32)
-                .onChange(of: f >= 1) { _, full in if full, dwell.complete(at: Date()) { finish() } }
+                .onChange(of: f >= 1) { _, full in if full, dwell.releases(at: Date(), hasGeometry: modules != nil) { finish() } }
             }
             Spacer()
         }
@@ -1917,7 +2115,8 @@ struct FoilScan: View {
     }
 
     private func finish() {
-        guard !done, !frozenInstant else { return }
+        // Never released with an empty rim.
+        guard !done, !frozenInstant, modules != nil else { return }
         done = true
         FoilHaptics.knock()
         commitLayer()

@@ -1,9 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Watches every touch in its window without taking part: each finished touch reports its glass
-/// path and the contact radii UIKit measured (SwiftUI gestures give neither radius nor a reliable
-/// path), so the waking contact can be pressed into the material exactly as it was made.
+/// Watches every touch in its window without taking part: every touch reports its glass path and the
+/// contact radii UIKit measured (SwiftUI gestures give neither radius nor a reliable path) on every
+/// sample while it is down, not only when it lifts: a Hold can finish under a finger that has not
+/// lifted yet, and that finger is the one the meeting presses into the material.
 struct FoilTouchObserver: UIViewRepresentable {
     let onTouch: ([(CGPoint, CGFloat)]) -> Void
 
@@ -59,8 +60,13 @@ struct FoilTouchObserver: UIViewRepresentable {
             }
         }
 
-        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { record(touches) }
-        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { record(touches) }
+        /// The path so far of each touch that changed: the latest sample is the finger as it is now.
+        private func report(_ touches: Set<UITouch>) {
+            for t in touches { if let p = paths[ObjectIdentifier(t)] { onTouch(p) } }
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { record(touches); report(touches) }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { record(touches); report(touches) }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
             record(touches)
             for t in touches { if let p = paths.removeValue(forKey: ObjectIdentifier(t)) { onTouch(p) } }

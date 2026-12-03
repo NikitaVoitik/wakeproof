@@ -37,12 +37,18 @@ struct RiseApp: App {
     }
 
     /// Opening Rise while a morning is open (ringing, its check ringing, or spent and silent) goes
-    /// straight to that morning, at its layer, with its target and input.
+    /// straight to that morning, at its layer, with its target and input: the one last opened
+    /// (persisted, through Week and backgrounding), else the first. A finish killed during its
+    /// release reopens its own finale.
     @MainActor
     private func openPendingMission() {
         let store = AlarmStore.shared
-        guard !DebugScene.active, store.pendingMission == nil, store.state.entry(at: Date()) != nil else { return }
-        AlarmScheduler.beginMission(configID: nil, morning: store.state.entry(at: Date())?.morning)
+        guard !DebugScene.active, store.pendingMission == nil, let entry = store.state.entry(at: Date()) else { return }
+        if entry.finish != nil {
+            AlarmScheduler.present(entry)
+        } else {
+            AlarmScheduler.beginMission(configID: nil, morning: entry.morning)
+        }
     }
 
     /// Sleeps until the next stored deadline (at most a minute at a time), then settles and syncs.

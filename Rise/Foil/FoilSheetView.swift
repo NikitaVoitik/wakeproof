@@ -54,13 +54,17 @@ private struct FoilSheetBody: View {
             // reserved lower edge carries its emergency stop in every view of the sheet: the week,
             // the edge, history, editing, the chain and capture, riding above any keyboard.
             if let (config, session) = sheet.outstandingMorning {
+                // On the keys it takes exactly `FoilKeyboardFaceLayout.emergencyBand`, the band the
+                // label editor lays its lines out above.
+                let keys = keyboardHeight > 0 ? keyboardHeight : sheet.standInKeyboard
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     FoilEmergencyStrip(configID: config.id, morning: session.key(config.id), compact: true)
-                        .padding(.top, 6)
-                        .padding(.bottom, keyboardHeight > 0 ? 8 : sheet.safeBottom)
+                        .frame(height: FoilKeyboardFaceLayout.stripHeight)
+                        .padding(.top, FoilKeyboardFaceLayout.stripTopPad)
+                        .padding(.bottom, keys > 0 ? FoilKeyboardFaceLayout.stripKeyGap : sheet.safeBottom)
                         .background(FoilInk.night.opacity(0.92))
-                        .padding(.bottom, keyboardHeight)
+                        .padding(.bottom, keys)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
@@ -419,10 +423,32 @@ struct FoilFaceOverlay: View {
             let r = CGRect(x: x - half, y: cy - tall, width: half * 2, height: tall * 2)
             return !taken.contains { $0.intersects(r) }
         } ?? min(max(preferred, free.minY + tall), free.maxY - tall)
-        return VStack(alignment: .leading, spacing: 3) {
+        // The date actually picked (its own lip), named in the readout.
+        let day = sheet.pickedDay(c)
+        let dated = day < 7 ? sheet.startOfDay(day).formatted(.dateTime.weekday(.abbreviated).day()) : nil
+        // A fine leader from the readout's near edge to the picked tip.
+        let edgeX = right ? x - half - 4 : x + half + 4
+        let leaderEnd = CGPoint(x: edgeX, y: y - tall + 18)
+        return ZStack {
+            Path { path in
+                path.move(to: leaderEnd)
+                path.addLine(to: CGPoint(x: right ? p.x + 6 : p.x - 6, y: p.y))
+            }
+            .stroke(FoilInk.bone.opacity(0.55), lineWidth: 0.6)
+            Circle().stroke(FoilInk.bone.opacity(0.7), lineWidth: 0.6).frame(width: 6, height: 6).position(p)
+            readoutText(c, dated: dated).position(x: x, y: y)
+        }
+        .allowsHitTesting(true)
+    }
+
+    private func readoutText(_ c: AlarmConfig, dated: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(c.timeText).font(.foilMono(30, .light))
                 Text(c.displayLabel).font(.foil(15))
+            }
+            if let dated {
+                Text(dated).font(.foil(13, .semibold)).tracking(0.6)
             }
             Text(FoilText.schedule(c, now: sheet.now)).font(.foil(12)).opacity(0.8)
             Text(c.enabled ? "On · hold the ridge to open it" : "Off · shim in · hold to open").font(.foil(11)).opacity(0.6)
@@ -433,7 +459,6 @@ struct FoilFaceOverlay: View {
         }
         .engraved()
         .fixedSize()
-        .position(x: x, y: y)
         .onTapGesture { sheet.clearReadout() }
     }
 
@@ -627,7 +652,7 @@ struct FoilFaceOverlay: View {
         let loosePos = CGPoint(x: min(max(void.x + 18, g.size.width / 2 + 4), max(sheet.size.width - g.size.width / 2 - 4, g.size.width / 2 + 4)),
                                y: min(void.y + 64, sheet.nearEdge.minY - g.size.height / 2 - 20))
         let k = seat
-        let piece = CGPoint(x: loosePos.x + (void.x - loosePos.x) * k, y: loosePos.y + (void.y - loosePos.y) * k)
+        let piece = FoilPatchGeometry.piece(void: void, loose: loosePos, seat: k)
         return ZStack(alignment: .topLeading) {
             FoilPatch(geometry: g, negative: true)
                 .position(void)
@@ -637,6 +662,9 @@ struct FoilFaceOverlay: View {
                 .opacity(1 - k)
                 .allowsHitTesting(false)
             Button {
+                // Accepted the moment it is pressed: the loose piece can no longer lapse while it
+                // travels home; the alarm is restored once the patch lies in its vacancy.
+                guard sheet.acceptUndo() else { return }
                 withAnimation(.easeInOut(duration: 0.7)) { seat = 1 }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(760))
@@ -644,19 +672,24 @@ struct FoilFaceOverlay: View {
                     seat = 0
                 }
             } label: {
-                VStack(spacing: 3) {
-                    FoilPatch(geometry: g, slip: 1 - k)
-                        .rotation3DEffect(.degrees(30 * (1 - k)), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.6)
-                        .shadow(color: .black.opacity(0.7 * (1 - k)), radius: 6, x: 0, y: 5)
-                    Text("loose · press it back").font(.foil(10)).engraved(FoilInk.boneDim).opacity(1 - k)
-                }
-                // Only the impression itself is the grip: whatever shares its minute stays selectable
-                // around and under the lettering.
-                .contentShape(Path(ellipseIn: CGRect(x: g.contact.x - 40, y: g.contact.y - 40, width: 80, height: 80)))
+                // The label is the patch alone (its frame is the cut's), so seated its centre is the
+                // vacancy's; the caption hangs below it without moving it.
+                FoilPatch(geometry: g, slip: 1 - k)
+                    .rotation3DEffect(.degrees(30 * (1 - k)), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.6)
+                    .shadow(color: .black.opacity(0.7 * (1 - k)), radius: 6, x: 0, y: 5)
+                    .overlay(alignment: .bottom) {
+                        Text("loose · press it back").font(.foil(10)).engraved(FoilInk.boneDim).opacity(1 - k)
+                            .fixedSize()
+                            .offset(y: 16)
+                            .allowsHitTesting(false)
+                    }
+                    // Only the impression itself is the grip: whatever shares its minute stays
+                    // selectable around and under the lettering.
+                    .contentShape(Path(ellipseIn: CGRect(x: g.contact.x - 40, y: g.contact.y - 40, width: 80, height: 80)))
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(-5 * (1 - k)))
-            .position(x: piece.x, y: piece.y + 8 * (1 - k))
+            .position(piece)
             .accessibilityLabel("Loose impression \(c.timeText) \(c.displayLabel)")
             .accessibilityHint("Press it back into its void to restore the alarm.")
         }
@@ -677,8 +710,9 @@ struct FoilCrease: View {
         let progress = session.progress?.solved ?? 0
         let steps = (session.held ?? config).missionSteps
         let current = steps[min(progress, steps.count - 1)]
-        let title = session.acceptsConfirmation(at: sheet.now) ? "Wake-up check · Answer" :
-            "Missions unfinished · Resume \(FoilSpec.name(current.kind))"
+        let title = Self.title(label: (session.held ?? config).displayLabel, kind: current.kind,
+                               check: session.acceptsConfirmation(at: sheet.now),
+                               several: store.activeSessions(now: sheet.now).count > 1)
         let y0 = size.height * 0.42, y1 = size.height * 0.52
         Button {
             AlarmScheduler.beginMission(configID: config.id, morning: session.key(config.id))
@@ -702,5 +736,12 @@ struct FoilCrease: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
+    }
+
+    /// With several mornings open the crease names the one it returns to: "Swimming · Resume Tap in order".
+    static func title(label: String, kind: MissionKind, check: Bool, several: Bool) -> String {
+        let action = check ? "Answer the wake-up check" : "Resume \(FoilSpec.name(kind))"
+        if several { return "\(label) · \(action)" }
+        return check ? "Wake-up check · Answer" : "Missions unfinished · \(action)"
     }
 }

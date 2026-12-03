@@ -85,10 +85,11 @@ final class FoilRound4SheetTests: XCTestCase {
         // The first rule below the contact is 06:50's, exactly where the sheet draws it.
         XCTAssertEqual(g.phase, CGFloat(layout.y(minute: 410) - layout.y(minute: 403)), accuracy: 0.01)
         XCTAssertEqual(g.spacing, CGFloat(layout.y(minute: 410) - layout.y(minute: 400)), accuracy: 0.01)
-        // The cut follows the impression stretched along its skid, and holds the inscription beside it.
+        // The cut follows the impression stretched along its skid, and holds the inscription beside it
+        // (each line to its own end).
         XCTAssertGreaterThan(g.along, g.across)
         XCTAssertTrue(g.outline.contains(g.contact))
-        XCTAssertTrue(g.outline.contains(CGPoint(x: g.size.width - 10, y: g.contact.y)))
+        for r in g.lineFrames { XCTAssertTrue(g.outline.contains(CGPoint(x: r.maxX - 2, y: r.midY))) }
     }
 
     // MARK: #4 coverage at seal

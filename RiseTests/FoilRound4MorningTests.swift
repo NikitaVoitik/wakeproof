@@ -86,7 +86,10 @@ final class FoilRound4MorningTests: XCTestCase {
         let c = firstTrain(check: 8)
         var st = morning(c)
         XCTAssertTrue(AlarmScheduler.complete(&st, configID: c.id, now: at(6, 50), escaped: false))
-        // Before it rings: not an entry, but the stop strip keeps the same morning.
+        // Before it rings: no morning to resume (only the finish's own finale, until it is seen),
+        // but the stop strip keeps the same morning.
+        XCTAssertNotNil(st.entry(at: at(6, 55))?.finish)
+        st.finish?.seen = true
         XCTAssertNil(st.entry(at: at(6, 55)))
         let s = store(st)
         XCTAssertEqual(s.outstandingMornings(now: at(6, 55)).first?.1.phase, .check)
@@ -359,10 +362,11 @@ final class FoilRound4MorningTests: XCTestCase {
                   .armed(r.id, attempt: 1, ordinal: 2), .restart(r.id, attempt: 1), .endpoint(r.id, attempt: 0), .endpoint(r.id, attempt: 1)] {
             XCTAssertTrue(picks.contains(p), "\(p)")
         }
-        XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 0)), "Check missed · no answer by 07:00 · mission one came back")
-        XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 1)), "I’m up 07:16 · attempt 2 · both impressions kept")
+        XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 0)), "Check for 06:58 missed · no answer by 07:00 · mission one came back")
+        XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 1)), "I’m up 07:16:00 · check for 07:15 · attempt 2 · both impressions kept")
         XCTAssertEqual(FoilHistoryView.detail(r, .backup(r.id, attempt: 1, ordinal: 1)),
-                       "Backup 1 for 07:03 rang · stopped 07:03 · when it began is unknown · attempt 2")
+                       "Backup 1 for 07:03 · rang by 07:03:10 · when it began is unknown · 1 backup rang · attempt 2")
+        XCTAssertTrue(picks.contains(.observation(r.id, attempt: 1, ordinal: 1)))
         XCTAssertEqual(FoilHistoryView.detail(r, .armed(r.id, attempt: 1, ordinal: 2)), "Backup 2 armed for 07:06 · whether it rang is unknown · attempt 2")
         XCTAssertEqual(FoilHistoryView.detail(r, .restart(r.id, attempt: 1)), "Restarted chain · finished again 07:07 · 1 backup rang")
         // Both contacts are kept with the occurrence: last night's and the waking touches.

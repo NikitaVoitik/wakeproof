@@ -13,6 +13,8 @@ struct FoilHistoryMap: Equatable {
         case backup(UUID, attempt: Int, ordinal: Int)
         /// A backup armed whose delivery is unknown.
         case armed(UUID, attempt: Int, ordinal: Int)
+        /// Where a rung backup was observed (seen alerting, its Stop, its Mission), at its own time.
+        case observation(UUID, attempt: Int, ordinal: Int)
         /// That attempt's wake-up check (a paired print, or an open one).
         case check(UUID, attempt: Int)
         /// A restarted attempt's segment.
@@ -21,7 +23,7 @@ struct FoilHistoryMap: Equatable {
 
         var id: UUID {
             switch self {
-            case .trace(let i), .endpoint(let i, _), .backup(let i, _, _), .armed(let i, _, _), .check(let i, _),
+            case .trace(let i), .endpoint(let i, _), .backup(let i, _, _), .armed(let i, _, _), .observation(let i, _, _), .check(let i, _),
                  .restart(let i, _), .emergency(let i): i
             }
         }
@@ -44,29 +46,34 @@ struct FoilHistoryMap: Equatable {
         var known: Bool
         var observedAt: Date?
         var evidence: RingEvidence? = nil
-        /// Delivery at the appointment is known (seen alerting within a minute of it): a solid hole
-        /// at `at`. Otherwise a rung backup is an outline at its appointment with a solid mark where
-        /// the evidence was observed (`actionAt`).
+        /// Delivery itself has a timestamp: a solid hole placed exactly there (`deliveredAt`).
+        /// Otherwise a rung backup is an open outline at its appointment, with the observation
+        /// (seen alerting, its Stop, its Mission) a mark of its own at `actionAt`: it rang by then.
         var delivered: Bool = false
         var actionAt: TimeInterval? = nil
-
-        /// How close to its appointment an alert must be seen for its delivery time to count as known.
-        static let deliveryWindow: TimeInterval = 60
+        /// When delivery began, where it was timestamped.
+        var deliveredAt: TimeInterval? = nil
     }
 
     struct Check: Equatable {
         var attempt: Int
+        /// When the check began ringing, only where delivery has its own timestamp.
         var rang: TimeInterval?
+        /// The answer (or stop, or the closing of the window).
         var at: TimeInterval
         var passed: Bool
         /// This morning's confirming contact (paired with the record's evening print).
         var waking: TouchPrint?
+        /// The check's own appointment, kept open where its delivery time is not known.
+        var appointment: TimeInterval? = nil
     }
 
     var segments: [Segment] = []
     var holes: [Hole] = []
     var checks: [Check] = []
     var emergency: TimeInterval?
+    /// The appointment of a check the emergency stop cancelled (during its window, or before it rang).
+    var stoppedCheck: TimeInterval?
     /// Last night's contact as it was when the morning rang.
     var evening: TouchPrint?
 
@@ -110,24 +117,31 @@ struct FoilHistoryMap: Equatable {
                 var h = Hole(attempt: a, ordinal: m.ordinal ?? (holes.filter { $0.attempt == a }.count + 1),
                              at: off(m.at), known: m.kind == .backup, observedAt: m.observedAt, evidence: m.evidence)
                 if h.known {
-                    let seen = m.observedAt.map { $0.timeIntervalSince(m.at) }
-                    if let seen, m.evidence == .alerting, seen >= -1, seen <= Hole.deliveryWindow {
+                    // Only a timestamped delivery places the ring itself. Seeing it (however soon
+                    // after its appointment) proves only that it rang by then.
+                    if let d = m.deliveredAt {
                         h.delivered = true
-                    } else if let o = m.observedAt {
-                        h.actionAt = off(o)
-                    } else {
-                        // Older records kept no observation time: the ring is known, its time is not.
-                        h.actionAt = nil
+                        h.deliveredAt = off(d)
                     }
+                    // Older records kept no observation time: the ring is known, its time is not.
+                    h.actionAt = m.observedAt.map(off)
                 }
                 holes.append(h)
             }
+            // A check: its appointment stays open unless its delivery was timestamped; the answer
+            // (or the stop) is placed at its own time.
+            let rang = mine.last { $0.kind == .checkRang }
+            let rangAt = rang?.deliveredAt.map(off)
+            func appointment(_ m: WakeMark) -> TimeInterval? { (m.appointment ?? rang?.at).map(off) }
             if let passed = mine.last(where: { $0.kind == .checkPassed }) {
-                checks.append(Check(attempt: a, rang: mine.last { $0.kind == .checkRang }.map { off($0.at) },
-                                    at: off(passed.at), passed: true, waking: passed.print))
+                checks.append(Check(attempt: a, rang: rangAt, at: off(passed.at), passed: true, waking: passed.print,
+                                    appointment: appointment(passed)))
             } else if let missed = mine.last(where: { $0.kind == .checkMissed }) {
-                checks.append(Check(attempt: a, rang: mine.last { $0.kind == .checkRang }.map { off($0.at) },
-                                    at: off(missed.at), passed: false, waking: nil))
+                checks.append(Check(attempt: a, rang: rangAt, at: off(missed.at), passed: false, waking: nil,
+                                    appointment: appointment(missed)))
+            } else if let stop = mine.last(where: { $0.kind == .emergency }), let appt = stop.appointment ?? rang?.at {
+                // Stopped during (or before) the check: its appointment is kept; the cut is the stop.
+                stoppedCheck = off(appt)
             }
         }
         if r.outcome == .escaped {
@@ -143,6 +157,9 @@ struct FoilHistoryMap: Equatable {
         return all.max()
     }
 
+    /// Backups Rise has evidence rang in one attempt.
+    func rang(attempt: Int) -> Int { holes.filter { $0.attempt == attempt && $0.known }.count }
+
     /// Every individually selectable element of the morning.
     func picks(_ id: UUID) -> [Pick] {
         var out: [Pick] = []
@@ -150,7 +167,10 @@ struct FoilHistoryMap: Equatable {
             out.append(.endpoint(id, attempt: s.attempt))
             if s.attempt > 0 { out.append(.restart(id, attempt: s.attempt)) }
         }
-        for h in holes { out.append(h.known ? .backup(id, attempt: h.attempt, ordinal: h.ordinal) : .armed(id, attempt: h.attempt, ordinal: h.ordinal)) }
+        for h in holes {
+            out.append(h.known ? .backup(id, attempt: h.attempt, ordinal: h.ordinal) : .armed(id, attempt: h.attempt, ordinal: h.ordinal))
+            if h.known, h.actionAt != nil { out.append(.observation(id, attempt: h.attempt, ordinal: h.ordinal)) }
+        }
         for c in checks { out.append(.check(id, attempt: c.attempt)) }
         if emergency != nil { out.append(.emergency(id)) }
         return out

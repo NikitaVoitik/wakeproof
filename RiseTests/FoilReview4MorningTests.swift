@@ -264,18 +264,22 @@ final class FoilReview4MorningTests: XCTestCase {
         XCTAssertEqual(h.at, 180, accuracy: 0.5)
         XCTAssertEqual(h.actionAt ?? -1, 300, accuracy: 0.5)
         XCTAssertEqual(FoilHistoryView.detail(r, .backup(r.id, attempt: 0, ordinal: 1)),
-                       "Backup 1 for 06:46 rang · stopped 06:48 · when it began is unknown")
+                       "Backup 1 for 06:46 · rang by 06:48:00 · when it began is unknown · 1 backup rang")
+        XCTAssertEqual(FoilHistoryView.detail(r, .observation(r.id, attempt: 0, ordinal: 1)),
+                       "Stopped from the alarm 06:48:00 · backup 1 for 06:46 · 1 backup rang")
     }
 
-    func testOnlyAnAlertSeenAtItsAppointmentPunchesAPreciselyTimedHole() {
+    func testNoSightingPunchesAPreciselyTimedHoleOnlyATimestampedDeliveryDoes() {
+        // Review round 5, #8: a sighting 20 s after the appointment proves only that it rang by
+        // then (the 60-second window is gone).
         let r = record(marks: [
             WakeMark(kind: .backup, at: at(6, 46), attempt: 0, ordinal: 1, observedAt: at(6, 46, 20), evidence: .alerting),
             WakeMark(kind: .backup, at: at(6, 49), attempt: 0, ordinal: 2, observedAt: at(6, 52), evidence: .alerting),
             WakeMark(kind: .armed, at: at(6, 52), attempt: 0, ordinal: 3),
         ])
         let map = FoilHistoryMap(r)
-        XCTAssertTrue(map.holes[0].delivered)
-        XCTAssertNil(map.holes[0].actionAt)
+        XCTAssertFalse(map.holes[0].delivered)
+        XCTAssertEqual(map.holes[0].actionAt ?? -1, 200, accuracy: 0.5)
         XCTAssertFalse(map.holes[1].delivered, "seen three minutes late: rang, but not when")
         XCTAssertEqual(map.holes[1].actionAt ?? -1, 540, accuracy: 0.5)
         XCTAssertFalse(map.holes[2].known)

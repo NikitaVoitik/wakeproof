@@ -96,9 +96,17 @@ struct WakeMark: Codable, Equatable, Hashable, Sendable {
     var observedAt: Date? = nil
     /// How the ring was seen.
     var evidence: RingEvidence? = nil
+    /// When the ring itself began, only where delivery has its own timestamp. Seeing it alerting,
+    /// its Stop or an answer in Rise proves only that it rang by `observedAt`.
+    var deliveredAt: Date? = nil
+    /// A check's own appointment (the answer, stop or miss is `at`).
+    var appointment: Date? = nil
 
     init(kind: Kind, at: Date, x: Double? = nil, y: Double? = nil, attempt: Int? = nil, print: TouchPrint? = nil,
-         ordinal: Int? = nil, observedAt: Date? = nil, evidence: RingEvidence? = nil) {
+         ordinal: Int? = nil, observedAt: Date? = nil, evidence: RingEvidence? = nil, deliveredAt: Date? = nil,
+         appointment: Date? = nil) {
+        self.deliveredAt = deliveredAt
+        self.appointment = appointment
         self.kind = kind
         self.at = at
         self.x = x
