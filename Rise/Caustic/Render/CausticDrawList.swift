@@ -133,6 +133,13 @@ struct CausticMeshBuilder {
         triOut(a, c, d, inside: inside, part: part)
     }
 
+    /// Quad seen from inside a cavity (chamber shell, well walls): its normal
+    /// points toward `inside`, so the camera within sees its front face.
+    mutating func quadIn(_ a: F3, _ b: F3, _ c: F3, _ d: F3, inside: F3, part: Float = 0) {
+        let centre = (a + b + c + d) / 4
+        quadOut(a, b, c, d, inside: centre + (centre - inside), part: part)
+    }
+
     /// Smooth-shaded quad with explicit per-corner normals.
     mutating func smoothQuad(_ p: [F3], _ n: [F3], uv: [F2] = [.zero, .zero, .zero, .zero], part: Float = 0) {
         for i in [0, 1, 2, 0, 2, 3] { verts.append(CausticVertex(p: p[i], n: n[i], uv: uv[i], part: part)) }
@@ -380,7 +387,7 @@ struct CausticMeshBuilder {
             body {
                 for (dx, z, r) in [(-0.18 as Float, 0.48 as Float, 0.16 as Float), (0.18, 0.48, 0.16), (0, 0.8, 0.18)] {
                     lathe([(0, -0.07), (r * 0.7, -0.05), (r, 0), (r * 0.7, 0.05), (0, 0.07)], segments: 24,
-                          transform: { F3($0.x + dx, $0.z, $0.y + z) }, normalTransform: { F3($0.x, $0.z, $0.y) })
+                          transform: { F3($0.x + dx, $0.z, -$0.y + z) }, normalTransform: { F3($0.x, $0.z, -$0.y) })
                 }
             }
             parts {
@@ -389,7 +396,7 @@ struct CausticMeshBuilder {
                     torus(R: r, r: 0.018, segments: 24, sides: 6, part: M)
                     let tr = verts.count
                     // Rotate the just-added bezel to face +y and move it into place.
-                    for i in (tr - 24 * 6 * 6)..<tr { var v = verts[i]; v.p = F3(v.p.x + dx, v.p.z, v.p.y + z); v.n = F3(v.n.x, v.n.z, v.n.y); verts[i] = v }
+                    for i in (tr - 24 * 6 * 6)..<tr { var v = verts[i]; v.p = F3(v.p.x + dx, v.p.z, -v.p.y + z); v.n = F3(v.n.x, v.n.z, -v.n.y); verts[i] = v }
                 }
             }
         case .photo:
@@ -397,10 +404,10 @@ struct CausticMeshBuilder {
             body { lathe([(0, 0), (0.24, 0), (0.24, 0.74), (0.18, 0.86), (0, 0.9)], segments: 6) }
             parts {
                 lathe([(0.15, 0), (0.15, 0.36), (0.12, 0.4), (0.07, 0.38), (0.05, 0.3)], segments: 24, part: M,
-                      transform: { F3($0.x, $0.z + 0.05, $0.y + 0.5) }, normalTransform: { F3($0.x, $0.z, $0.y) })
+                      transform: { F3($0.x, $0.z + 0.05, -$0.y + 0.5) }, normalTransform: { F3($0.x, $0.z, -$0.y) })
                 disc(r: 0.05, segments: 20, part: D)
                 let tr = verts.count
-                for i in (tr - 20 * 3)..<tr { var v = verts[i]; v.p = F3(v.p.x, 0.36, v.p.y + 0.5); v.n = F3(0, 1, 0); verts[i] = v }
+                for i in (tr - 20 * 3)..<tr { var v = verts[i]; v.p = F3(v.p.x, 0.36, -v.p.y + 0.5); v.n = F3(0, 1, 0); verts[i] = v }
             }
         case .scan:
             // Slotted diffraction crystal.
@@ -499,6 +506,9 @@ struct CausticDrawList {
     var items: [Item] = []
     var dynamic = CausticMeshBuilder()
     var lightLines: [LineVertex] = []
+    /// Light lying on the stone that standing crystal must hide and refract:
+    /// also drawn into the half-resolution "behind the glass" pre-pass.
+    var behindLines: [LineVertex] = []
     var inkLines: [LineVertex] = []
     var lightText: [TextVertex] = []
     var inkText: [TextVertex] = []
@@ -555,7 +565,8 @@ struct CausticDrawList {
 
     // MARK: Lines
 
-    mutating func line(_ pts: [V3], width: Float, color: F3, alpha: Float = 1, ink: Bool = false, soft: Float = 1, cut: Bool = false) {
+    mutating func line(_ pts: [V3], width: Float, color: F3, alpha: Float = 1, ink: Bool = false, soft: Float = 1, cut: Bool = false,
+                       refracted: Bool = false) {
         guard alpha > 0.002, pts.count >= 2 else { return }
         // A closed loop joins its last segment back onto the first seamlessly.
         let closed = pts.count > 3 && simd_distance(pts[0], pts[pts.count - 1]) < 1e-6
@@ -568,6 +579,7 @@ struct CausticDrawList {
             for (side, end) in quad {
                 let v = LineVertex(a: a, b: b, prev: prev, next: next, color: col, params: F4(side, end, width, soft))
                 if cut { cutLines.append(v) } else if ink { inkLines.append(v) } else { lightLines.append(v) }
+                if refracted && !cut && !ink { behindLines.append(v) }
             }
         }
     }

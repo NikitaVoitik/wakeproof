@@ -25,11 +25,13 @@ struct CausticDiffractionScan: View {
 
     var body: some View {
         VStack(spacing: 14) {
+            // The header switches cleanly (no crossfade of two strings over each other).
             Text(header)
                 .font(CausticType.engraved(9))
                 .tracking(1.2)
+                .contentTransition(.identity)
                 .projectedLight(mismatch ? CausticPalette.ember : clear ? CausticPalette.gold : CausticPalette.ivory.opacity(0.8), bloom: 3)
-                .animation(.easeOut(duration: 0.15), value: mismatch)
+                .transaction { $0.animation = nil }
             ZStack {
                 CausticSlitAperture(rig: rig, locked: pulling != nil || clear, mismatch: mismatch)
                 // Bars pulled optically out of the video toward the crystal.

@@ -206,12 +206,14 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
         float3 seen = behind.sample(smp, uv).rgb;
         float3 sigmaA = mix(float3(0.006, 0.011, 0.021), float3(0.060, 0.056, 0.050), smoke);
         float3 transmit = exp(-sigmaA * path);
-        float edge = pow(1.0 - NV, 3.0);
+        // TIR fire gathers only where facets graze the view (chamfers, crowns);
+        // broad faces stay clear so the body reads as deep transparent crystal.
+        float edge = pow(1.0 - NV, 5.0);
         // Facet-dependent dispersion of the trapped light (warm only).
         float facet = hash(floor(Nf.xy * 9.0 + Nf.z * 3.0));
         float3 fire = it.emission.rgb * it.emission.w * mix(float3(1.06, 0.95, 0.80), float3(0.92, 0.80, 0.60), facet);
         // (The internal beam core itself is a light filament drawn through the body.)
-        float3 inner = fire * (0.02 + 2.6 * edge);
+        float3 inner = fire * (0.01 + 3.0 * edge);
         float3 R = reflect(-V, Nf);
         float3 refl = env(R, L, 0.03) * F * 1.4;
         float3 H = normalize(L + V);

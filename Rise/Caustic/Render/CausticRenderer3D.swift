@@ -71,6 +71,10 @@ extension CausticCamera {
 /// soft-clip composite. Draws only when a new list arrives (idle = static).
 @MainActor
 final class CausticRenderer3D: NSObject, MTKViewDelegate {
+    /// The winding outward faces project to. Every mesh builder winds CCW about
+    /// its outward normal; the Kooima basis (+x right, +y down, +z toward the
+    /// eye) mirrors that on screen, so true front faces are clockwise in NDC.
+    nonisolated static let frontWinding: MTLWinding = .clockwise
     let device: MTLDevice
     private let queue: MTLCommandQueue
     private var meshOpaque: MTLRenderPipelineState!
@@ -79,6 +83,7 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
     private var floorPipe1: MTLRenderPipelineState!
     private var meshOpaque1: MTLRenderPipelineState!
     private var lineInk1: MTLRenderPipelineState!
+    private var lineLight1: MTLRenderPipelineState!
     private var textInk1: MTLRenderPipelineState!
     private var floorPipe: MTLRenderPipelineState!
     private var lineLight: MTLRenderPipelineState!
@@ -99,6 +104,8 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
     private var depthNone: MTLDepthStencilState!
 
     private var cache: [CausticMeshKey: (MTLBuffer, Int)] = [:]
+
+    private var meshCentres: [CausticMeshKey: F3] = [:]
     private var floorMesh: (key: SIMD4<Float>, buffer: MTLBuffer, count: Int)?
 
     private var msaa: MTLTexture?
@@ -164,6 +171,7 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         floorPipe1 = try pipe("c3d_floorVertex", "c3d_floorFragment", samples: 1)
         meshOpaque1 = try pipe("c3d_meshVertex", "c3d_meshFragment", samples: 1, blend: alpha)
         lineInk1 = try pipe("c3d_lineVertex", "c3d_lineInkFragment", samples: 1, blend: alpha)
+        lineLight1 = try pipe("c3d_lineVertex", "c3d_lineLightFragment", samples: 1, blend: add)
         textInk1 = try pipe("c3d_textVertex", "c3d_textInkFragment", samples: 1, blend: alpha)
         viewPipe = try pipe("c3d_viewVertex", "c3d_viewFragment", blend: alpha)
         viewPipe1 = try pipe("c3d_viewVertex", "c3d_viewFragment", samples: 1, blend: alpha)
@@ -253,6 +261,25 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         }
     }
 
+    /// World-space bounding-box centre of an item's mesh.
+    private func worldCentre(_ it: CausticDrawList.Item, _ l: CausticDrawList) -> F3 {
+        let local: F3
+        switch it.mesh {
+        case .cached(let key):
+            if let c = meshCentres[key] { local = c } else { _ = mesh(key); local = meshCentres[key] ?? .zero }
+        case .dynamic(let r):
+            local = Self.boundsCentre(l.dynamic.verts[r])
+        }
+        let w = it.model * F4(local, 1)
+        return F3(w.x, w.y, w.z)
+    }
+
+    private static func boundsCentre<S: Sequence>(_ v: S) -> F3 where S.Element == CausticVertex {
+        var lo = F3(repeating: .greatestFiniteMagnitude), hi = -lo
+        for x in v { lo = simd_min(lo, x.p); hi = simd_max(hi, x.p) }
+        return lo.x <= hi.x ? (lo + hi) / 2 : .zero
+    }
+
     private func mesh(_ key: CausticMeshKey) -> (MTLBuffer, Int)? {
         if let m = cache[key] { return m }
         var b = CausticMeshBuilder()
@@ -266,6 +293,7 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         }
         guard !b.verts.isEmpty, let buf = device.makeBuffer(bytes: b.verts, length: b.verts.count * MemoryLayout<CausticVertex>.stride) else { return nil }
         cache[key] = (buf, b.verts.count)
+        meshCentres[key] = Self.boundsCentre(b.verts)
         return (buf, b.verts.count)
     }
 
@@ -392,7 +420,7 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             enc.setRenderPipelineState(pre ? meshOpaque1 : meshOpaque)
             enc.setDepthStencilState(depthWrite)
             enc.setCullMode(.back)
-            enc.setFrontFacing(.counterClockwise)
+            enc.setFrontFacing(Self.frontWinding)
             for it in l.items where it.material.kind != .glass { drawItem(enc, it) }
             // 3. Engraved typography and ink grooves.
             enc.setCullMode(.none)
@@ -466,6 +494,10 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             bp.depthAttachment.storeAction = .dontCare
             if let e = cmd.makeRenderCommandEncoder(descriptor: bp) {
                 encodeOpaque(e, pre: true, pxScale: scale / 2, pxW: behind.width, pxH: behind.height)
+                // Light on the stone behind standing crystal, so it refracts through it.
+                e.setCullMode(.none)
+                e.setDepthStencilState(depthTest)
+                drawLines(e, l.behindLines, lineLight1)
                 e.endEncoding()
             }
         }
@@ -487,18 +519,23 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
 
         // 4. Transmissive crystal, far → near, inner faces then outer faces.
         let eye = l.camera.eye.f
-        let glass = l.items.filter { $0.material.kind == .glass }.sorted {
-            simd_distance(F3($0.model.columns.3.x, $0.model.columns.3.y, $0.model.columns.3.z), eye) >
-            simd_distance(F3($1.model.columns.3.x, $1.model.columns.3.y, $1.model.columns.3.z), eye)
-        }
+        // Sorted by each mesh's true world centre (not its model origin, which
+        // for a prism is one end).
+        let glass = l.items.filter { $0.material.kind == .glass }
+            .map { ($0, simd_distance(worldCentre($0, l), eye)) }
+            .sorted { $0.1 > $1.1 }.map(\.0)
         enc.setRenderPipelineState(meshGlass)
-        enc.setDepthStencilState(depthTest)
         for it in glass {
+            enc.setDepthStencilState(depthTest)
             enc.setCullMode(.front)
             drawItem(enc, it)
+            // Solid crystal's outer face writes depth so light on the stone behind
+            // it is hidden (and seen refracted instead); thin panes stay see-through.
+            enc.setDepthStencilState(it.material.opacity >= 0.3 ? depthWrite : depthTest)
             enc.setCullMode(.back)
             drawItem(enc, it)
         }
+        enc.setDepthStencilState(depthTest)
 
         // 5. Projected light.
         enc.setCullMode(.none)

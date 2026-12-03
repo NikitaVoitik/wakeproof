@@ -1,5 +1,6 @@
 import XCTest
 import simd
+import Metal
 @testable import Rise
 
 /// Review r1 logic: the Metal projection, the Vernier loupe gain, bench detents,
@@ -30,6 +31,45 @@ final class CausticChamberTests: XCTestCase {
                     XCTAssertTrue((0...1).contains(z), "depth \(z) outside the clip range")
                 }
             }
+        }
+    }
+
+    /// Outward-wound meshes (CCW about their outward normal, as every builder
+    /// emits them) must project to the winding the renderer treats as front.
+    /// The Kooima basis maps +x right, +y down, +z toward the eye, so that is
+    /// clockwise in Metal's y-up NDC.
+    func testOutwardFacesProjectWithRendererFrontWinding() {
+        var b = CausticMeshBuilder()
+        b.box(F3(201, 430, -100), F3(30, 18, 22), chamfer: 3)
+        b.lathe([(8, -3), (14, -3), (14, 2), (12, 3), (8, 3), (8, -3)], segments: 24, transform: { $0 + F3(120, 300, -40) })
+        var disc = CausticMeshBuilder()
+        disc.disc(r: 10)
+        b.verts += disc.verts.map { var v = $0; v.p += F3(300, 600, -30); return v }
+        let poses = [
+            CausticPose.zenith(size: size, depth: CausticScene.depth),
+            CausticPose(pitch: 50, focus: V3(201, 413, -120), eyeDistance: 560, planeDistance: 30, zoom: 1.4),
+        ]
+        for pose in poses {
+            let cam = pose.camera(size: size, tilt: SIMD2(0.05, -0.03))
+            let vp = cam.viewProjection()
+            var cw = 0, ccw = 0
+            for t in stride(from: 0, to: b.verts.count, by: 3) {
+                let p = (0..<3).map { b.verts[t + $0].p }
+                let n = simd_cross(p[1] - p[0], p[2] - p[0])
+                guard simd_length(n) > 1e-4 else { continue }
+                // Geometric winding agrees with the stored (shading) normal.
+                XCTAssertGreaterThan(simd_dot(n, b.verts[t].n), 0)
+                let c = (p[0] + p[1] + p[2]) / 3
+                let toEye = F3(Float(cam.eye.x), Float(cam.eye.y), Float(cam.eye.z)) - c
+                guard simd_dot(simd_normalize(n), simd_normalize(toEye)) > 0.05 else { continue }
+                let q = p.map { v -> SIMD2<Float> in let h = vp * SIMD4(v, 1); return SIMD2(h.x / h.w, h.y / h.w) }
+                let area = (q[1].x - q[0].x) * (q[2].y - q[0].y) - (q[2].x - q[0].x) * (q[1].y - q[0].y)
+                if area < 0 { cw += 1 } else if area > 0 { ccw += 1 }
+            }
+            XCTAssertGreaterThan(cw + ccw, 20)
+            let projected: MTLWinding = cw > ccw ? .clockwise : .counterClockwise
+            XCTAssertEqual(min(cw, ccw), 0, "mixed winding on eye-facing faces")
+            XCTAssertEqual(projected, CausticRenderer3D.frontWinding)
         }
     }
 

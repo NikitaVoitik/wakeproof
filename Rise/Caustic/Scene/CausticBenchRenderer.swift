@@ -204,7 +204,8 @@ struct CausticBenchRenderer {
             let r1 = Self.innerRing - (m % 5 == 0 ? 7 : 3.5)
             let lit = m == minute
             d.line([at(cos(ang) * (Self.innerRing - 2.5), sin(ang) * (Self.innerRing - 2.5), 0.3), at(cos(ang) * r1, sin(ang) * r1, 0.3)],
-                   width: lit ? 1.5 : (m % 5 == 0 ? 0.7 : 0.45), color: lit ? CausticLight.gold * 1.4 : CausticLight.nowSilver * 0.3, alpha: a, soft: lit ? 1.2 : 0.3)
+                   width: lit ? 1.5 : (m % 5 == 0 ? 0.7 : 0.45), color: lit ? CausticLight.gold * 1.4 : CausticLight.nowSilver * 0.3, alpha: a, soft: lit ? 1.2 : 0.3,
+                   refracted: true)
         }
         // Razor caustic numerals projected in front of the ridge (the fuse countdown replaces them).
         if scene.fuseEnd == nil {
@@ -256,7 +257,7 @@ struct CausticBenchRenderer {
                 let t = -.pi / 2 + 2 * .pi * frac * Double(i) / 90
                 return at(cos(t) * r, sin(t) * r, 0.6)
             }
-            d.line(pts, width: 1.6, color: CausticLight.gold * 1.4, alpha: a, soft: 2)
+            d.line(pts, width: 1.6, color: CausticLight.gold * 1.4, alpha: a, soft: 2, refracted: true)
             let headA = -.pi / 2 + 2 * .pi * frac
             d.spark(at(cos(headA) * r, sin(headA) * r, 3), size: 2.4, fire: CausticLight.ivory, intensity: 1.2, alpha: a)
             d.anamorphic("\(Int(left.rounded(.up)))", .readout, at: at(0, Self.readoutDY, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 22,
@@ -499,7 +500,9 @@ struct CausticBenchRenderer {
 
     /// The reading bevel the label is inscribed on: (centre, baseline, glyph-down).
     func plinthPlane() -> (V3, V3, V3) {
-        (at(0, CausticBenchStation.plinthDY + 9, 3.6), V3(1, 0, 0), simd_normalize(V3(0, 8, -6)))
+        // On the bevel ((14, 1) → (6, 7) in the slab profile: z = 4.75 at y = 9),
+        // raised 1 pt along its normal (0, 0.6, 0.8) so the glyphs clear the stone.
+        (at(0, CausticBenchStation.plinthDY + 9.6, 5.55), V3(1, 0, 0), simd_normalize(V3(0, 8, -6)))
     }
 
     private func plinth(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
@@ -576,8 +579,11 @@ struct CausticBenchRenderer {
         d.mesh(m, .brass(polish: 0.26, brushed: 0.2, knurl: 40), alpha: a) {
             $0.lathe([(5.5, -3), (9, -3), (9, 1.6), (8.2, 2.4), (6.2, 2.4), (5.5, 1.6), (5.5, -3)], segments: 40)
         }
-        d.add(.disc, m * CausticMatrix.translate(V3(0, 0, 0.6)) * CausticMatrix.scale(F3(5.5, -5.5, 1)),
-              on ? .light(CausticLight.candle * 1.3) : .obsidian, alpha: a)
+        // Recessed obsidian lens; when lit, a warm filament glows inside it.
+        d.add(.disc, m * CausticMatrix.translate(V3(0, 0, 0.6)) * CausticMatrix.scale(F3(5.5, 5.5, 1)), .obsidian, alpha: a)
+        if on {
+            d.add(.disc, m * CausticMatrix.translate(V3(0, 0, 0.8)) * CausticMatrix.scale(F3(3.6, 3.6, 1)), .light(CausticLight.candle * 0.78), alpha: a)
+        }
         if on { d.lights.append(.init(position: (c + f.normal * 8).f, radius: 40, color: CausticLight.candle * (0.25 * a))) }
     }
 
@@ -602,7 +608,7 @@ struct CausticBenchRenderer {
         // The recessed glass plate: the live image lands on it in candle amber.
         d.viewports.append(.init(centre: f.p(0, 0, -3.0), u: f.right * Double(R), v: f.down * Double(R), circle: true,
                                  lift: 0.5, flash: flash, alpha: a * (denied ? 0 : 1)))
-        d.add(.disc, f.matrix(at: 0, 0, -3.3) * CausticMatrix.scale(F3(R, -R, 1)), .obsidian, alpha: a)
+        d.add(.disc, f.matrix(at: 0, 0, -3.3) * CausticMatrix.scale(F3(R, R, 1)), .obsidian, alpha: a)
         d.add(.disc, f.matrix(at: 0, 0, -2.6) * CausticMatrix.scale(F3(R, R, 1)), .crystal(fire: CausticLight.amber, glow: 0.05, opacity: 0.12), alpha: a)
         // Glass sheen arc across the plate.
         let sheen = stride(from: 200.0, through: 250, by: 5).map { deg -> V3 in
@@ -620,7 +626,7 @@ struct CausticBenchRenderer {
         d.mesh(sm * CausticMatrix.translate(V3(0, 0, pressed ? -1.2 : 0)), .brass(polish: 0.25, brushed: 0.2, knurl: 72), alpha: a) {
             $0.lathe([(11, -4), (17, -4), (17, 1.8), (16.2, 2.8), (11.8, 2.8), (11, 1.8), (11, -4)], segments: 72)
         }
-        d.add(.disc, sm * CausticMatrix.translate(V3(0, 0, -1)) * CausticMatrix.scale(F3(11, -11, 1)), .obsidian, alpha: a)
+        d.add(.disc, sm * CausticMatrix.translate(V3(0, 0, -1)) * CausticMatrix.scale(F3(11, 11, 1)), .obsidian, alpha: a)
         d.line((0...48).map { t -> V3 in let ang = Double(t) / 48 * 2 * .pi; return s + f.right * cos(ang) * 14 + f.down * sin(ang) * 14 + f.normal * 3 },
                width: 0.6, color: CausticLight.brassLit * (pressed ? 1.4 : 0.6), alpha: a, soft: 0.8)
         torchStud(obscuraTorch(f), f, on: rig.torch, &d, a)
@@ -686,7 +692,7 @@ struct CausticBenchRenderer {
                        color: CausticLight.gold * Float(0.6 + Double(b % 5) * 0.18), alpha: a, soft: 1.2)
             }
         }
-        d.anamorphic("PINCH TO CLOSE", .engraved, at: f.p(-12, H + (locked == nil ? 34 : 56), 0), a: f.right, b: f.down, points: 6.5,
+        d.anamorphic("PINCH TO CLOSE", .engraved, at: f.p(0, H + (locked == nil ? 34 : 56), 0), a: f.right, b: f.down, points: 6.5,
                      color: CausticLight.brass * 1.3, alpha: a)
     }
 }

@@ -274,8 +274,8 @@ enum CausticBenchStation: CaseIterable {
     static let irisRail: ClosedRange<Double> = 500...660
     static let frontMirrorDX = -134.0
     static func rearMirrorDX(gap: Double) -> Double { frontMirrorDX - 40 - (gap - 1) * 28 }
-    static let flintDX = -96.0
-    static let flintDY = 52.0
+    static let flintDX = -102.0
+    static let flintDY = 82.0
     static let plinthDY = 150.0
     static let bridgeDY = -100.0
     static let panRange: ClosedRange<Double> = -260...620

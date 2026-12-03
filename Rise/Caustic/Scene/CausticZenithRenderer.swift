@@ -79,8 +79,14 @@ struct CausticZenithRenderer {
             // the off-axis projection keeps such glyphs upright and unsheared under tilt.
             wp.x += 7
             let warm = h == Int(layout.nowMinute) / 60
+            // The loupe rod's end would split a bevel numeral it crosses: those step aside while it is open.
+            var na = a
+            if let band = loupeBand {
+                let inside = sy > band.y0 - 8 && sy < band.y1 + 8
+                if inside { na *= Float(1 - band.k) }
+            }
             d.anamorphic(String(format: "%02d", h), .readout, at: wp, a: V3(1, 0, 0), b: V3(0, 1, 0), points: 7.5,
-                         color: (warm ? CausticLight.gold : CausticLight.brassLit) * (warm ? 1.1 : 0.62), alpha: a, weight: 0.4)
+                         color: (warm ? CausticLight.gold : CausticLight.brassLit) * (warm ? 1.1 : 0.62), alpha: na, weight: 0.4)
             // Fine brass graduation on the floor margin (clear of the readout column).
             d.line([layout.floor(x: k + 3, linear: linear, lift: 0.2), layout.floor(x: 19, linear: linear, lift: 0.2)],
                    width: 0.7, color: CausticLight.brassLit * 0.5, alpha: a, soft: 0.3)
@@ -209,6 +215,20 @@ struct CausticZenithRenderer {
 
     // MARK: Loupe (cylindrical glass rod over the meridian)
 
+    /// Screen rows the loupe rod covers, and how open it is (nil when closed).
+    private var loupeBand: (y0: Double, y1: Double, k: Double)? {
+        let gain = scene.loupe.value
+        guard gain > 1.05, zen > 0.01 else { return nil }
+        let k = min(1, (gain - 1) / 6) * zen
+        let m = scene.loupeMinute
+        let lin = layout.manifold.offset(of: m, from: layout.scroll)
+        let r = max(16, layout.manifold.offset(of: m + 5.4, from: layout.scroll) - lin)
+        let x = CausticLayout.readoutX
+        let top = Double(cam.point(layout.floor(x: x, linear: lin - r, lift: r)).y)
+        let bottom = Double(cam.point(layout.floor(x: x, linear: lin + r, lift: r)).y)
+        return (min(top, bottom), max(top, bottom), min(1, k * 1.6))
+    }
+
     private func loupe(_ d: inout CausticDrawList) {
         let gain = scene.loupe.value
         guard gain > 1.05, zen > 0.01 else { return }
@@ -324,7 +344,10 @@ struct CausticZenithRenderer {
         }
 
         // Glowing ridge line (trapped light running along the apex).
-        let ridgeA = (model * F4(0, 0, Float(h) - 0.6, 1)), ridgeB = (model * F4(Float(L), 0, Float(h) - 0.6, 1))
+        // Seated on the flat top facet the apex chamfer cuts (same c as the mesh).
+        let cut = min(max(1.2, hb * 0.34), hb * 0.4, h * 0.24)
+        let ridgeZ = Float(h - cut * h / (hb * hb + h * h).squareRoot() + 0.05)
+        let ridgeA = (model * F4(0, 0, ridgeZ, 1)), ridgeB = (model * F4(Float(L), 0, ridgeZ, 1))
         if glowAmount > 0.01 {
             d.line([V3(Double(ridgeA.x), Double(ridgeA.y), Double(ridgeA.z)), V3(Double(ridgeB.x), Double(ridgeB.y), Double(ridgeB.z))],
                    width: 0.9, color: CausticLight.gold * 0.9, alpha: Float(alpha * glowAmount), soft: 1.5)
@@ -332,7 +355,7 @@ struct CausticZenithRenderer {
             let inset = min(L * 0.08, 6)
             let coreA = model * F4(Float(inset), 0, Float(h * 0.34), 1), coreB = model * F4(Float(L - inset), 0, Float(h * 0.34), 1)
             d.line([V3(Double(coreA.x), Double(coreA.y), Double(coreA.z)), V3(Double(coreB.x), Double(coreB.y), Double(coreB.z))],
-                   width: Float(1.1 + h * 0.02), color: fire * 0.75, alpha: Float(alpha * glowAmount), soft: 2.2)
+                   width: Float(1.1 + h * 0.02), color: fire * 0.75, alpha: Float(alpha * glowAmount), soft: 2.2, refracted: true)
         }
 
         // Floor optics: the crystal's caustic, contact and cast shadows.

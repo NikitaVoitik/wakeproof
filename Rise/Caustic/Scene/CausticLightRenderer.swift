@@ -29,8 +29,9 @@ struct CausticLightRenderer {
     /// Text lying on the drum at (x, linear), baseline along +x.
     @discardableResult
     func floorText(_ d: inout CausticDrawList, _ s: String, _ face: CausticGlyphAtlas.Face, x: Double, linear: Double, points: Double,
-                   color: F3, alpha: Float, anchor: CausticDrawList.Anchor = .leading, weight: Float = 0, maxWidth: Double? = nil) -> Double {
-        d.anamorphic(s, face, at: layout.floor(x: x, linear: linear, lift: 0.2), a: V3(1, 0, 0), b: layout.tangent(linear: linear),
+                   color: F3, alpha: Float, anchor: CausticDrawList.Anchor = .leading, weight: Float = 0, maxWidth: Double? = nil,
+                   lift: Double = 0.2) -> Double {
+        d.anamorphic(s, face, at: layout.floor(x: x, linear: linear, lift: lift), a: V3(1, 0, 0), b: layout.tangent(linear: linear),
                      points: points, color: color, alpha: alpha, anchor: anchor, weight: weight, maxWidth: maxWidth)
     }
 
@@ -75,7 +76,7 @@ struct CausticLightRenderer {
             let f = DateFormatter(); f.dateFormat = "HH:mm"
             let lin = layout.nowLinear + z.napBend + 12
             floorText(&d, "+\(minutes)m  \(f.string(from: wake))", .readout, x: z.napX + 16, linear: lin, points: 13,
-                      color: CausticLight.gold * 1.2, alpha: alpha, weight: 0.5)
+                      color: CausticLight.gold * 1.2, alpha: alpha, weight: 0.5, lift: 16)
         }
         for p in layout.prisms where p.config.isQuick && p.visible {
             let mins = max(0, Int(((p.config.oneShotDate ?? now).timeIntervalSince(now) / 60).rounded()))

@@ -116,9 +116,9 @@ extension CausticDrawList {
                 for j in 0..<n {
                     let y0 = Double(j) / Double(n) * H, y1 = Double(j + 1) / Double(n) * H
                     // Chamfered lip.
-                    b.quadOut(V3(xGlass, y0, 0).f, V3(xGlass, y1, 0).f, V3(xWall, y1, -lip).f, V3(xWall, y0, -lip).f, inside: inside)
+                    b.quadIn(V3(xGlass, y0, 0).f, V3(xGlass, y1, 0).f, V3(xWall, y1, -lip).f, V3(xWall, y0, -lip).f, inside: inside)
                     // Vertical face down to (below) the drum.
-                    b.quadOut(V3(xWall, y0, -lip).f, V3(xWall, y1, -lip).f, V3(xWall, y1, floorZ(y1)).f, V3(xWall, y0, floorZ(y0)).f, inside: inside)
+                    b.quadIn(V3(xWall, y0, -lip).f, V3(xWall, y1, -lip).f, V3(xWall, y1, floorZ(y1)).f, V3(xWall, y0, floorZ(y0)).f, inside: inside)
                 }
             }
             // Top and bottom walls.
@@ -127,8 +127,8 @@ extension CausticDrawList {
                 let yWall = side == 0 ? k : H - k
                 let zb = floorZ(yWall)
                 let inside = F3(Float(W / 2), Float(H / 2), -60)
-                b.quadOut(V3(0, yGlass, 0).f, V3(W, yGlass, 0).f, V3(W - k, yWall, -lip).f, V3(k, yWall, -lip).f, inside: inside)
-                b.quadOut(V3(k, yWall, -lip).f, V3(W - k, yWall, -lip).f, V3(W - k, yWall, zb).f, V3(k, yWall, zb).f, inside: inside)
+                b.quadIn(V3(0, yGlass, 0).f, V3(W, yGlass, 0).f, V3(W - k, yWall, -lip).f, V3(k, yWall, -lip).f, inside: inside)
+                b.quadIn(V3(k, yWall, -lip).f, V3(W - k, yWall, -lip).f, V3(W - k, yWall, zb).f, V3(k, yWall, zb).f, inside: inside)
             }
         }
     }

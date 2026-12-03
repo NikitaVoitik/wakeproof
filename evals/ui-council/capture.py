@@ -339,7 +339,7 @@ CAUSTIC_SCENES = [
     ("obscura-torch", bench_state, {"RiseScene": "obscura", "RiseFakeCamera": True, "RiseTorch": True}, 3.0),
     ("slit", bench_state, {"RiseScene": "slit", "RiseFakeCamera": True}, 2.6),
     ("slit-lock", bench_state, {"RiseScene": "slit", "RiseFakeCamera": True, "RiseFakeScan": CODE}, 3.4),
-    ("fuse", bench_state, {"RiseScene": "fuse", "RiseFuseLeft": 17}, 2.2),
+    ("fuse", bench_state, {"RiseScene": "fuse", "RiseFuseLeft": 23}, 2.2),
     ("archive", lambda: state(typical(chain=CHAIN, check=10), None, history()), {"RiseScene": "archive"}, 2.6),
     ("archive-pop", lambda: state(typical(chain=CHAIN, check=10), None, history()), {"RiseScene": "archive-pop", "RisePlate": 2}, 2.8),
     ("mission-math", lambda: mstate("math"), {"RiseScene": "mission"}, 1.8),

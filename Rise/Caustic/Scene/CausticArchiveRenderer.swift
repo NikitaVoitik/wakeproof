@@ -47,11 +47,11 @@ struct CausticArchiveRenderer {
         d.mesh(.identity, .titanium, alpha: a, doors: false) { b in
             for x in [10.0, W - 10] {
                 let inside = F3(Float(W / 2), Float(H / 2), Float(Self.wellZ))
-                b.quadOut(V3(x, -300, top).f, V3(x, H + 600, top).f, V3(x, H + 600, bottom).f, V3(x, -300, bottom).f, inside: inside)
+                b.quadIn(V3(x, -300, top).f, V3(x, H + 600, top).f, V3(x, H + 600, bottom).f, V3(x, -300, bottom).f, inside: inside)
             }
         }
         d.mesh(.identity, .basalt, alpha: a, doors: false) { b in
-            b.quadOut(V3(0, -300, Self.wellZ - 70).f, V3(W, -300, Self.wellZ - 70).f, V3(W, H + 900, Self.wellZ - 70 - 160).f, V3(0, H + 900, Self.wellZ - 70 - 160).f,
+            b.quadIn(V3(0, -300, Self.wellZ - 70).f, V3(W, -300, Self.wellZ - 70).f, V3(W, H + 900, Self.wellZ - 70 - 160).f, V3(0, H + 900, Self.wellZ - 70 - 160).f,
                       inside: F3(Float(W / 2), Float(H / 2), 0))
         }
         // Brass rack rails.
@@ -148,8 +148,9 @@ struct CausticArchiveRenderer {
                 let width = Float(1.4 + slow * slow * 9.6)
                 let col = slow < 0.5 ? CausticLight.gold * Float(1 - slow * 2) + CausticLight.amber * Float(slow * 2)
                                      : CausticLight.amber * Float(2 - slow * 2) + copper * Float(slow * 2 - 1)
-                let gain = Float(1.6 - 0.75 * slow)
-                d.line([V3(barX0, y, surface), V3(barX0 + len, y, surface)], width: width, color: col * gain, alpha: a, soft: Float(0.8 + slow * slow * 3.4))
+                // Brisk mornings stay a hard, hot needle; slow ones diffuse into copper.
+                let gain = Float(1.15 - 0.3 * slow)
+                d.line([V3(barX0, y, surface), V3(barX0 + len, y, surface)], width: width, color: col * gain, alpha: a, soft: Float(0.25 + slow * slow * 3.8))
                 if slow < 0.35 { d.point(V3(barX0 + len, y, surface), size: 3, color: CausticLight.ivory * 0.9, alpha: a) }
             }
             for x in cuts {
@@ -163,7 +164,14 @@ struct CausticArchiveRenderer {
         let sealC = V3(x1 - 17, y, surface)
         switch plate.seal {
         case .sunRing:
-            d.add(.torus(14), CausticMatrix.translate(sealC) * CausticMatrix.scale(7), .light(CausticLight.gold * 1.4), alpha: a, doors: false)
+            // One crisp light ring on the plate face (no mesh, so no refracted ghost),
+            // with fine sun ticks around it.
+            d.ring(sealC, radius: 7, from: 0, to: 2 * .pi, width: 1.4, color: CausticLight.gold * 1.15, alpha: a, soft: 0.9)
+            for t in 0..<8 {
+                let ang = Double(t) / 8 * 2 * .pi
+                d.line([sealC + V3(9.5 * cos(ang), 9.5 * sin(ang), 0), sealC + V3(11 * cos(ang), 11 * sin(ang), 0)],
+                       width: 0.6, color: CausticLight.gold * 0.6, alpha: a, soft: 0.4)
+            }
         case .eclipsed:
             // A split ring with a bright vermilion loop-back seam.
             // Crisp dark-slate split ring with a controlled deep-vermilion loop-back seam (capped below white).
