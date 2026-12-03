@@ -18,7 +18,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 HERE = ROOT / "evals/ui-council"
-BUNDLE = "dev.nikitavoitik.rise"
+BUNDLE = "dev.nikitavoitik.rise.caustic"
 EPOCH_2001 = 978307200
 
 A = "11111111-1111-4111-8111-111111111111"
