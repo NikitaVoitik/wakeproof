@@ -25,7 +25,7 @@ struct MissionView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            StoneFill().ignoresSafeArea()
             if let outcome {
                 MissionFinale(outcome: outcome) { store.pendingMission = nil }
                     .transition(.opacity)
@@ -43,12 +43,18 @@ struct MissionView: View {
                         .id(stepIndex)
                         .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
                         if !pending.preview {
-                            Button("Emergency stop") { emergency = true }
-                                .font(.footnote)
-                                .foregroundStyle(Palette.pencil)
-                                .frame(minHeight: 44)
-                                .padding(.bottom, 2)
-                                .accessibilityHint("Opens a 30-second hold that stops every alarm for this morning.")
+                            Button { emergency = true } label: {
+                                Text("EMERGENCY STOP")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .tracking(1.6)
+                                    .foregroundStyle(SlabPainter.engraving)
+                                    .frame(minWidth: 160, minHeight: 44)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.bottom, 2)
+                            .accessibilityLabel("Emergency stop")
+                            .accessibilityHint("Opens a 30-second hold that stops every alarm for this morning.")
                         }
                     }
                 }
@@ -77,15 +83,23 @@ struct MissionView: View {
         return pending.steps.count > 1 ? "\(base) · \(stepIndex + 1) of \(pending.steps.count)" : base
     }
 
+    private var sky: Color { (config?.sky(brightness: 0.85)) ?? Sky.color(420, brightness: 0.85) }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
-                Stamp(title)
+                Text(title.uppercased())
+                    .font(.system(size: 12, weight: .heavy, design: .monospaced))
+                    .tracking(2)
+                    .foregroundStyle(SlabPainter.engravingLit)
+                    .lineLimit(2)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
                 Button { dismiss() } label: {
                     Label("Hide", systemImage: "chevron.down")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Palette.pencil)
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .tracking(1)
+                        .foregroundStyle(SlabPainter.engravingLit)
                         .padding(.horizontal, 12)
                         .frame(minHeight: 44)
                         .contentShape(.rect)
@@ -94,15 +108,18 @@ struct MissionView: View {
                 .accessibilityLabel("Hide mission")
                 .accessibilityHint(session == nil ? "Returns home." : "Returns home. Backups continue.")
             }
-            if pending.steps.count > 1, !pending.isCheck {
-                // The chain as lenses: cleared ones clear, the ones ahead still fluted.
-                ChainLenses(steps: pending.steps, solved: stepIndex, current: stepIndex, height: 32)
-            }
             if let session, let next = session.nextBackup(after: .now) {
                 // Re-evaluated exactly when the next backup is due, not on a timer.
                 TimelineView(.explicit([next])) { _ in
                     countdown(session: session)
                 }
+            } else {
+                // No backups to race: the slit stays open on the alarm's sky.
+                RoundedRectangle(cornerRadius: 3).fill(sky).frame(height: 10)
+                    .accessibilityHidden(true)
+            }
+            if pending.steps.count > 1, !pending.isCheck {
+                CrossbarChain(steps: pending.steps, current: stepIndex, sky: sky)
             }
         }
         .padding(.horizontal, 20)
@@ -117,8 +134,7 @@ struct MissionView: View {
             let window = pending.isCheck ? WakePlanner.checkWindow : WakePlanner.missionGrace
             let start = min(next.addingTimeInterval(-window), now)
             VStack(alignment: .leading, spacing: 8) {
-                GraceBar(start: start, end: next, light: (config?.dawn ?? .at(minutes: 420)).dimmed(0.8),
-                         rib: config?.reedRib ?? 9)
+                SkySlit(start: start, end: next, sky: sky)
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline) {
                         nextRing(next: next, now: now)
@@ -138,7 +154,7 @@ struct MissionView: View {
     private func nextRing(next: Date, now: Date) -> some View {
         Text("\(pending.isCheck ? "Backups in" : "Next ring in") \(Text(timerInterval: now...next, countsDown: true).foregroundStyle(Palette.signal))")
             .font(.headline.monospacedDigit())
-            .foregroundStyle(Palette.ink)
+            .foregroundStyle(SlabPainter.wire)
             .lineLimit(1)
     }
 
@@ -146,7 +162,7 @@ struct MissionView: View {
         Text(pending.isCheck ? "Then the full mission"
              : remaining.map { "\($0) backup\($0 == 1 ? "" : "s") left" } ?? "Backups until you're done")
             .font(.subheadline)
-            .foregroundStyle(Palette.pencil)
+            .foregroundStyle(SlabPainter.engravingLit)
     }
 
     // MARK: Mission
@@ -159,7 +175,7 @@ struct MissionView: View {
         } else {
             switch step.kind {
             case .none:
-                HoldMissionView(duration: step.holdSeconds, onComplete: stepSolved)
+                HoldMissionView(duration: step.holdSeconds, sky: sky, onComplete: stepSolved)
             case .math:
                 MathMissionView(problemCount: step.mathCount, difficulty: step.difficulty, onComplete: stepSolved)
             case .shake:
@@ -228,7 +244,9 @@ struct MissionView: View {
             check: check,
             wasCheck: pending.isCheck,
             escaped: escaped,
-            preview: pending.preview
+            preview: pending.preview,
+            upAfter: session.map { now.timeIntervalSince($0.occurrence) },
+            rung: session?.totalRung(at: now) ?? 0
         )
         if !pending.preview {
             // Silence and cancel now; the finale clears the screen when it's done.
@@ -247,6 +265,9 @@ struct MissionOutcome: Equatable {
     var wasCheck: Bool = false
     var escaped: Bool = false
     let preview: Bool
+    /// How long after the alarm you finished, and how many backups it took.
+    var upAfter: TimeInterval? = nil
+    var rung: Int = 0
 }
 
 /// Keeps a mission body centred at normal sizes and lets it scroll, inside the
@@ -269,323 +290,186 @@ struct ScrollSafe<Content: View>: View {
     }
 }
 
-/// The two minutes before the next backup, as a slim bar of fluted glass whose
-/// light drains from right to left. Only runs while a mission screen is up.
-struct GraceBar: View {
-    let start: Date
-    let end: Date
-    var light: DawnLight
-    var rib: CGFloat = 9
 
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { context in
-            let total = max(end.timeIntervalSince(start), 1)
-            let left = min(max(end.timeIntervalSince(context.date) / total, 0), 1)
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.06))
-                    ReedBand(light: light, rib: rib, shift: 0)
-                        .frame(width: max(geo.size.width * left, 12))
-                        .clipShape(.capsule)
-                        .animation(.linear(duration: 1), value: left)
-                }
-            }
-        }
-        .frame(height: 12)
-        .accessibilityHidden(true)
-    }
-}
-
-/// A round lens of fluted glass held under the thumb: it melts clear from the
-/// centre until it's done. Used for "I'm up", the wake-up check and the
-/// emergency stop, each with its own light.
-struct LensHold: View {
-    var duration: Double
-    var title: String
-    var systemImage = "sun.max.fill"
-    var light: DawnLight
-    var tint: Color = Palette.okDeep
-    var accent: Color = Palette.signal
-    /// Show the seconds left while holding ("24 s").
-    var countsDown = false
-    /// A heavy detent every this many seconds while holding.
-    var detentEvery: Double? = nil
-    let onComplete: () -> Void
-
-    @State private var progress: Double = 0
-    @State private var pressing = false
-    @State private var done = false
-    @State private var pressStart = Date()
-    @State private var detents = 0
-    @ScaledMetric(relativeTo: .headline) private var size: CGFloat = 210
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let side = min(size, typeSize.isAccessibilitySize ? 190 : 260)
-        ZStack {
-            ReedLens(light: light, tint: tint, clear: reduceMotion ? 0 : progress, rib: 15,
-                     amplitude: done ? 0 : 1)
-            Circle().strokeBorder(accent.opacity(0.55), lineWidth: 1.5)
-            if reduceMotion {
-                Circle()
-                    .trim(from: 0, to: progress)
-                    .stroke(accent, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .padding(3)
-            }
-            VStack(spacing: 8) {
-                Image(systemName: done ? "checkmark" : systemImage)
-                    .font(.system(size: 34, weight: .semibold))
-                    .contentTransition(.symbolEffect(.replace))
-                TimelineView(.periodic(from: pressStart, by: 1.0 / 4)) { context in
-                    Text(label(at: context.date))
-                        .font(.headline.monospacedDigit())
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-                }
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-            }
-            .foregroundStyle(Palette.bone)
-            .shadow(color: .black.opacity(0.55), radius: 6)
-            .padding(.horizontal, 24)
-        }
-        .frame(width: side, height: side)
-        .contentShape(.circle)
-        .onLongPressGesture(minimumDuration: duration, maximumDistance: 60) {
-            done = true
-            onComplete()
-        } onPressingChanged: { isPressing in
-            guard !done else { return }
-            pressing = isPressing
-            if isPressing {
-                pressStart = .now
-                withAnimation(.linear(duration: duration)) { progress = 1 }
-            } else {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { progress = 0 }
-            }
-        }
-        .task(id: pressing) {
-            guard pressing, let every = detentEvery else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(every))
-                guard !Task.isCancelled, pressing else { return }
-                detents += 1
-            }
-        }
-        .sensoryFeedback(.impact(weight: .medium), trigger: pressing) { _, now in now }
-        .sensoryFeedback(.impact(weight: .heavy), trigger: detents)
-        .sensoryFeedback(.success, trigger: done)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityHint("Touch and hold for \(duration.formatted()) seconds.")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { onComplete() }
-    }
-
-    private func label(at date: Date) -> String {
-        if done { return "Done" }
-        guard pressing else { return title }
-        if countsDown {
-            let left = max(Int((duration - date.timeIntervalSince(pressStart)).rounded(.up)), 1)
-            return "\(left) s"
-        }
-        return "Keep holding"
-    }
-}
-
-/// The way out for a genuinely bad morning (sick, phone acting up): a long,
-/// deliberate hold on a crimson lens, logged in the history.
+/// The way out for a genuinely bad morning (sick, phone acting up): hold for 30
+/// seconds while two plates grind shut over the morning. Logged on the underside.
 struct EmergencyStopView: View {
     let onStop: () -> Void
     let onCancel: () -> Void
 
     var body: some View {
         ScrollSafe {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
                 Spacer(minLength: 12)
-                Text("Emergency stop")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(Palette.bone)
-                Text("Silences every backup for this morning and skips the wake-up check. Logged in your history.")
+                Text("EMERGENCY STOP")
+                    .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                    .tracking(2.4)
+                    .foregroundStyle(Color(red: 0.92, green: 0.42, blue: 0.38))
+                Text("Seal this morning shut. Every backup goes quiet, the wake-up check is skipped, and the stop is carved into the underside.")
                     .font(.subheadline)
-                    .foregroundStyle(Palette.pencil)
-                    .multilineTextAlignment(.center)
+                    .foregroundStyle(SlabPainter.engravingLit)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 320)
-                    .padding(.top, 8)
+                    .padding(.top, 10)
                 Spacer(minLength: 24)
-                LensHold(duration: 30, title: "Hold 30 s", systemImage: "hand.raised.fill",
-                         light: .override, tint: Color(white: 0.04), accent: Palette.error,
-                         countsDown: true, detentEvery: 5, onComplete: onStop)
-                Text("A heavy tick every 5 seconds.")
-                    .font(.footnote)
-                    .foregroundStyle(Palette.pencil)
+                PlatesHold(onComplete: onStop)
+                    .frame(height: 260)
+                Text("A HEAVY DETENT EVERY 5 S")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(1.4)
+                    .foregroundStyle(SlabPainter.engraving)
+                    .frame(maxWidth: .infinity)
                     .padding(.top, 14)
                 Spacer(minLength: 24)
-                Button(action: onCancel) {
-                    Text("Back to the mission")
-                        .font(.headline)
-                        .foregroundStyle(Palette.bone)
-                        .frame(maxWidth: .infinity, minHeight: 52)
-                        .background(Color.white.opacity(0.1), in: .capsule)
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .padding(.bottom, 8)
+                EngravedButton(title: "Back to the mission", action: onCancel)
+                    .padding(.bottom, 8)
             }
             .padding(.horizontal, 20)
         }
     }
 }
 
-/// "Still up?": hold the lens until it clears to dawn sage.
+/// "Still up?": hold the wire until the light runs through it.
 struct WakeCheckView: View {
     var label: String = "Alarm"
     var time: Date = .now
     let onComplete: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             Spacer(minLength: 12)
             Text("Still up?")
-                .font(.largeTitle.weight(.semibold))
-                .foregroundStyle(Palette.bone)
-            Text("Hold **I'm up** before the bar runs out, or \(label)'s backups and missions start over.")
+                .font(.system(size: 44, weight: .semibold))
+                .foregroundStyle(SlabPainter.wire)
+            Text("Hold the wire before the slit closes, or \(label)'s backups and missions start over.")
                 .font(.subheadline)
-                .foregroundStyle(Palette.pencil)
-                .multilineTextAlignment(.center)
+                .foregroundStyle(SlabPainter.engravingLit)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 320)
                 .padding(.top, 8)
             Spacer(minLength: 24)
-            LensHold(duration: 1.5, title: "Hold I'm up", light: DawnLight.at(minutes: 420).dimmed(0.7),
-                     tint: Palette.okDeep, onComplete: onComplete)
-            Text("Hold for 1.5 seconds.")
-                .font(.footnote)
-                .foregroundStyle(Palette.pencil)
-                .padding(.top, 14)
+            WireHold(duration: 1.5, title: "Hold I'm up", onComplete: onComplete)
+                .padding(.horizontal, -20)
             Spacer(minLength: 12)
         }
         .padding(.horizontal, 20)
     }
 }
 
-/// The payoff: the glass that held this morning's backups melts flat and clear.
+/// The payoff: the slab you were inside splits and its halves part, top and
+/// bottom, onto the sky as it is right now.
 private struct MissionFinale: View {
     let outcome: MissionOutcome
     let onDone: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var amplitude: Double = 1
-    @State private var cleared = false
+    @State private var parted = false
     @State private var impact = 0
-    @ScaledMetric(relativeTo: .largeTitle) private var timeSize: CGFloat = 64
+    @State private var height: CGFloat = 900
 
-    private var light: DawnLight {
-        if outcome.escaped { return DawnLight.override.dimmed(0.9) }
-        if outcome.check != nil { return (outcome.config?.dawn ?? .at(minutes: 420)).dimmed(0.45) }
-        return .clarity
+    private var nowMinute: Double {
+        let c = Calendar.current.dateComponents([.hour, .minute], from: .now)
+        return Double((c.hour ?? 0) * 60 + (c.minute ?? 0))
+    }
+
+    private var skyColors: [Color] {
+        if outcome.escaped { return [Color(red: 0.24, green: 0.06, blue: 0.07), Color(red: 0.06, green: 0.02, blue: 0.03)] }
+        let b = outcome.check != nil ? 0.38 : 0.55
+        return [Sky.color(nowMinute, brightness: b), Sky.color(nowMinute + 45, brightness: b * 0.6)]
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                pane
-                VStack(alignment: .leading, spacing: 8) {
+        ZStack {
+            LinearGradient(colors: skyColors, startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Spacer(minLength: max(height * 0.22, 40))
+                    if let config = outcome.config {
+                        Text("\(config.timeText) · \(config.displayLabel)".uppercased())
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .tracking(1.6)
+                            .foregroundStyle(SlabPainter.wire.opacity(0.7))
+                    }
                     Text(headline)
-                        .font(.largeTitle.weight(.semibold))
-                        .foregroundStyle(Palette.bone)
+                        .font(.system(size: 52, weight: .semibold))
+                        .foregroundStyle(SlabPainter.wire)
+                        .minimumScaleFactor(0.6)
                     Text(resultText)
                         .font(.title3.weight(.medium))
-                        .foregroundStyle(outcome.preview ? Palette.pencil : outcome.check != nil ? Palette.emberGlow : outcome.escaped ? Palette.pencil : Palette.ok)
+                        .foregroundStyle(SlabPainter.wire.opacity(0.85))
                         .fixedSize(horizontal: false, vertical: true)
-                    if outcome.check != nil, let next = outcome.next {
-                        Text(nextLine(next))
-                            .font(.subheadline)
-                            .foregroundStyle(Palette.pencil)
+                    if let check = outcome.check {
+                        sentinel(check)
                     }
+                    Text(nextStamp)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .tracking(1.4)
+                        .foregroundStyle(SlabPainter.wire.opacity(0.6))
                 }
+                .padding(.horizontal, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 28)
-        }
-        .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom) {
-            Button(action: onDone) {
-                Text("Done")
-                    .font(.headline)
-                    .foregroundStyle(Color(white: 0.04))
-                    .frame(maxWidth: .infinity, minHeight: 54)
-                    .background(Palette.bone, in: .capsule)
+            .scrollBounceBehavior(.basedOnSize)
+            .opacity(parted ? 1 : 0)
+            .safeAreaInset(edge: .bottom) {
+                Button(action: onDone) {
+                    Text("Done")
+                        .font(.headline)
+                        .foregroundStyle(Color(white: 0.06))
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .background(SlabPainter.wire, in: .capsule)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .opacity(parted ? 1 : 0)
             }
-            .buttonStyle(.plain)
-            .padding(.horizontal, 20)
-            .padding(.top, 8)
-            .padding(.bottom, 12)
-            .background(Color.black)
+
+            // The two halves of the slab, parting.
+            VStack(spacing: 0) {
+                StoneFill()
+                    .overlay(alignment: .bottom) { seam }
+                    .offset(y: parted ? -height / 2 - 40 : 0)
+                StoneFill()
+                    .offset(y: parted ? height / 2 + 40 : 0)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = max($0, 1) }
         .contentShape(.rect)
         .onTapGesture(perform: onDone)
         .sensoryFeedback(.impact(flexibility: .rigid), trigger: impact)
-        .sensoryFeedback(.success, trigger: cleared)
         .task { await play() }
         .onAppear {
             AccessibilityNotification.Announcement("\(headline). \(resultText). \(nextText)").post()
         }
     }
 
-    /// The glass pane, with what comes next set into its cleared corner.
-    private var pane: some View {
-        ReedBand(light: light, rib: outcome.config?.reedRib ?? 11, amplitude: amplitude, shift: 0)
-            .frame(height: 240)
-            .clipShape(.rect(cornerRadius: 28))
-            .overlay(alignment: .trailing) {
-                if outcome.check != nil {
-                    // The echo of the pending check, etched at the edge.
-                    LinearGradient(colors: [Palette.ok.opacity(0.2), Palette.emberGlow, Palette.signal.opacity(0.3)],
-                                   startPoint: .top, endPoint: .bottom)
-                        .frame(width: 3)
-                        .padding(.vertical, 28)
-                        .padding(.trailing, 26)
-                }
-            }
-            .overlay(alignment: .bottomLeading) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(paneStamp)
-                        .font(.eyebrow)
-                        .tracking(1.4)
-                        .foregroundStyle(Palette.bone.opacity(0.8))
-                    if let time = paneTime {
-                        Text(time)
-                            .font(.clock(min(timeSize, 80)))
-                            .tracking(-1.5)
-                            .foregroundStyle(Palette.bone)
-                            .minimumScaleFactor(0.6)
-                            .lineLimit(1)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(.black.opacity(0.45), in: .rect(cornerRadius: 18))
-                .padding(14)
-                .opacity(cleared || reduceMotion ? 1 : 0.0)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(nextText)
+    /// Where the halves meet: a hairline of the sky behind, before they part.
+    private var seam: some View {
+        Rectangle()
+            .fill(skyColors[0])
+            .frame(height: 2)
+            .shadow(color: skyColors[0], radius: 8)
+            .opacity(parted ? 0 : 1)
     }
 
-    private var paneStamp: String {
-        if let _ = outcome.check { return "CHECK ARMED" }
-        guard let next = outcome.next else { return "NO MORE ALARMS" }
-        return "NEXT ALARM · \(dayStamp(next).uppercased())"
-    }
-
-    private var paneTime: String? {
-        if let check = outcome.check { return check.formatted(date: .omitted, time: .shortened) }
-        return outcome.next?.formatted(date: .omitted, time: .shortened)
+    /// The pending wake-up check, strung across the sky as a wire.
+    private func sentinel(_ check: Date) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 0) {
+                Circle().fill(SlabPainter.ember).frame(width: 10, height: 10)
+                    .shadow(color: SlabPainter.ember, radius: 6)
+                Rectangle().fill(SlabPainter.ember.opacity(0.8)).frame(height: 1.5)
+            }
+            Text("CHECK AT \(check.formatted(date: .omitted, time: .shortened)) · HOLD THE WIRE WITHIN 2 MIN")
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .tracking(1.2)
+                .foregroundStyle(SlabPainter.ember)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 6)
     }
 
     private var headline: String {
@@ -597,21 +481,24 @@ private struct MissionFinale: View {
 
     private var resultText: String {
         if outcome.preview { return "Practice run. Nothing was cancelled." }
-        if outcome.escaped { return "Emergency stop · logged in your history" }
-        if let check = outcome.check {
-            return "Wake-up check at \(check.formatted(date: .omitted, time: .shortened)). When it rings, hold I'm up within 2 minutes."
-        }
+        if outcome.escaped { return "Emergency stop · carved into the underside" }
         if outcome.wasCheck { return "Check passed · all clear" }
-        switch outcome.cancelled {
-        case -1: return "All clear · backups silenced"
-        case 0: return "All clear"
-        case 1: return "All clear · 1 backup cancelled"
-        default: return "All clear · \(outcome.cancelled) backups cancelled"
+        var parts: [String] = []
+        if let up = outcome.upAfter, up > 0 { parts.append(WakeRecord.duration(up)) }
+        parts.append(outcome.rung == 0 ? "no backups" : "\(outcome.rung) backup\(outcome.rung == 1 ? "" : "s")")
+        if outcome.check == nil {
+            switch outcome.cancelled {
+            case -1: parts.append("the rest silenced")
+            case 0: break
+            default: parts.append("\(outcome.cancelled) cancelled")
+            }
         }
+        return parts.joined(separator: " · ")
     }
 
-    private func nextLine(_ next: Date) -> String {
-        "Then \(dayStamp(next).lowercased()) at \(next.formatted(date: .omitted, time: .shortened))."
+    private var nextStamp: String {
+        guard let next = outcome.next else { return "THIS CUT IS NOW SEALED" }
+        return "NEXT · \(dayStamp(next).uppercased()) \(next.formatted(date: .omitted, time: .shortened))"
     }
 
     private var nextText: String {
@@ -624,35 +511,33 @@ private struct MissionFinale: View {
 
     private func play() async {
         if reduceMotion {
-            withAnimation(.easeInOut(duration: 0.35)) { amplitude = 0 }
-            cleared = true
+            withAnimation(.easeInOut(duration: 0.3)) { parted = true }
         } else {
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(350))
             impact += 1
-            withAnimation(.spring(response: 0.85, dampingFraction: 0.88)) { amplitude = 0 }
-            try? await Task.sleep(for: .milliseconds(140))
-            cleared = true
+            withAnimation(.spring(response: 1.1, dampingFraction: 0.9)) { parted = true }
         }
-        try? await Task.sleep(for: .seconds(5))
+        try? await Task.sleep(for: .seconds(6))
         guard !Task.isCancelled, !DebugScene.is("finale") else { return }
         onDone()
     }
 }
 
-/// The "I'm up" mission: a deliberate hold on the dawn lens, so a sleepy tap can't end it.
+/// The "I'm up" mission: a deliberate hold that bores through to the sky, so a
+/// sleepy tap can't end it.
 struct HoldMissionView: View {
     var duration = 2.5
     var title = "Hold to end backups"
+    var sky: Color = Sky.color(420, brightness: 0.85)
     let onComplete: () -> Void
 
     var body: some View {
         VStack(spacing: 24) {
             Spacer(minLength: 12)
-            LensHold(duration: duration, title: title, light: DawnLight.at(minutes: 420).dimmed(0.7),
-                     tint: Palette.okDeep, onComplete: onComplete)
+            BoreHold(duration: duration, title: title, sky: sky, onComplete: onComplete)
             Text("Keep your thumb down for \(duration.formatted()) seconds.")
                 .font(.subheadline)
-                .foregroundStyle(Palette.pencil)
+                .foregroundStyle(SlabPainter.engravingLit)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 12)
@@ -660,4 +545,3 @@ struct HoldMissionView: View {
         .padding(24)
     }
 }
-

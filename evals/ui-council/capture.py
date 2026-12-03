@@ -108,6 +108,7 @@ SCENES = [
     ("home-ringing", "Home after hiding an unfinished 2-mission chain (1 done)", lambda: ringing_state(chain=CHAIN), {"RiseScene": "home"}, [], 1.0, "all"),
     ("home-check", "Home, missions done, wake-up check due in 7 min", lambda: check_state(True), {}, [], 1.0, "all"),
     ("home-expiring", "Home, signature expires in 20 h", lambda: state(typical()), {"RiseFakeExpiryHours": 20.0}, [], 1.0, "all"),
+    ("chamber", "The slab split open around a cut (editing in place)", lambda: state(typical(chain=CHAIN, check=10)), {"RiseScene": "chamber"}, [], 1.8, "all"),
     ("editor-new", "New alarm", lambda: state(typical()), {"RiseScene": "editor-new"}, [], 1.6, "all"),
     ("editor-edit", "Edit alarm, missions (scrolled to them)", lambda: state(typical(chain=CHAIN, check=10)), {"RiseScene": "editor-edit"}, [["scroll", "down", "0.45"]], 1.6, "all"),
     ("editor-edit-bottom", "Edit alarm, backups and wake-up check (scrolled down)", lambda: state(typical(chain=CHAIN, check=10)), {"RiseScene": "editor-edit"}, [["scroll", "down"], ["scroll", "down"]], 1.6, "all"),

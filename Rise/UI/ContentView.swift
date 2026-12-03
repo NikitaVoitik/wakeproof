@@ -17,6 +17,14 @@ struct ContentView: View {
     /// Light angle behind the glass, from the scroll position.
     @State private var reedShift: CGFloat = 0
     @AppStorage("rise.onboarded") private var onboarded = false
+    @State private var flipped = false
+    @State private var openCut: UUID?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// The slab is home; VoiceOver and the largest text sizes get the same model
+    /// as a plain list of cards.
+    private var useSlab: Bool { !voiceOver && !typeSize.isAccessibilitySize && !DebugScene.is("cards") }
 
     var body: some View {
         @Bindable var store = store
@@ -36,7 +44,12 @@ struct ContentView: View {
         let others = rest.filter { !sameTime($0) }
         let canCreate = authorization != .denied
 
-        NavigationStack {
+        Group {
+          if useSlab {
+            SlabWorld(authorization: authorization, actions: slabActions, notice: slabNotice,
+                      flipped: $flipped, openCut: $openCut)
+          } else {
+          NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
                     header(canCreate: canCreate && !store.configs.isEmpty)
@@ -92,6 +105,8 @@ struct ContentView: View {
             .environment(\.reedShift, reedShift)
             .background(Palette.desk.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+          }
+          }
         }
         .sensoryFeedback(.impact(weight: .heavy), trigger: startTap)
         .sheet(item: $editing) { request in
@@ -339,7 +354,8 @@ struct ContentView: View {
         case "editor-edit", "editor-add":
             if let config = DebugScene.configID.flatMap(store.config(id:)) ?? store.configs.first { edit(config, isNew: false) }
         case "expiry-sheet": showingExpiry = true
-        case "history": showingHistory = true
+        case "history": if useSlab { flipped = true } else { showingHistory = true }
+        case "chamber": openCut = DebugScene.configID ?? store.configs.first?.id
         case "mission", "finale", "emergency":
             if let live { store.pendingMission = PendingMission(configID: live.id, steps: live.missionSteps, startAt: DebugScene.chainStep) }
         case "check":
@@ -351,6 +367,35 @@ struct ContentView: View {
     private func requestAuthorization() async {
         authorization = await AlarmScheduler.requestAuthorization() ? .authorized : AlarmScheduler.authorization
         await AlarmScheduler.sync()
+    }
+
+    private var slabNotice: String? {
+        if let quickSet { return "Nap cut · rings \(quickSet.formatted(date: .omitted, time: .shortened))" }
+        if testScheduled { return "Test alarm in 10 s · lock your phone" }
+        return nil
+    }
+
+    private var slabActions: SlabActions {
+        SlabActions(
+            edit: { edit($0, isNew: false) },
+            quick: quick,
+            test: scheduleTest,
+            showExpiry: { showingExpiry = true },
+            requestAuth: {
+                if authorization == .denied {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                } else {
+                    Task { await requestAuthorization() }
+                }
+            },
+            beginMission: { id in
+                startTap += 1
+                AlarmScheduler.beginMission(configID: id)
+            },
+            preview: { config in
+                store.pendingMission = PendingMission(configID: config.id, steps: config.missionSteps, preview: true)
+            }
+        )
     }
 
     private var actions: TicketActions {
