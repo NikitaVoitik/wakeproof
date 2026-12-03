@@ -176,8 +176,13 @@ struct CausticZenithRenderer {
                     if let band = ringingLabelBand, u < 0.01, band.contains(lin) {
                         if !(runs.last?.isEmpty ?? true) { runs.append([]) }
                     } else {
-                        // Seated proud of the tube's front (r 0.75) so it never z-fights the facets.
-                        runs[runs.count - 1].append(p + simd_normalize(cam.eye - p) * 1.1)
+                        // Seated proud of the tube (r 0.75) at every viewing angle: lifted
+                        // perpendicular to the wire, toward the eye, so it never z-fights.
+                        let t = simd_normalize(pts[min(j + 1, n - 1)] - pts[max(j - 1, 0)])
+                        let v = cam.eye - p
+                        var perp = v - t * simd_dot(v, t)
+                        perp = simd_length(perp) > 1e-6 ? simd_normalize(perp) : simd_normalize(v)
+                        runs[runs.count - 1].append(p + perp * 1.15)
                     }
                 }
                 for run in runs where run.count >= 2 {
@@ -286,7 +291,15 @@ struct CausticZenithRenderer {
         return (layout.floorModel(x: prism.x0, linear: lin), lin)
     }
 
-    func halfBase(_ prism: CausticLayout.Prism) -> Double { 6 + prism.height * 0.12 }
+    func halfBase(_ prism: CausticLayout.Prism) -> Double { Self.halfBase(height: prism.height) }
+    static func halfBase(height h: Double) -> Double { 6 + h * 0.12 }
+    static func prismChamfer(halfBase hb: Double) -> Double { max(1.2, hb * 0.34) }
+    /// Where the bench beam leaves the hero crystal: 70% out along its right end crown.
+    static func benchExitX(height h: Double) -> Double {
+        let hb = halfBase(height: h), L = CausticLayout.benchPrismHalf * 2
+        let crown = CausticMeshBuilder.prismEnds(length: Float(L), halfBase: Float(hb), height: Float(h), chamfer: Float(prismChamfer(halfBase: hb))).crown
+        return CausticLayout.benchPrismHalf + Double(crown) * 0.7
+    }
 
     func fire(_ prism: CausticLayout.Prism) -> F3 {
         let hard = prism.config.missions.contains { $0.difficulty == .hard } || prism.config.missions.count >= 4
@@ -332,7 +345,7 @@ struct CausticZenithRenderer {
         let mat: CausticMaterial = prism.armed
             ? .crystal(fire: fire, glow: Float(0.25 + 1.05 * glowAmount) * (prism.ringing ? 1.6 : 1), opacity: 0.5)
             : .smoked(opacity: 0.55)
-        d.mesh(model, mat, alpha: Float(alpha)) { $0.prism(length: Float(L), halfBase: Float(hb), height: Float(h), chamfer: Float(max(1.2, hb * 0.34))) }
+        d.mesh(model, mat, alpha: Float(alpha)) { $0.prism(length: Float(L), halfBase: Float(hb), height: Float(h), chamfer: Float(Self.prismChamfer(halfBase: hb))) }
         // Brass end clamps seat the bar on the stone.
         for x in [0.0, L] {
             d.mesh(base, .brass(polish: 0.3, brushed: 0.5), alpha: Float(alpha)) { b in
@@ -368,7 +381,11 @@ struct CausticZenithRenderer {
             // On the bench (one hero crystal, nothing in front of it) the trapped
             // beam glows straight through the clear body and meets the exit beam.
             if u > 0.01 {
-                d.line([wp(inset, 0, coreZ), wp(L - inset, 0, coreZ)],
+                // From the end of the left bevel (never over the orange cheek) to 70%
+                // out along the right crown, exactly where the outgoing beam begins.
+                let crown = Double(CausticMeshBuilder.prismEnds(length: Float(L), halfBase: Float(hb), height: Float(h),
+                                                               chamfer: Float(Self.prismChamfer(halfBase: hb))).crown)
+                d.line([wp(e, 0, coreZ), wp(L + crown * 0.7, 0, coreZ)],
                        width: 1.6, color: CausticLight.gold * 1.1, alpha: Float(alpha * glowAmount * u), soft: 2.6, trapped: true)
             }
         }

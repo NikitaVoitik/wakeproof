@@ -123,12 +123,14 @@ static float fogK(float3 w, constant Frame& f) {
 }
 
 static float3 pointLights(float3 P, float3 N, float3 V, float3 diffC, float3 F0, float rough, float brushed, float3 T,
-                          constant Frame& f, constant Light* lights, bool floor = false) {
+                          constant Frame& f, constant Light* lights, bool floor = false, bool glass = false) {
     float3 c = float3(0);
     int n = int(f.heat.w);
     for (int i = 0; i < n; i++) {
         // color.w = 1: an object light (e.g. the plinth's raking wash) that leaves the stone floor alone.
         if (floor && lights[i].color.w > 0.5) continue;
+        // color.w = 2: also leaves crystal glass alone (a light for what sits inside it).
+        if (glass && lights[i].color.w > 1.5) continue;
         float3 d = lights[i].pos.xyz - P;
         float dist = length(d);
         float r = lights[i].pos.w;
@@ -180,7 +182,10 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
     float opacity = it.base.w;
     float alpha = it.params2.y;
     // Crystal detail parts: 1 obsidian, 2 brass, 3 mirror, 5 honed slate.
-    if (in.part > 4.5) { kind = 0.0; base = float3(0.030, 0.031, 0.034); rough = 0.38; metal = 0.0; brushed = 0.0; opacity = 1.0; }
+    if (in.part > 4.5) {
+        // Honed slate with a faint mineral grain.
+        float g = noise(in.world.xz * 1.6 + in.world.y * 0.7) * 0.7 + hash(floor(in.world.xz * 6.0)) * 0.3;
+        kind = 0.0; base = float3(0.050, 0.049, 0.054) * (0.75 + 0.5 * g); rough = 0.38; metal = 0.0; brushed = 0.0; opacity = 1.0; }
     else if (in.part > 2.5) { kind = 4.0; base = float3(0.50, 0.51, 0.53); rough = 0.06; metal = 1.0; brushed = 0.0; opacity = 1.0; }
     else if (in.part > 1.5) { kind = 1.0; base = float3(0.43, 0.30, 0.15); rough = 0.32; metal = 1.0; brushed = 0.6; opacity = 1.0; }
     else if (in.part > 0.5) { kind = 0.0; base = float3(0.0030, 0.0034, 0.0042); rough = 0.22; metal = 0.0; brushed = 0.0; opacity = 1.0; }
@@ -221,7 +226,7 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
         float3 refl = env(R, L, 0.03) * F * 1.4;
         float3 H = normalize(L + V);
         float spec = pow(max(dot(Nf, H), 0.0), 260.0) * f.key.w * 3.0;
-        float3 pts = pointLights(in.world, Nf, V, float3(0), float3(0.04), 0.06, 0.0, T, f, lights);
+        float3 pts = pointLights(in.world, Nf, V, float3(0), float3(0.04), 0.06, 0.0, T, f, lights, false, true);
         // Smoked quartz: a cool silver-slate grazing rim catches the light.
         float3 rimC = mix(float3(0.0), float3(0.30, 0.33, 0.38), smoke) * pow(1.0 - NV, 2.2);
         // Dielectric surface light is Fresnel-weighted: the key highlight is
@@ -493,8 +498,12 @@ vertex LineOut c3d_lineVertex(uint vid [[vertex_id]],
     float pad = hw + 1.5 + v.params.w * hw * 2.5;
     bool atB = v.params.y > 0.5;
     float2 px = (atB ? sb : sa) + nrm * v.params.x * pad + dir * (atB ? pad : -pad);
-    float4 cc = atB ? cb : ca;
-    float z = cc.z / cc.w;
+    // Depth is extrapolated across the ±pad overhang so it is exact at sa/sb
+    // (a padded end must not carry the endpoint depth, or a receding segment's
+    // near end sinks behind the surface it rides on).
+    float za = ca.z / ca.w, zb = cb.z / cb.w;
+    float zk = (zb - za) * (pad / max(len, 1.0));
+    float z = atB ? zb + zk : za - zk;
     float2 ndc = float2(px.x / (f.screen.x * f.screen.z) * 2.0 - 1.0, 1.0 - px.y / (f.screen.y * f.screen.z) * 2.0);
     o.pos = float4(ndc, saturate(z), 1.0);
     o.color = v.color;

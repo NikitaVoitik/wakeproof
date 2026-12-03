@@ -68,7 +68,9 @@ enum CausticDebugScenes {
                 case "slit": scene.setFocus(.slit(scan))
                 case "fuse":
                     // The flint struck: a 10-second fuse burning toward a test alarm (not scheduled).
-                    scene.fuseEnd = Date().addingTimeInterval(defaults.object(forKey: "RiseFuseLeft") == nil ? 7 : defaults.double(forKey: "RiseFuseLeft"))
+                    // RiseFuseFrozen holds it at that many seconds so captures never race the timer.
+                    if defaults.object(forKey: "RiseFuseFrozen") != nil { scene.fuseFrozenLeft = defaults.double(forKey: "RiseFuseFrozen") }
+                    scene.fuseEnd = Date().addingTimeInterval(scene.fuseFrozenLeft ?? (defaults.object(forKey: "RiseFuseLeft") == nil ? 7 : defaults.double(forKey: "RiseFuseLeft")))
                 default: break
                 }
             case "loupe", "loupe-empty":

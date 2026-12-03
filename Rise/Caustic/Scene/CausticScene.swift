@@ -78,6 +78,8 @@ final class CausticScene {
 
     // MARK: Bench machinery
     var fuseEnd: Date?
+    /// Debug captures only: hold the burning fuse at this many seconds left.
+    var fuseFrozenLeft: Double?
     var flint = CausticSpring(0, omega: 16)
     var turretAngle = CausticSpring(0, omega: 12)
     var turretRise = CausticSpring(0, omega: 12)
@@ -206,6 +208,7 @@ final class CausticScene {
         let date = Date()
         if let d = dust, date.timeIntervalSince(d.start) < 1.4 { moving = true } else if dust != nil { dust = nil }
         if let e = ember, date < e.until { moving = true } else if ember != nil { ember = nil; moving = true }
+        if let k = fuseFrozenLeft, fuseEnd != nil { fuseEnd = date.addingTimeInterval(k) }
         if let f = fuseEnd {
             if date < f { moving = true } else { fuseEnd = nil }
         }

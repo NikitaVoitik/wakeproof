@@ -363,7 +363,7 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             }
             chosen = Array(chosen.map { ($0, rank($0)) }.sorted { $0.1 < $1.1 }.prefix(16).map(\.0))
         }
-        var lights = chosen.prefix(16).map { LightU(pos: F4($0.position, $0.radius), color: F4($0.color, $0.skipsFloor ? 1 : 0)) }
+        var lights = chosen.prefix(16).map { LightU(pos: F4($0.position, $0.radius), color: F4($0.color, $0.skipsGlass ? 2 : $0.skipsFloor ? 1 : 0)) }
         if lights.isEmpty { lights = [LightU(pos: .zero, color: .zero)] }
         var sources = l.sources.prefix(32).map {
             SourceU(a: F4($0.x0, $0.x1, $0.s, $0.height), b: F4($0.halfBase, $0.intensity, $0.focus, 0), color: F4($0.color, 0))

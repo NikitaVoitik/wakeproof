@@ -263,6 +263,14 @@ struct CausticMeshBuilder {
     /// The alarm: a triangular cut-crystal bar along x (0…L), cross-section
     /// y ∈ [−hb, hb] at the base, apex at height h; every edge chamfered so the
     /// bevels catch Fresnel light.
+    /// The prism's end bevel length `e` and faceted end-crown overhang (shared by
+    /// the mesh, the ridge/core lines and the bench beam that leaves the crown).
+    static func prismEnds(length L: Float, halfBase hb: Float, height h: Float, chamfer: Float) -> (e: Float, crown: Float) {
+        let c = min(chamfer, hb * 0.4, h * 0.24)
+        let e = min(c * 1.4, L * 0.1)
+        return (e, min(e * 0.9, L * 0.06))
+    }
+
     mutating func prism(length L: Float, halfBase hb: Float, height h: Float, chamfer: Float = 1.2) {
         let c = min(chamfer, hb * 0.4, h * 0.24)
         // Chamfered triangle (y, z): each corner replaced by two points.
@@ -270,7 +278,7 @@ struct CausticMeshBuilder {
         func toward(_ p: F2, _ q: F2, _ d: Float) -> F2 { p + simd_normalize(q - p) * d }
         let section: [F2] = [toward(A, B, c), toward(B, A, c), toward(B, C, c), toward(C, B, c), toward(C, A, c), toward(A, C, c)]
         let centroid = (A + B + C) / 3
-        let e = min(c * 1.4, L * 0.1)
+        let (e, crown) = Self.prismEnds(length: L, halfBase: hb, height: h, chamfer: chamfer)
         // End bevel rings: inset sections at the very ends.
         func inset(_ p: F2) -> F2 { centroid + (p - centroid) * (1 - min(0.35, c * 2.2 / max(h, 1))) }
         let rings: [(Float, [F2])] = [(0, section.map(inset)), (e, section), (L - e, section), (L, section.map(inset))]
@@ -283,7 +291,6 @@ struct CausticMeshBuilder {
             }
         }
         // Faceted end crowns: each end rises to a shallow point (cut, not sawn).
-        let crown = min(e * 0.9, L * 0.06)
         for (x, s) in [rings[0], rings[3]] {
             let cc = F3(x == 0 ? -crown : L + crown, centroid.x, centroid.y)
             for k in 0..<s.count {
@@ -370,8 +377,13 @@ struct CausticMeshBuilder {
             body { extrudeConvexXZ([F2(-0.36, 0), F2(0.36, 0), F2(0.33, 0.86), F2(0, 0.96), F2(-0.33, 0.86)], y0: -0.07, y1: 0.07) }
             parts {
                 // Honed slate plate in a fine machined brass bezel.
-                box(F3(0, 0.068, 0.48), F3(0.285, 0.006, 0.215), chamfer: 0.004, part: M)
+                // Honed slate plate, framed by a chamfered brass bezel seated just
+                // proud of its face so a thin warm border catches the rake light.
                 box(F3(0, 0.075, 0.48), F3(0.27, 0.008, 0.2), chamfer: 0.006, part: 5)
+                for sx: Float in [-1, 1] {
+                    box(F3(sx * 0.2775, 0.076, 0.48), F3(0.0075, 0.009, 0.215), chamfer: 0.003, part: M)
+                    box(F3(0, 0.076, 0.48 + sx * 0.2075), F3(0.285, 0.009, 0.0075), chamfer: 0.003, part: M)
+                }
             }
         case .walk:
             // Arched corridor crystal: two pillars and a vaulted arch.
@@ -474,6 +486,9 @@ struct CausticDrawList {
         var position: F3; var radius: Float; var color: F3
         /// Lights objects only, never the stone floor (no hotspot under it).
         var skipsFloor = false
+        /// Also leaves crystal glass alone: lights what sits inside a crystal
+        /// without a specular hotspot on the glass in front of it.
+        var skipsGlass = false
     }
 
     /// A caustic source on the floor: a standing crystal bar the dawn light refracts through.
