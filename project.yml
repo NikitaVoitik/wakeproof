@@ -19,12 +19,12 @@ targets:
       - path: Rise
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.nikitavoitik.rise
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nikitavoitik.rise.caustic
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Rise/Support/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: Rise
+        INFOPLIST_KEY_CFBundleDisplayName: Caustic
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSCameraUsageDescription: Rise uses the camera only during a wake-up mission, to scan the code you registered.
@@ -38,7 +38,7 @@ targets:
       - target: Rise
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.nikitavoitik.rise.tests
+        PRODUCT_BUNDLE_IDENTIFIER: dev.nikitavoitik.rise.caustic.tests
         GENERATE_INFOPLIST_FILE: YES
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Rise.app/Rise"
         BUNDLE_LOADER: "$(TEST_HOST)"
