@@ -165,7 +165,8 @@ struct CausticZenithRenderer {
         for k in 0..<7 {
             let pts = stringPath(k)
             let flash = scene.stringFlash[k].map { max(0, 1 - now.timeIntervalSince($0) / 0.6) } ?? 0
-            d.mesh(.identity, .brass(polish: 0.28, brushed: 0.8), alpha: a) { $0.tube(pts.map(\.f), radius: 1.0, sides: 8, part: 0) }
+            // Smooth satin brass filaments (no anisotropic streak to bead along the wire).
+            d.mesh(.identity, .brass(polish: 0.44, brushed: 0), alpha: a) { $0.tube(pts.map(\.f), radius: 0.75, sides: 12, part: 0) }
             if k == today || flash > 0 {
                 // The glowing wire parts around the ringing label so no string crosses its letters.
                 var runs: [[V3]] = [[]]
@@ -175,7 +176,8 @@ struct CausticZenithRenderer {
                     if let band = ringingLabelBand, u < 0.01, band.contains(lin) {
                         if !(runs.last?.isEmpty ?? true) { runs.append([]) }
                     } else {
-                        runs[runs.count - 1].append(p)
+                        // Seated proud of the tube's front (r 0.75) so it never z-fights the facets.
+                        runs[runs.count - 1].append(p + simd_normalize(cam.eye - p) * 1.1)
                     }
                 }
                 for run in runs where run.count >= 2 {
@@ -347,15 +349,28 @@ struct CausticZenithRenderer {
         // Seated on the flat top facet the apex chamfer cuts (same c as the mesh).
         let cut = min(max(1.2, hb * 0.34), hb * 0.4, h * 0.24)
         let ridgeZ = Float(h - cut * h / (hb * hb + h * h).squareRoot() + 0.05)
-        let ridgeA = (model * F4(0, 0, ridgeZ, 1)), ridgeB = (model * F4(Float(L), 0, ridgeZ, 1))
+        // The apex facet only runs between the end bevel rings (x = e … L − e, as in
+        // `CausticMeshBuilder.prism`), so the ridge stops where the crowns slope away.
+        let e = min(cut * 1.4, L * 0.1)
+        func wp(_ x: Double, _ y: Double, _ z: Double) -> V3 { let q = model * F4(Float(x), Float(y), Float(z), 1); return V3(Double(q.x), Double(q.y), Double(q.z)) }
         if glowAmount > 0.01 {
-            d.line([V3(Double(ridgeA.x), Double(ridgeA.y), Double(ridgeA.z)), V3(Double(ridgeB.x), Double(ridgeB.y), Double(ridgeB.z))],
+            d.line([wp(e, 0, Double(ridgeZ)), wp(L - e, 0, Double(ridgeZ))],
                    width: 0.9, color: CausticLight.gold * 0.9, alpha: Float(alpha * glowAmount), soft: 1.5)
-            // The refracted beam core trapped inside the body, seen through the front facet.
-            let inset = min(L * 0.08, 6)
-            let coreA = model * F4(Float(inset), 0, Float(h * 0.34), 1), coreB = model * F4(Float(L - inset), 0, Float(h * 0.34), 1)
-            d.line([V3(Double(coreA.x), Double(coreA.y), Double(coreA.z)), V3(Double(coreB.x), Double(coreB.y), Double(coreB.z))],
-                   width: Float(1.1 + h * 0.02), color: fire * 0.75, alpha: Float(alpha * glowAmount), soft: 2.2, refracted: true)
+            // Chamfer light: a fine grazing line along the bottom-front bevel.
+            d.line([wp(e, hb - cut * 0.55, cut * 0.45), wp(L - e, hb - cut * 0.55, cut * 0.45)],
+                   width: 0.6, color: CausticLight.gold * 0.45, alpha: Float(alpha * glowAmount), soft: 1.0)
+            // The refracted beam core trapped inside the body. On the bench it runs on
+            // the optical axis and reaches the exit facet, where the outgoing beam begins.
+            let coreZ = h * 0.34 * (1 - u) + min(CausticBenchRenderer.beamZ, h * 0.6) * u
+            let inset = min(L * 0.08, 6) * (1 - u) + 0.5 * u
+            d.line([wp(inset, 0, coreZ), wp(L - inset, 0, coreZ)],
+                   width: Float(1.1 + h * 0.02), color: fire * 0.75, alpha: Float(alpha * glowAmount * (1 - u)), soft: 2.2, refracted: true)
+            // On the bench (one hero crystal, nothing in front of it) the trapped
+            // beam glows straight through the clear body and meets the exit beam.
+            if u > 0.01 {
+                d.line([wp(inset, 0, coreZ), wp(L - inset, 0, coreZ)],
+                       width: 1.6, color: CausticLight.gold * 1.1, alpha: Float(alpha * glowAmount * u), soft: 2.6, trapped: true)
+            }
         }
 
         // Floor optics: the crystal's caustic, contact and cast shadows.

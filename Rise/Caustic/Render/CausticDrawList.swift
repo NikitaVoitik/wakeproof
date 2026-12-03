@@ -67,7 +67,8 @@ struct CausticMaterial {
     var brushed: Float = 0
     /// Knurl frequency (rings) — 0 = smooth.
     var knurl: Float = 0
-    /// Glass only: 1 = smoked quartz (dense slate absorption, silver grazing rim).
+    /// Glass: 1 = smoked quartz (dense slate absorption, silver grazing rim).
+    /// Stone: 0…1 honed finish (damps the specular so it never mirrors the key).
     var smoke: Float = 0
 
     static func brass(polish: Float = 0.35, brushed: Float = 0.6, knurl: Float = 0) -> CausticMaterial {
@@ -367,7 +368,11 @@ struct CausticMeshBuilder {
         case .typing:
             // A flat slate prism: a wedge of glass carrying a matte slate plate.
             body { extrudeConvexXZ([F2(-0.36, 0), F2(0.36, 0), F2(0.33, 0.86), F2(0, 0.96), F2(-0.33, 0.86)], y0: -0.07, y1: 0.07) }
-            parts { box(F3(0, 0.075, 0.48), F3(0.27, 0.008, 0.2), chamfer: 0.006, part: D) }
+            parts {
+                // Honed slate plate in a fine machined brass bezel.
+                box(F3(0, 0.068, 0.48), F3(0.285, 0.006, 0.215), chamfer: 0.004, part: M)
+                box(F3(0, 0.075, 0.48), F3(0.27, 0.008, 0.2), chamfer: 0.006, part: 5)
+            }
         case .walk:
             // Arched corridor crystal: two pillars and a vaulted arch.
             body {
@@ -465,7 +470,11 @@ struct CausticDrawList {
     enum TextStyle: Float { case light = 0, engraved = 1 }
     enum Anchor { case leading, center, trailing }
 
-    struct PointLight { var position: F3; var radius: Float; var color: F3 }
+    struct PointLight {
+        var position: F3; var radius: Float; var color: F3
+        /// Lights objects only, never the stone floor (no hotspot under it).
+        var skipsFloor = false
+    }
 
     /// A caustic source on the floor: a standing crystal bar the dawn light refracts through.
     struct CausticSource {
@@ -509,6 +518,9 @@ struct CausticDrawList {
     /// Light lying on the stone that standing crystal must hide and refract:
     /// also drawn into the half-resolution "behind the glass" pre-pass.
     var behindLines: [LineVertex] = []
+    /// Light trapped inside transparent crystal: drawn after the glass without
+    /// depth, so it glows through the body that holds it.
+    var trappedLines: [LineVertex] = []
     var inkLines: [LineVertex] = []
     var lightText: [TextVertex] = []
     var inkText: [TextVertex] = []
@@ -566,7 +578,7 @@ struct CausticDrawList {
     // MARK: Lines
 
     mutating func line(_ pts: [V3], width: Float, color: F3, alpha: Float = 1, ink: Bool = false, soft: Float = 1, cut: Bool = false,
-                       refracted: Bool = false) {
+                       refracted: Bool = false, trapped: Bool = false) {
         guard alpha > 0.002, pts.count >= 2 else { return }
         // A closed loop joins its last segment back onto the first seamlessly.
         let closed = pts.count > 3 && simd_distance(pts[0], pts[pts.count - 1]) < 1e-6
@@ -578,8 +590,9 @@ struct CausticDrawList {
             let quad: [(Float, Float)] = [(-1, 0), (1, 0), (1, 1), (-1, 0), (1, 1), (-1, 1)]
             for (side, end) in quad {
                 let v = LineVertex(a: a, b: b, prev: prev, next: next, color: col, params: F4(side, end, width, soft))
-                if cut { cutLines.append(v) } else if ink { inkLines.append(v) } else { lightLines.append(v) }
+                if cut { cutLines.append(v) } else if ink { inkLines.append(v) } else if !trapped { lightLines.append(v) }
                 if refracted && !cut && !ink { behindLines.append(v) }
+                if trapped && !cut && !ink { trappedLines.append(v) }
             }
         }
     }

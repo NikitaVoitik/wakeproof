@@ -123,10 +123,12 @@ static float fogK(float3 w, constant Frame& f) {
 }
 
 static float3 pointLights(float3 P, float3 N, float3 V, float3 diffC, float3 F0, float rough, float brushed, float3 T,
-                          constant Frame& f, constant Light* lights) {
+                          constant Frame& f, constant Light* lights, bool floor = false) {
     float3 c = float3(0);
     int n = int(f.heat.w);
     for (int i = 0; i < n; i++) {
+        // color.w = 1: an object light (e.g. the plinth's raking wash) that leaves the stone floor alone.
+        if (floor && lights[i].color.w > 0.5) continue;
         float3 d = lights[i].pos.xyz - P;
         float dist = length(d);
         float r = lights[i].pos.w;
@@ -177,8 +179,9 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
     float rough = it.params.y, metal = it.params.z, brushed = it.params.w;
     float opacity = it.base.w;
     float alpha = it.params2.y;
-    // Crystal detail parts: 1 obsidian, 2 brass, 3 mirror.
-    if (in.part > 2.5) { kind = 4.0; base = float3(0.50, 0.51, 0.53); rough = 0.06; metal = 1.0; brushed = 0.0; opacity = 1.0; }
+    // Crystal detail parts: 1 obsidian, 2 brass, 3 mirror, 5 honed slate.
+    if (in.part > 4.5) { kind = 0.0; base = float3(0.030, 0.031, 0.034); rough = 0.38; metal = 0.0; brushed = 0.0; opacity = 1.0; }
+    else if (in.part > 2.5) { kind = 4.0; base = float3(0.50, 0.51, 0.53); rough = 0.06; metal = 1.0; brushed = 0.0; opacity = 1.0; }
     else if (in.part > 1.5) { kind = 1.0; base = float3(0.43, 0.30, 0.15); rough = 0.32; metal = 1.0; brushed = 0.6; opacity = 1.0; }
     else if (in.part > 0.5) { kind = 0.0; base = float3(0.0030, 0.0034, 0.0042); rough = 0.22; metal = 0.0; brushed = 0.0; opacity = 1.0; }
 
@@ -221,7 +224,13 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
         float3 pts = pointLights(in.world, Nf, V, float3(0), float3(0.04), 0.06, 0.0, T, f, lights);
         // Smoked quartz: a cool silver-slate grazing rim catches the light.
         float3 rimC = mix(float3(0.0), float3(0.30, 0.33, 0.38), smoke) * pow(1.0 - NV, 2.2);
-        float3 c = seen * transmit * (1.0 - F) + inner + refl + KEY * spec + pts + rimC;
+        // Dielectric surface light is Fresnel-weighted: the key highlight is
+        // scaled by F (no flat white roof panels) and the environment carries
+        // only the remainder of the same key reflection. Ultra-thin clear glass
+        // (the loupe rod) keeps just a whisper of it so what's beneath stays legible.
+        float thin = opacity < 0.2 ? saturate(opacity * 2.0) : 1.0;
+        float3 surface = (refl * 0.6 + KEY * spec * F) * thin;
+        float3 c = seen * transmit * (1.0 - F) + inner + surface + pts * thin + rimC;
         float a = 1.0;
         if (!front) {
             // Inner faces only add their TIR glow; the front face carries the view.
@@ -245,7 +254,15 @@ fragment float4 c3d_meshFragment(MeshOut in [[stage_in]], bool front [[front_fac
         kn = 0.45 + 0.55 * abs(k1 * k2);
         N = normalize(N + T * k1 * 0.12);
     }
+    // Geometric specular anti-aliasing: where the normal turns faster than a
+    // pixel (hair-thin wires, tiny facets) widen the lobe so highlights never
+    // alias into twinkling beads under bloom; broad surfaces are unaffected.
+    float3 dNdx = dfdx(N), dNdy = dfdy(N);
+    rough = max(rough, sqrt(saturate(max(dot(dNdx, dNdx), dot(dNdy, dNdy)) * 0.5)));
     float3 F0 = mix(float3(0.04), albedo, metal);
+    // Honed stone (stone reuses the `smoke` slot): a matte, lapped finish that
+    // does not mirror the key light, so top and bevel read as one dark block.
+    if (kind < 0.5) F0 *= 1.0 - 0.85 * it.params2.w;
     float3 diffC = albedo * (1.0 - metal);
     float3 c = brdf(N, V, L, diffC, F0, rough, brushed, T) * KEY * f.key.w;
     c += pointLights(in.world, N, V, diffC, F0, rough, brushed, T, f, lights);
@@ -339,7 +356,7 @@ fragment float4 c3d_floorFragment(FloorOut in [[stage_in]],
     // Polished sheen of the key light across the grain and the prism glow.
     float3 F0 = float3(0.045);
     float3 sheen = brdf(N, V, L, albedo, F0, 0.34, 0.15, float3(1, 0, 0)) * KEY * f.key.w * 0.12;
-    float3 pts = pointLights(P, N, V, albedo * 1.4, F0, 0.3, 0.0, float3(1, 0, 0), f, lights) * 0.28;
+    float3 pts = pointLights(P, N, V, albedo * 1.4, F0, 0.3, 0.0, float3(1, 0, 0), f, lights, true) * 0.28;
     float3 Rv = reflect(-V, N);
     float3 refl = env(Rv, L, 0.4) * (0.045 + 0.95 * pow(1.0 - max(dot(N, V), 0.0), 5.0)) * 0.08;
 

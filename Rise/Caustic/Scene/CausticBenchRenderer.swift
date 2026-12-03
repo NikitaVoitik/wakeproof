@@ -27,9 +27,9 @@ struct CausticBenchRenderer {
     static let hourNumeralR = 95.0
     static let readoutDY = 36.0
     static let socketR = 19.0
-    static let irisRadius = 22.0
+    static let irisRadius = 28.0
     /// Height of the single optical beam above the bench; the iris aperture is centred on it.
-    static let beamZ = 24.0
+    static let beamZ = 30.0
     static let turretR = 58.0
     static let plinthHalf = 84.0
 
@@ -163,7 +163,9 @@ struct CausticBenchRenderer {
         if infinity {
             d.spark(at((front + rear) / 2, 0, 34), size: 2.5, fire: CausticLight.gold, intensity: 1, alpha: a)
         }
-        d.anamorphic(CausticEcho.readout(for: cfg), .readout, at: at((front + rear) / 2, 58, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
+        // Centred under the rail and mirror corridor, well clear of the flint lever.
+        let readoutX = min((front + rear) / 2, (front + farthest) / 2 + 16)
+        d.anamorphic(CausticEcho.readout(for: cfg), .readout, at: at(readoutX, 58, 0), a: V3(1, 0, 0), b: V3(0, 1, 0),
                      points: 10, color: CausticEcho.notch(for: cfg) == 0 ? CausticLight.slate * 1.4 : CausticLight.gold * 1.5, alpha: a, weight: 0.6)
     }
 
@@ -223,14 +225,17 @@ struct CausticBenchRenderer {
     private func beam(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
         guard cfg.enabled else { return }
         let end = cfg.wakeCheckMinutes > 0 ? irisDX(cfg) : CausticBenchStation.socketDX[3] + 60
-        let from = CausticLayout.benchPrismHalf + 4
+        // Leaves the prism's exit facet exactly where its trapped core ends.
+        let from = CausticLayout.benchPrismHalf
         // One crisp beam on the optical axis; when the iris is up it runs through
         // the aperture centre and a short tail exits behind it.
         let tail = cfg.wakeCheckMinutes > 0 && scene.irisRaise.value > 0.5 ? 22.0 : 0
         d.line([at(from, 0, Self.beamZ), at(end + tail, 0, Self.beamZ)], width: 1.4, color: CausticLight.gold * 1.3, alpha: a, soft: 2.2)
-        // Its soft spill on the stone is light, not a second wire.
-        for x in stride(from: from + 30, through: end, by: 70) {
-            d.lights.append(.init(position: at(x, 6, 10).f, radius: 46, color: CausticLight.amber * (0.05 * a)))
+        // Its soft spill on the stone is light, not a second wire (it gives way
+        // while an optical instrument is open and fills the glass).
+        let spill = a * Float(1 - scene.closeT.value.clamped(0, 1) * (CausticScene.opticsSocket(scene.focus) == nil ? 0 : 1))
+        for x in stride(from: from + 30, through: end, by: 70) where spill > 0.01 {
+            d.lights.append(.init(position: at(x, 6, 10).f, radius: 46, color: CausticLight.amber * (0.05 * spill)))
         }
     }
 
@@ -443,12 +448,13 @@ struct CausticBenchRenderer {
     func irisDX(_ cfg: AlarmConfig) -> Double { CausticBenchStation.irisDX(minutes: scene.irisSlide.value) }
 
     /// The iris disc frame (unit radius): upright across the beam on its post,
-    /// yawed 40° towards the bench so the aperture reads; lies flat when off.
+    /// yawed 42° so its face turns front-right toward the eye (normal ≈
+    /// (0.74, 0.67, 0)) and the aperture reads; lies flat when off.
     func irisFrame(_ cfg: AlarmConfig) -> simd_float4x4 {
         let raise = scene.irisRaise.value
         let r = Self.irisRadius
         let height = Self.beamZ * raise + 1.5 * (1 - raise)
-        return frame(irisDX(cfg), 0, height) * CausticMatrix.rotate(-40 * .pi / 180, F3(0, 0, 1)) *
+        return frame(irisDX(cfg), 0, height) * CausticMatrix.rotate(42 * .pi / 180, F3(0, 0, 1)) *
             CausticMatrix.rotate(raise * .pi / 2, F3(0, 1, 0)) * CausticMatrix.scale(Float(r))
     }
 
@@ -457,7 +463,7 @@ struct CausticBenchRenderer {
         let mid = (rail.lowerBound + rail.upperBound) / 2
         // The beam spilling through the aperture rakes the blades and the stone in front.
         let ic = irisFrame(cfg) * F4(0, 0, 0, 1)
-        d.lights.append(.init(position: F3(ic.x - 26, ic.y + 30, ic.z + 22), radius: 34, color: CausticLight.amber * (0.3 * a)))
+        d.lights.append(.init(position: F3(ic.x - 26, ic.y + 30, ic.z + 22), radius: 34, color: CausticLight.amber * (0.3 * a), skipsFloor: true))
         d.mesh(frame(mid, 16), .brass(polish: 0.3, brushed: 0.9), alpha: a) {
             $0.box(F3(0, 0, 1.2), F3(Float((rail.upperBound - rail.lowerBound) / 2 + 6), 2.4, 1.2), chamfer: 0.5)
         }
@@ -471,25 +477,52 @@ struct CausticBenchRenderer {
         }
         let raise = scene.irisRaise.value
         let f = irisFrame(cfg)
-        // Mounting post.
-        d.add(.cylinder, frame(irisDX(cfg), 0) * CausticMatrix.scale(F3(2, 2, Float(max(1.5, Self.beamZ * raise - Self.irisRadius + 2)))),
+        let ix = irisDX(cfg)
+        // Machined brass carriage riding the rail, with an arm reaching to the iris post.
+        d.mesh(frame(ix, 16), .brass(polish: 0.3, brushed: 0.7), alpha: a) {
+            $0.box(F3(0, 0, 2.6), F3(7, 4.2, 1.6), chamfer: 0.6)
+            $0.box(F3(0, -2.2, 4.4), F3(2.4, 2.2, 0.6), chamfer: 0.3)
+        }
+        d.mesh(frame(ix, 0), .brass(polish: 0.3, brushed: 0.7), alpha: a) {
+            $0.box(F3(0, 6.5, 1.4), F3(2.2, 7.5, 1.4), chamfer: 0.4)
+        }
+        // Mounting post from the arm up into the housing.
+        d.add(.cylinder, frame(ix, 0) * CausticMatrix.scale(F3(2, 2, Float(max(2.8, Self.beamZ * raise - Self.irisRadius + 3)))),
               .brass(polish: 0.3, brushed: 0.6), alpha: a)
-        // Knurled brass housing + 12 blued-steel blades.
+        // Knurled brass housing + 12 overlapping gunmetal-brass blades.
         d.add(.torus(9), f, .brass(polish: 0.25, brushed: 0.2, knurl: 90), alpha: a)
         let open = raise > 0.5 ? 0.5 : 0.18
-        d.mesh(f, CausticMaterial(kind: .metal, base: F3(0.05, 0.05, 0.06), roughness: 0.32, metallic: 1, brushed: 0.4), alpha: a) { b in
+        var seams: [(F3, F3)] = []
+        d.mesh(f, CausticMaterial(kind: .metal, base: F3(0.14, 0.11, 0.08), roughness: 0.5, metallic: 0.55, brushed: 0.3), alpha: a) { b in
             for k in 0..<12 {
                 let t0 = Float(k) / 12 * 2 * .pi, t1 = t0 + 2 * .pi / 12 * 1.55
                 let inner = Float(open)
                 let z = Float(k % 2) * 0.012
                 let p0 = F3(cos(t0), sin(t0), z), p1 = F3(cos(t1), sin(t1), z), p2 = F3(cos(t1 - 0.65) * inner, sin(t1 - 0.65) * inner, z)
                 b.tri(p0, p1, p2); b.tri(p0, p2, p1)
+                seams.append((p0 + F3(0, 0, 0.03), p2 + F3(0, 0, 0.03)))
             }
         }
+        func w(_ p: F3) -> V3 { let q = f * F4(p, 1); return V3(Double(q.x), Double(q.y), Double(q.z)) }
+        // Crisp metallic edge along each overlapping blade's leading seam.
+        for (p, q) in seams {
+            d.line([w(p), w(q)], width: 0.5, color: F3(0.003, 0.0025, 0.002), alpha: a * Float(raise), ink: true, soft: 0.2)
+        }
+        // Warm grazing fill on the camera-facing face.
+        let ic0 = f * F4(0, 0, 0, 1)
+        let nrm = simd_normalize(F3(f.columns.2.x, f.columns.2.y, f.columns.2.z))
+        // A broad candle rake from above-left in front of the face (as on the obscura)
+        // so the knurled housing and every blade read as worked metal.
+        d.lights.append(.init(position: F3(ic0.x, ic0.y, ic0.z) + nrm * 60 + F3(-40, 0, 50), radius: 170,
+                              color: CausticLight.candle * (1.6 * a * Float(raise)), skipsFloor: true))
         if raise > 0.5, cfg.enabled {
-            // The beam threads the aperture centre (drawn by `beam`); a glint marks it.
-            let c = f * F4(0, 0, 0, 1)
-            d.point(V3(Double(c.x), Double(c.y), Double(c.z)), size: 4, color: CausticLight.amber, alpha: a)
+            // The beam threads the aperture: a warm golden glint rings its rim.
+            let ax = simd_normalize(F3(f.columns.0.x, f.columns.0.y, f.columns.0.z))
+            let ay = simd_normalize(F3(f.columns.1.x, f.columns.1.y, f.columns.1.z))
+            let c = w(F3(0, 0, 0.04))
+            d.ring(c, radius: Self.irisRadius * open * 0.92, a: V3(Double(ax.x), Double(ax.y), Double(ax.z)), b: V3(Double(ay.x), Double(ay.y), Double(ay.z)),
+                   width: 0.9, color: CausticLight.gold * 0.9, alpha: a, soft: 1.2)
+            d.point(w(.zero), size: 4, color: CausticLight.amber, alpha: a)
         }
         d.anamorphic(CausticIrisRail.readout(minutes: raise > 0.5 ? Int(scene.irisSlide.value.rounded()) : 0), .readout,
                      at: at(mid, 50, 0), a: V3(1, 0, 0), b: V3(0, 1, 0), points: 9,
@@ -507,10 +540,16 @@ struct CausticBenchRenderer {
 
     private func plinth(_ cfg: AlarmConfig, _ d: inout CausticDrawList, _ a: Float) {
         let w = Float(Self.plinthHalf)
-        // Basalt slab with a 37° reading bevel facing the camera.
-        d.mesh(frame(0, CausticBenchStation.plinthDY), .basalt, alpha: a) {
-            $0.extrudeConvexYZ([F2(-10, 0), F2(14, 0), F2(14, 1), F2(6, 7), F2(-10, 7)], x0: -w, x1: w)
+        // One block of dark honed basalt: a 37° reading bevel facing the camera and
+        // a fine chamfered lip where the bevel meets the top (it catches a grazing edge).
+        let basalt = CausticMaterial(kind: .stone, base: CausticLight.obsidianDeep * 6, roughness: 0.6, smoke: 0.7)
+        d.mesh(frame(0, CausticBenchStation.plinthDY), basalt, alpha: a) {
+            $0.extrudeConvexYZ([F2(-10, 0), F2(14, 0), F2(14, 1), F2(6.7, 6.48), F2(5.4, 7), F2(-10, 7)], x0: -w, x1: w)
         }
+        // Warm bounce from the inscription and caustic, raking low across the bevel.
+        // Far and high in front, so it rakes the bevel as a broad wash (no floor hotspot).
+        d.lights.append(.init(position: at(0, CausticBenchStation.plinthDY + 140, 120).f, radius: 150,
+                              color: (CausticLight.candle * 0.6 + CausticLight.ivory * 0.4) * (5 * a), skipsFloor: true))
         let (centre, along, down) = plinthPlane()
         let inscribing = scene.focus == .inscribe
         if cfg.label.isEmpty && !inscribing {
@@ -569,7 +608,7 @@ struct CausticBenchRenderer {
         let f = opticsFrame(i)
         d.cameraImage = rig.frame
         // A low candle rake from the upper left catches the brass and iron edges.
-        d.lights.append(.init(position: f.p(-90, -80, 70).f, radius: 220, color: CausticLight.candle * (0.6 * oa)))
+        d.lights.append(.init(position: f.p(-90, -80, 70).f, radius: 220, color: CausticLight.candle * (0.6 * oa), skipsFloor: true))
         let denied = rig.access == .denied
         if case .obscura = scene.focus { obscura(f, rig, denied: denied, &d, oa) } else { slit(f, rig, denied: denied, &d, oa) }
     }

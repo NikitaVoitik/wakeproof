@@ -350,9 +350,20 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
             loupe: l.loupe,
             arc: F4(l.floorX.lowerBound, l.floorX.upperBound, l.floorArc.lowerBound, l.floorArc.upperBound),
             fog: l.fog)
-        frame.heat.w = Float(min(l.lights.count, 8))
+        frame.heat.w = Float(min(l.lights.count, 16))
 
-        var lights = l.lights.prefix(8).map { LightU(pos: F4($0.position, $0.radius), color: F4($0.color, 0)) }
+        // Over budget: keep the lights that land nearest the middle of the glass
+        // (off-screen spill matters least).
+        var chosen = l.lights
+        if chosen.count > 16 {
+            let c = CGPoint(x: l.camera.size.width / 2, y: l.camera.size.height / 2)
+            func rank(_ p: CausticDrawList.PointLight) -> Double {
+                let q = l.camera.project(V3(Double(p.position.x), Double(p.position.y), Double(p.position.z)))
+                return q.visible ? hypot(q.point.x - c.x, q.point.y - c.y) : .infinity
+            }
+            chosen = Array(chosen.map { ($0, rank($0)) }.sorted { $0.1 < $1.1 }.prefix(16).map(\.0))
+        }
+        var lights = chosen.prefix(16).map { LightU(pos: F4($0.position, $0.radius), color: F4($0.color, $0.skipsFloor ? 1 : 0)) }
         if lights.isEmpty { lights = [LightU(pos: .zero, color: .zero)] }
         var sources = l.sources.prefix(32).map {
             SourceU(a: F4($0.x0, $0.x1, $0.s, $0.height), b: F4($0.halfBase, $0.intensity, $0.focus, 0), color: F4($0.color, 0))
@@ -542,6 +553,11 @@ final class CausticRenderer3D: NSObject, MTKViewDelegate {
         enc.setDepthStencilState(depthTest)
         drawLines(enc, l.lightLines, lineLight)
         drawText(enc, l.lightText, textLight)
+        if !l.trappedLines.isEmpty {
+            enc.setDepthStencilState(depthNone)
+            drawLines(enc, l.trappedLines, lineLight)
+            enc.setDepthStencilState(depthTest)
+        }
         // 6. Post-light cutouts (dark grooves through the light, before bloom).
         drawLines(enc, l.cutLines, lineInk)
         enc.endEncoding()
