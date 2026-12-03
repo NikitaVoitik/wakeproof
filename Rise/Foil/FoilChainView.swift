@@ -29,6 +29,14 @@ struct FoilChainView: View {
     /// in an earlier foreground session is never saved.
     @State private var cameraLife = FoilCaptureLifecycle()
     @State private var cameraGate = FoilForegroundGate()
+    /// Counts every change of which opening looks out (opened, replaced, dismissed, another layer
+    /// turned): a capture stamped with an older count belongs to an opening that no longer owns it.
+    @State private var openingGeneration = 0
+    /// The actual lettering (and controls) on the layers, measured where it is drawn: the crease
+    /// passes them by.
+    @State private var creaseKeepOut: [CGRect] = []
+    /// The apertures cut through the turned layer: the crease meets one rim and resumes at the far rim.
+    @State private var creaseApertures: [CGRect] = []
     @State private var checkDrag: CGFloat?
     /// The Walk step count when the finger came down on the opening: the stretch is measured from it.
     @State private var walkBase: Int?
@@ -73,8 +81,8 @@ struct FoilChainView: View {
 
     /// Minutes from tonight (now, as it is set) back to the waking face.
     private var nightMinutes: Int {
-        guard let c = sheet.draft?.config else { return 0 }
-        return FoilChainLayout.nightMinutes(to: c, now: Date())
+        guard let d = sheet.draft else { return 0 }
+        return FoilChainLayout.nightMinutes(to: d, now: Date())
     }
     /// The draft's recorded skid in points (the person's own slide on the glass).
     private var skid: CGVector {
@@ -128,6 +136,8 @@ struct FoilChainView: View {
             }
         }
         .coordinateSpace(name: "contact")
+        .onPreferenceChange(FoilCreaseKeepOut.self) { creaseKeepOut = $0 }
+        .onPreferenceChange(FoilCreaseAperture.self) { creaseApertures = $0 }
         .onAppear {
             if DebugScene.is("foil-sample") { sampling = .shake }
             if DebugScene.is("foil-insert") {
@@ -163,6 +173,8 @@ struct FoilChainView: View {
             }
         }
         .onChange(of: capturing) { _, c in runCamera(cameraLife.show(c != nil)) }
+        .onChange(of: looking) { _, _ in openingGeneration += 1 }
+        .onChange(of: active) { _, _ in openingGeneration += 1 }
         .onDisappear { runCamera(cameraLife.show(false)) }
         // Locking the phone need not remove this view: the camera stops with the foreground and
         // restarts on return only if a Photo opening is still the one shown.
@@ -215,7 +227,7 @@ struct FoilChainView: View {
                 .position(contact)
                 .allowsHitTesting(false)
             Button { sheet.closeChain() } label: {
-                Text("Close the contact").font(.foil(13, .semibold)).tracking(0.6).engraved(FoilInk.boneDim).padding(10)
+                Text("Close the contact").font(.foil(13, .semibold)).tracking(0.6).engraved(FoilInk.boneDim).padding(10).foilHitSlop(4)
             }
             .buttonStyle(.plain)
             .position(x: size.width - 90, y: sheet.safeTop + 16)
@@ -268,16 +280,24 @@ struct FoilChainView: View {
     }
 
     /// The same crease carried over the layers themselves, so it is never lost behind the turned
-    /// face: a fine fold line across every lip and through the turned face, broken only around
-    /// words. One path from the waking face to the plate.
+    /// face: a fine fold line across every lip and through the turned face. It passes the actual
+    /// lettering by (measured where drawn), and where an aperture is cut through the layer it meets
+    /// the near rim, notching it, and resumes from the far rim. One path from the waking face to
+    /// the plate.
     private var creaseThroughLayers: some View {
         let y0 = slabs.first?.top ?? top, y1 = slabs.last?.bottom ?? bottom
-        let runs = FoilChainLayout.creaseRuns(from: y0, to: y1, avoidingAll: turnedWords + [closeButton]) { creaseX($0) }
+        let runs = FoilChainLayout.creaseRuns(from: y0, to: y1, outside: creaseKeepOut + creaseApertures + [closeButton]) { creaseX($0) }
+        let rims = FoilChainLayout.rimCrossings(from: y0, to: y1, apertures: creaseApertures) { creaseX($0) }
         return ZStack {
             Path { p in for r in runs { p.addLines(FoilChainLayout.creasePoints(r) { creaseX($0) }.map { CGPoint(x: $0.x + 1, y: $0.y + 0.8) }) } }
                 .stroke(Color.black.opacity(0.55), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
             Path { p in for r in runs { p.addLines(FoilChainLayout.creasePoints(r) { creaseX($0) }) } }
                 .stroke(FoilInk.bone.opacity(0.42), style: StrokeStyle(lineWidth: 0.9, lineCap: .round))
+            // Where the fold meets an aperture's rim it nicks it: a small V cut into the rim's edge.
+            Path { p in for c in rims { p.addLines(FoilChainLayout.rimNotch(c)) } }
+                .stroke(Color.black.opacity(0.8), style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+            Path { p in for c in rims { p.addLines(FoilChainLayout.rimNotch(c)) } }
+                .stroke(FoilInk.bone.opacity(0.7), style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
         }
         .opacity(Double(min(opened * 1.6, 1)) * (dragKind == nil ? 1 : 0.5))
         .allowsHitTesting(false)
@@ -351,11 +371,10 @@ struct FoilChainView: View {
                     for sp in spans {
                         var p = Path()
                         var x = sp.lowerBound
-                        p.move(to: CGPoint(x: x, y: r.y))
+                        p.move(to: CGPoint(x: x, y: r.y + FoilChainLayout.ruleBend(x: x, creaseX: cx)))
                         while x < sp.upperBound {
                             x = min(x + 4, sp.upperBound)
-                            let u = (x - cx) / 10
-                            p.addLine(to: CGPoint(x: x, y: r.y + 1.6 * exp(-u * u)))
+                            p.addLine(to: CGPoint(x: x, y: r.y + FoilChainLayout.ruleBend(x: x, creaseX: cx)))
                         }
                         g.stroke(p, with: .color(FoilInk.bone.opacity(r.hour ? 0.3 : 0.12)), lineWidth: r.hour ? 0.9 : 0.6)
                     }
@@ -413,10 +432,10 @@ struct FoilChainView: View {
                     .zIndex(layerDrag?.index == i && !depthAxis ? 20 : (isActive ? 10 : -Double(i)))
                     .opacity(Double(opened))
                     .gesture(layerGesture(i))
-                    .animation(.spring(response: 0.35, dampingFraction: 0.82), value: insertion)
-                    .animation(.spring(response: 0.42, dampingFraction: 0.84), value: activeIndex)
+                    .animation(.spring(response: 0.35, dampingFraction: 1), value: insertion)
+                    .animation(.spring(response: 0.42, dampingFraction: 1), value: activeIndex)
                     // Each stop pushes the turned layer's lower edge deeper, with a click of travel.
-                    .animation(.spring(response: 0.28, dampingFraction: 0.62), value: activeStop)
+                    .animation(.spring(response: 0.28, dampingFraction: 1), value: activeStop)
                 }
             }
         }
@@ -439,24 +458,26 @@ struct FoilChainView: View {
         // The part not covered by the layer above it.
         let visibleTop = i == 0 ? 0 : FoilChainLayout.overlap
         let mid = visibleTop + (h - visibleTop - (i + 1 == activeIndex ? FoilChainLayout.overlap : 0)) / 2
-        let lipX = creaseX(slabs.indices.contains(i) ? slabs[i].top + mid : contact.y)
+        // The notch sits exactly where the crease reaches this lip's edge.
+        let lipX = creaseX(slabs.indices.contains(i) ? slabs[i].top : contact.y)
         return ZStack(alignment: .topLeading) {
-            FoilLipShape(notch: FoilStop.index(step.difficulty), creaseX: lipX - inset)
+            FoilLipShape(notch: FoilStop.index(step.difficulty), creaseX: lipX - 12 - inset)
                 .fill(LinearGradient(colors: [Color(red: 0.29 * shade, green: 0.25 * shade, blue: 0.36 * shade), FoilInk.violetDeep],
                                      startPoint: .top, endPoint: .bottom))
-                .overlay(FoilLipShape(notch: FoilStop.index(step.difficulty), creaseX: lipX - inset)
+                .overlay(FoilLipShape(notch: FoilStop.index(step.difficulty), creaseX: lipX - 12 - inset)
                     .stroke(LinearGradient(colors: [FoilInk.bone.opacity(0.5 * shade), .black.opacity(0.7)], startPoint: .top, endPoint: .bottom), lineWidth: 0.8))
                 .shadow(color: .black.opacity(0.8), radius: 3, y: 2)
                 .frame(width: size.width - 24 - inset * 2, height: h)
                 .offset(x: 12 + inset)
             HStack(spacing: 8) {
-                Text("\(i + 1)").font(.foilMono(14, .semibold)).engraved(FoilInk.bone)
+                Text("\(i + 1)").font(.foilMono(14, .semibold)).engraved(FoilInk.bone).creaseKeepOut()
                 FoilRecess(kind: step.kind)
                     .stroke(FoilInk.bone.opacity(0.55), lineWidth: 1)
                     .frame(width: 26, height: 14)
+                    .creaseKeepOut()
                 // The closed lip is engraved with its mission and stop.
-                Text(FoilSpec.name(step.kind)).font(.foil(13, .medium)).engraved(FoilInk.bone)
-                Text(FoilStop.title(step.difficulty)).font(.foil(10.5)).engraved(FoilInk.boneDim)
+                Text(FoilSpec.name(step.kind)).font(.foil(13, .medium)).engraved(FoilInk.bone).creaseKeepOut()
+                Text(FoilStop.title(step.difficulty)).font(.foil(10.5)).engraved(FoilInk.boneDim).creaseKeepOut()
             }
             .lineLimit(1)
             .frame(width: size.width - 70 - inset * 2, alignment: .leading)
@@ -465,7 +486,7 @@ struct FoilChainView: View {
         }
         .frame(width: size.width, height: h, alignment: .topLeading)
         .contentShape(.rect)
-        .onTapGesture { withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) { active = i; capturing = nil; scanning = nil } }
+        .onTapGesture { withAnimation(.spring(response: 0.42, dampingFraction: 1)) { active = i; capturing = nil; scanning = nil } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Layer \(i + 1): \(FoilSpec.name(step.kind)), \(FoilStop.title(step.difficulty)), \(FoilSpec.consequence(step))")
         .accessibilityHint("Turns this layer toward you.")
@@ -482,7 +503,7 @@ struct FoilChainView: View {
     /// through the layer, looking out.
     private func activeLayer(_ step: MissionStep, index i: Int, live: MissionStep, demonstrating: Bool, height h: CGFloat) -> some View {
         let open = looking == i
-        let lipX = creaseX(slabs.indices.contains(i) ? slabs[i].top + h / 2 : contact.y)
+        let lipX = creaseX(slabs.indices.contains(i) ? slabs[i].top : contact.y)
         let chosen = FoilStop.index(live.difficulty)
         let aperture = open || FoilChainLayout.hasAperture(step.kind)
         return ZStack(alignment: .topLeading) {
@@ -498,12 +519,13 @@ struct FoilChainView: View {
                 .offset(x: 12)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(i + 1)").font(.foilMono(15, .semibold)).engraved(FoilInk.bone)
-                    Text(FoilSpec.name(step.kind)).font(.foil(15, .semibold)).engraved()
+                    Text("\(i + 1)").font(.foilMono(15, .semibold)).engraved(FoilInk.bone).creaseKeepOut()
+                    Text(FoilSpec.name(step.kind)).font(.foil(15, .semibold)).engraved().creaseKeepOut()
                     Spacer(minLength: 6)
                     Text(FoilSpec.consequence(live)).font(.foil(12)).engraved(FoilInk.amber)
                         .contentTransition(.numericText())
                         .lineLimit(1).minimumScaleFactor(0.7)
+                        .creaseKeepOut()
                 }
                 .padding(.horizontal, 14)
                 Group {
@@ -520,6 +542,7 @@ struct FoilChainView: View {
                                 .allowsHitTesting(false)
                         }
                         .clipShape(.rect(cornerRadius: 3))
+                        .creaseAperture()
                         .padding(.horizontal, 14)
                     } else {
                         // Pressed into the face itself, from one lip to the other.
@@ -560,8 +583,10 @@ struct FoilChainView: View {
                 Button { setStop(i, k); FoilHaptics.detent() } label: {
                     Text(FoilStop.title(FoilStop.at(k))).font(.foil(11, k == chosen ? .semibold : .medium))
                         .engraved(k == chosen ? FoilInk.amber : FoilInk.boneDim)
+                        .creaseKeepOut()
                         .frame(maxWidth: .infinity, minHeight: 38, alignment: .top)
                         .contentShape(.rect)
+                        .foilHitSlop(4)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(FoilStop.title(FoilStop.at(k)))
@@ -578,28 +603,38 @@ struct FoilChainView: View {
         if capturing == i {
             let ref = step.photoID ?? sheet.draft?.config.photoID
             HStack(spacing: 10) {
-                Button("Keep") { capturing = nil }
-                    .font(.foil(12, .semibold)).foregroundStyle(FoilInk.boneDim)
+                Button { capturing = nil } label: {
+                    Text("Keep").font(.foil(12, .semibold)).foregroundStyle(FoilInk.boneDim).foilHitSlop(14)
+                }
+                .buttonStyle(.plain)
+                .creaseKeepOut()
                     .frame(width: 64, alignment: .leading)
                 Spacer(minLength: 0)
                 Button { shoot(i) } label: {
                     Circle().strokeBorder(FoilInk.bone, lineWidth: 2).frame(width: 44, height: 44)
                         .overlay(Circle().fill(FoilInk.bone.opacity(shooting ? 0.2 : 0.8)).padding(6))
                 }
+                .creaseKeepOut()
                 .accessibilityLabel(ref == nil ? "Take the reference photo" : "Replace the reference photo")
                 Spacer(minLength: 0)
                 Text(ref == nil ? "the place you'll photograph tomorrow" : "replaces the reference")
                     .font(.foil(9.5)).multilineTextAlignment(.trailing).engraved(FoilInk.bone)
                     .lineLimit(2).minimumScaleFactor(0.8)
                     .frame(width: 110, alignment: .trailing)
+                    .creaseKeepOut()
             }
             .frame(height: 48)
         } else {
             HStack {
-                Text(sheet.draft?.config.scanPayload == nil ? "Any readable code wakes you · hold one to require it" : "Hold the code you'll scan tomorrow")
+                Text(sheet.draft?.config.registeredCode(at: i) == nil ? "Any readable code wakes you · hold one to require it" : "Hold the code you'll scan tomorrow")
                     .font(.foil(10)).engraved(FoilInk.bone).lineLimit(2).minimumScaleFactor(0.8)
+                    .creaseKeepOut()
                 Spacer(minLength: 8)
-                Button("Close") { scanning = nil }.font(.foil(12, .semibold)).foregroundStyle(FoilInk.boneDim)
+                Button { scanning = nil } label: {
+                    Text("Close").font(.foil(12, .semibold)).foregroundStyle(FoilInk.boneDim).foilHitSlop(14)
+                }
+                .buttonStyle(.plain)
+                .creaseKeepOut()
             }
             .frame(height: 40)
         }
@@ -704,20 +739,23 @@ struct FoilChainView: View {
     @ViewBuilder
     private func scanOpening(index: Int) -> some View {
         let config = sheet.draft?.config
+        let code = config?.registeredCode(at: index)
         if scanning == index {
             if FoilScanner.isAvailable {
-                FoilScanner { v in
-                    guard let v else { return }
+                let claim = claimCapture(index)
+                FoilScanner(onValue: { v in
+                    // Only the opening that still owns the camera writes, and only into its own layer.
+                    guard let v, let claim, ownsCapture(claim) else { return }
                     FoilHaptics.knock()
-                    sheet.updateDraft { $0.config.register(v) }
+                    sheet.updateDraft { $0.config.register(v, at: index) }
                     scanning = nil
-                }
+                }, visible: scanning == index && looking == index)
             } else {
                 ZStack {
                     FoilInk.night
                     #if DEBUG
                     Button("Hold the stand-in code") {
-                        if let v = FoilCode.standIn() { sheet.updateDraft { $0.config.register(v) } }
+                        if let v = FoilCode.standIn() { sheet.updateDraft { $0.config.register(v, at: index) } }
                         scanning = nil
                     }
                     .font(.foil(11)).foregroundStyle(FoilInk.amber)
@@ -726,20 +764,24 @@ struct FoilChainView: View {
             }
         } else {
             HStack(spacing: 8) {
-                if let code = config?.registeredCode {
+                if let code {
                     // Embossed only for a code the camera actually observed.
-                    FoilRaisedCode(code: code).frame(width: 52, height: 44)
+                    FoilRaisedCode(code: code).frame(width: 52, height: 44).creaseKeepOut()
                 } else {
                     // Quiet, unregistered: an empty receiving lip cut into the face, waiting for a code.
-                    FoilReceivingLip().frame(width: 64, height: 40)
+                    FoilReceivingLip().frame(width: 64, height: 40).creaseKeepOut()
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(config?.scanPayload == nil ? "Any readable code" : "this code only").font(.foil(10, .semibold)).engraved(FoilInk.bone)
-                    Text(config?.scanPayload == nil ? "touch to require one" : "touch to replace").font(.foil(9)).engraved(FoilInk.boneDim)
+                    Text(code == nil ? "Any readable code" : "this code only").font(.foil(10, .semibold)).engraved(FoilInk.bone)
+                    Text(code == nil ? "touch to require one" : "touch to replace").font(.foil(9)).engraved(FoilInk.boneDim)
                 }
-                if config?.scanPayload != nil {
-                    Button("Any code") { sheet.updateDraft { $0.config.register(nil) } }
-                        .font(.foil(10, .semibold)).foregroundStyle(FoilInk.boneDim)
+                .creaseKeepOut()
+                if code != nil {
+                    Button { sheet.updateDraft { $0.config.register(nil, at: index) } } label: {
+                        Text("Any code").font(.foil(10, .semibold)).foregroundStyle(FoilInk.boneDim).foilHitSlop(14)
+                    }
+                    .buttonStyle(.plain)
+                    .creaseKeepOut()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -756,24 +798,35 @@ struct FoilChainView: View {
         }
     }
 
+    /// What owns the camera for layer `index` now (nil: its opening is not the one looking out).
+    private func claimCapture(_ index: Int) -> FoilCaptureOwnership.Claim? {
+        guard looking == index, steps.indices.contains(index) else { return nil }
+        return FoilCaptureOwnership.Claim(session: cameraGate.session, opening: openingGeneration, layer: index, step: steps[index])
+    }
+
+    private func ownsCapture(_ c: FoilCaptureOwnership.Claim) -> Bool {
+        FoilCaptureOwnership.holds(c, session: cameraGate.session, foreground: cameraGate.active, opening: openingGeneration,
+                                   looking: looking, steps: steps)
+    }
+
     private func shoot(_ index: Int) {
-        guard !shooting, cameraGate.active else { return }
+        guard !shooting, cameraGate.active, let claim = claimCapture(index) else { return }
         shooting = true
-        let token = cameraGate.session
         camera.capture { image in
             Task { @MainActor in
-                // Taken before Rise left the foreground: void, never decoded or saved.
-                guard cameraGate.accepts(token) else { return }
                 defer { shooting = false }
+                // Taken by an opening that has since been covered, replaced or dismissed, or before
+                // the app left the foreground: void, never decoded or saved.
+                guard ownsCapture(claim) else { return }
                 var image = image
                 #if DEBUG
                 if image == nil, DebugScene.fakeCamera { image = FoilPhoto.standIn() }
                 #endif
                 // Saved only if both the picture and its feature print read back.
-                guard let image, cameraGate.accepts(token), let id = await PhotoStore.save(image) else { FoilHaptics.slip(); return }
+                guard let image, ownsCapture(claim), let id = await PhotoStore.save(image) else { FoilHaptics.slip(); return }
                 guard PhotoStore.readable(id) else { PhotoStore.delete(id); FoilHaptics.slip(); return }
-                // Left the foreground while it was being saved: not this session's picture.
-                guard cameraGate.accepts(token) else { PhotoStore.delete(id); return }
+                // Lost ownership while it was being saved: not this opening's picture.
+                guard ownsCapture(claim) else { PhotoStore.delete(id); return }
                 FoilHaptics.knock()
                 sheet.replacePhoto(layer: index, with: id)
                 capturing = nil
@@ -788,7 +841,8 @@ struct FoilChainView: View {
     }
 
     private func layerGesture(_ i: Int) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .named("contact"))
+        // 10 pt before a layer moves: a tap on a layer (turning it) that wanders a little stays a tap.
+        DragGesture(minimumDistance: 10, coordinateSpace: .named("contact"))
             .onChanged { v in
                 guard looking == nil else { return }
                 var axis = layerDrag?.axis
@@ -842,7 +896,7 @@ struct FoilChainView: View {
         let at = min(max(index, 0), steps.count)
         sheet.updateDraft { $0.config.missions.insert(MissionStep(kind: kind, difficulty: .normal), at: min(at, $0.config.missions.count)) }
         // The new layer turns toward the reader.
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) { active = at }
+        withAnimation(.spring(response: 0.42, dampingFraction: 1)) { active = at }
     }
 
     // MARK: The wake-up check: a return fold attached once to the last layer's rendered edge
@@ -1069,6 +1123,12 @@ enum FoilChainLayout {
 
     /// Minutes from now (as the alarm is set) to the draft's own resolved occurrence: its next
     /// selected weekday, or its date, not merely the next time the clock shows `hour:minute`.
+    /// The open draft: measured to the same resolved occurrence `Set` will save (a one-off's date as
+    /// it is being moved, not the date it had when the draft was opened).
+    static func nightMinutes(to draft: FoilDraft, now: Date, calendar: Calendar = .current) -> Int {
+        nightMinutes(to: draft.resolved(now: now, calendar: calendar), now: now, calendar: calendar)
+    }
+
     static func nightMinutes(to config: AlarmConfig, now: Date, calendar: Calendar = .current) -> Int {
         let next = WakePlanner.nextOccurrence(of: config, after: now, calendar: calendar)
             ?? WakePlanner.nextDate(hour: config.hour, minute: config.minute, after: now, calendar: calendar)
@@ -1148,6 +1208,70 @@ enum FoilChainLayout {
     /// The layer whose frame is nearest `y` (where a layer dragged vertically lands).
     static func index(at y: CGFloat, slabs: [Slab]) -> Int {
         slabs.indices.min { abs(slabs[$0].top + slabs[$0].height / 2 - y) < abs(slabs[$1].top + slabs[$1].height / 2 - y) } ?? 0
+    }
+
+    /// How far a graduation bends into the crease at `x`: drawn down into the fold, deepest on the
+    /// fold line, easing back to flat about 18 pt either side.
+    static func ruleBend(x: CGFloat, creaseX: CGFloat) -> CGFloat {
+        let u = (x - creaseX) / 9
+        return 3.2 * exp(-u * u)
+    }
+
+    /// The crease's visible stretches from `y0` to `y1`, broken exactly where its own path runs
+    /// inside any of `rects` (a slanted fold passing beside a word keeps going).
+    static func creaseRuns(from y0: CGFloat, to y1: CGFloat, outside rects: [CGRect], x: (CGFloat) -> CGFloat) -> [ClosedRange<CGFloat>] {
+        guard y1 > y0 else { return [] }
+        var runs: [ClosedRange<CGFloat>] = []
+        var start: CGFloat?
+        var y = y0
+        while true {
+            let inside = rects.contains { $0.contains(CGPoint(x: x(y), y: y)) }
+            if inside, let s = start { if y - s > 1 { runs.append(s...y) }; start = nil }
+            if !inside, start == nil { start = y }
+            if y >= y1 { break }
+            y = min(y + 1, y1)
+        }
+        if let s = start, y1 - s > 1 { runs.append(s...y1) }
+        return runs
+    }
+
+    /// Where the crease crosses an aperture's rim (entering or leaving it): the point on the rim and
+    /// the rim's inward direction.
+    struct RimCrossing: Equatable {
+        var point: CGPoint
+        var inward: CGVector
+    }
+
+    static func rimCrossings(from y0: CGFloat, to y1: CGFloat, apertures: [CGRect], x: (CGFloat) -> CGFloat) -> [RimCrossing] {
+        var out: [RimCrossing] = []
+        for a in apertures {
+            var was: Bool?
+            var y = y0
+            while y <= y1 {
+                let p = CGPoint(x: x(y), y: y)
+                let inside = a.contains(p)
+                if let w = was, w != inside {
+                    // The rim nearest the crossing, and which way is into the aperture.
+                    let d = [(abs(p.y - a.minY), CGVector(dx: 0, dy: 1), CGPoint(x: p.x, y: a.minY)),
+                             (abs(p.y - a.maxY), CGVector(dx: 0, dy: -1), CGPoint(x: p.x, y: a.maxY)),
+                             (abs(p.x - a.minX), CGVector(dx: 1, dy: 0), CGPoint(x: a.minX, y: p.y)),
+                             (abs(p.x - a.maxX), CGVector(dx: -1, dy: 0), CGPoint(x: a.maxX, y: p.y))].min { $0.0 < $1.0 }!
+                    out.append(RimCrossing(point: d.2, inward: d.1))
+                }
+                was = inside
+                y += 1
+            }
+        }
+        return out
+    }
+
+    /// The nick the fold leaves in a rim: a small V cut into it from the crossing point.
+    static func rimNotch(_ c: RimCrossing) -> [CGPoint] {
+        let along = CGVector(dx: -c.inward.dy, dy: c.inward.dx)
+        let w: CGFloat = 5, d: CGFloat = 4
+        return [CGPoint(x: c.point.x - along.dx * w, y: c.point.y - along.dy * w),
+                CGPoint(x: c.point.x + c.inward.dx * d, y: c.point.y + c.inward.dy * d),
+                CGPoint(x: c.point.x + along.dx * w, y: c.point.y + along.dy * w)]
     }
 
     /// The crease's visible stretches from `y0` to `y1`, broken where it would cross `avoid`.
@@ -1662,5 +1786,35 @@ struct FoilReceivingLip: View {
                 .frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 5)
         }
         .accessibilityHidden(true)
+    }
+}
+
+
+/// The lettering and controls the crease must pass by, measured where they are drawn (in the
+/// chain's "contact" space).
+struct FoilCreaseKeepOut: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+/// The apertures cut through a layer: the crease meets one rim and resumes at the far rim.
+struct FoilCreaseAperture: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+}
+
+extension View {
+    /// Reports this view's bounds (padded) as lettering the crease passes by.
+    func creaseKeepOut(_ pad: CGFloat = 3) -> some View {
+        background(GeometryReader { g in
+            Color.clear.preference(key: FoilCreaseKeepOut.self, value: [g.frame(in: .named("contact")).insetBy(dx: -pad, dy: -pad)])
+        })
+    }
+
+    /// Reports this view's bounds as an aperture the crease crosses rim to rim.
+    func creaseAperture() -> some View {
+        background(GeometryReader { g in
+            Color.clear.preference(key: FoilCreaseAperture.self, value: [g.frame(in: .named("contact"))])
+        })
     }
 }

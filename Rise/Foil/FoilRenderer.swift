@@ -16,6 +16,10 @@ struct FoilGPUDent {
     var ident: UInt32 = 0
     var splay: Float = 0
     var shim: Float = 0
+    /// The alarm's whole recurrence (bit d: it rings on day pleat d), kept apart from `dayMask`,
+    /// which names only the one occurrence this dent draws. 0: not an alarm's occurrence.
+    var recurrence: UInt32 = 0
+    var pad: UInt32 = 0
 }
 
 struct FoilGPUUniforms {
@@ -255,7 +259,15 @@ enum FoilDeform {
         var zs = (0..<7).map { k in k == di ? zFace : faceDepth(xy, day: Double(k), z: -Double(k) * gap * F, xs: squash(pose), dents: dents) }
         // Only days an impression gathers here are kept in order (smoothly); the rest keep their depth.
         func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double { let t = min(max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t) }
-        let g = (0..<7).map { k in k > 0 ? smooth(8, 24, zs[k] + Double(k) * gap * F) : 1 }
+        var g = (0..<7).map { k in k > 0 ? smooth(8, 24, zs[k] + Double(k) * gap * F) : 1 }
+        // A day with an alarm of its own is carried forward by the deeper days a shared alarm gathers.
+        let lone = dents.reduce(UInt32(0)) { $1.recurrence.nonzeroBitCount == 1 ? $0 | $1.recurrence : $0 }
+        for k in stride(from: 5, through: 1, by: -1) where lone & (1 << UInt32(k)) != 0 {
+            let carried = ((k + 1)..<7).map { g[$0] }.max() ?? 0
+            let deepZ = ((k + 1)..<7).map { zs[$0] }.max() ?? -1e9
+            zs[k] = zs[k] + (max(zs[k], deepZ + sep) - zs[k]) * carried
+            g[k] = max(g[k], carried)
+        }
         var nearZ = zs[0]
         for k in 1..<7 {
             let alone = min(zs[k], zs[0] - sep * Double(k))
@@ -437,9 +449,21 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
     /// Reads the object under `point` (screen points) from the ID buffer, with the visible
     /// surface's material point there.
     func pick(_ point: CGPoint, in view: MTKView, completion: @escaping (FoilPick) -> Void) {
+        // The frame on the glass when the finger landed, not the next one: by the next draw a second
+        // finger may already have moved the sheet, and the pick would name a different triangle.
+        if let shown = onGlass, let vertexBuffer, let indexBuffer, let command = queue.makeCommandBuffer() {
+            encodePicks([(point, completion)], command: command, view: view, vertexBuffer: vertexBuffer,
+                        indexBuffer: indexBuffer, dents: shown.dents, u: shown.u, ink: shown.ink)
+            command.commit()
+            return
+        }
         pendingPicks.append((point, completion))
         view.setNeedsDisplay()
     }
+
+    /// What the last presented frame drew (the state a pick reads).
+    struct Shown { var u: FoilGPUUniforms; var dents: [FoilGPUDent]; var ink: MTLTexture? }
+    private(set) var onGlass: Shown?
 
     nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         MainActor.assumeIsolated { view.setNeedsDisplay() }
@@ -528,6 +552,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         }
         command.present(drawable)
         command.commit()
+        onGlass = Shown(u: u, dents: dents, ink: inkTex)
     }
 
     private func encodePicks(_ picks: [(CGPoint, (FoilPick) -> Void)], command: MTLCommandBuffer, view: MTKView,

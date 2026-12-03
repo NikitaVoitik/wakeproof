@@ -19,8 +19,14 @@ struct FoilRoot: View {
     var body: some View {
         @Bindable var store = store
         FoilSheetView()
+            // The near edge (Nap, Leave a touch, Test) and the emergency strip live at the bottom:
+            // the first swipe there is the sheet's, a second still goes home.
+            .defersSystemGestures(on: .bottom)
+            // Hidden tuning panel: three fingers held anywhere (FoilTuning).
+            .background(FoilTuningTrigger().allowsHitTesting(false))
             .fullScreenCover(item: $store.pendingMission) { pending in
                 FoilMissionView(pending: pending)
+                    .defersSystemGestures(on: .bottom)
             }
             .task {
                 FoilDebug.applyMorning(store: store)

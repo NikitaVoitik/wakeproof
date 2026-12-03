@@ -122,7 +122,7 @@ final class FoilReview4MorningTests: XCTestCase {
         XCTAssertNil(st.scheduledBackups[c.id]?[ids[1]])
         XCTAssertEqual(st.scheduledBackups[c.id]?[ids[2]], s.backupDate(2))
         // The morning screen now promises only what is held.
-        XCTAssertEqual(FoilText.armedLimit(st.sessions[c.id]!, now: at(6, 47)), "1 of 2 backups still armed · open Rise to arm the rest")
+        XCTAssertEqual(FoilText.armedLimit(st.sessions[c.id]!, now: at(6, 47)), "1 of 2 backups still armed · touch to arm again")
     }
 
     func testPartialCoverageGetsItsOwnWholeLineOffTheHeader() {
@@ -131,7 +131,7 @@ final class FoilReview4MorningTests: XCTestCase {
         s.observed = [0: at(6, 46, 10)]
         let header = FoilText.morning(label: "First train", session: s, now: at(6, 47), withLimit: false)
         XCTAssertEqual(header, "First train · Backup 1 of 3 rang · next 06:49")
-        XCTAssertEqual(FoilText.armedLimit(s, now: at(6, 47)), "1 of 2 backups still armed · open Rise to arm the rest")
+        XCTAssertEqual(FoilText.armedLimit(s, now: at(6, 47)), "1 of 2 backups still armed · touch to arm again")
     }
 
     // MARK: #2 The morning the person opened

@@ -27,7 +27,8 @@ private struct Spring {
 
     mutating func step(_ dt: Double, response: Double) {
         let omega = 2 * Double.pi / max(response, 0.05)
-        let zeta = 0.9
+        // Critically damped: a precision move arrives without overshoot (FoilTuning).
+        let zeta = FoilTuning.springDamping
         let a = -omega * omega * (value - target) - 2 * zeta * omega * velocity
         velocity += a * dt
         value += velocity * dt
@@ -88,7 +89,10 @@ final class FoilStage {
         renderer?.provideFrame = { [weak self] in
             guard let self else { return FoilFrame() }
             self.framesDrawn += 1
-            return self.content(self.pose, CACurrentMediaTime())
+            let t0 = CACurrentMediaTime()
+            let frame = self.content(self.pose, t0)
+            FoilFrameMeter.shared.build(CACurrentMediaTime() - t0)
+            return frame
         }
         redraw()
     }
@@ -183,7 +187,8 @@ final class FoilStage {
         springs[4].target = p.pan.width; springs[5].target = p.pan.height
         springs[6].target = p.roll; springs[7].target = p.anchorZ; springs[8].target = p.open
         pose.rollCenter = p.rollCenter
-        self.response = response
+        // The animation-speed slider scales every settle (1: as designed).
+        self.response = FoilTuning.duration(response)
         start()
     }
 
@@ -217,6 +222,7 @@ final class FoilStage {
     }
 
     fileprivate func step(_ now: CFTimeInterval) {
+        FoilFrameMeter.shared.interval(now - lastTime)
         let dt = min(max(now - lastTime, 1.0 / 240), 1.0 / 30)
         lastTime = now
         var allSettled = true

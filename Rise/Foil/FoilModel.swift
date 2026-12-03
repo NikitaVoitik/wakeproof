@@ -339,10 +339,52 @@ enum FoilTestChain {
         return defaults.data(forKey: snapshotPrefix + id.uuidString).flatMap { try? JSONDecoder().decode(AlarmConfig.self, from: $0) }
     }
 
-    /// Forgets a finished or withdrawn test (and its photo copy).
-    static func discard(id: UUID, defaults: UserDefaults = .standard) {
-        if let c = snapshot(id: id, defaults: defaults) { photos(of: c).forEach(PhotoStore.delete) }
+    /// Forgets a finished or withdrawn test (and its photo copies).
+    static func discard(id: UUID, defaults: UserDefaults = .standard, delete: (String) -> Void = PhotoStore.delete) {
+        if let c = snapshot(id: id, defaults: defaults) { photos(of: c).forEach(delete) }
         defaults.removeObject(forKey: snapshotPrefix + id.uuidString)
+        var done = finishedIDs(defaults: defaults)
+        if done.remove(id.uuidString) != nil { defaults.set(Array(done), forKey: finishedKey) }
+    }
+
+    // MARK: Finished tests
+
+    /// Tests whose chain was finished but whose snapshot is still kept, because their finale
+    /// (which reads it) was on screen.
+    private static let finishedKey = "foil.testFinished"
+
+    private static func finishedIDs(defaults: UserDefaults) -> Set<String> {
+        Set(defaults.stringArray(forKey: finishedKey) ?? [])
+    }
+
+    static func isFinished(_ id: UUID, defaults: UserDefaults = .standard) -> Bool {
+        finishedIDs(defaults: defaults).contains(id.uuidString)
+    }
+
+    /// A test's chain was finished. Its snapshot and photo copies go now if nothing shows it, or
+    /// once its finale closes (`closed`). A test closed before it is finished is never marked, so
+    /// its alarm can reopen the same chain.
+    static func finished(_ id: UUID, onScreen: UUID?, defaults: UserDefaults = .standard,
+                         delete: (String) -> Void = PhotoStore.delete) {
+        guard onScreen == id else { discard(id: id, defaults: defaults, delete: delete); return }
+        var done = finishedIDs(defaults: defaults)
+        done.insert(id.uuidString)
+        defaults.set(Array(done), forKey: finishedKey)
+    }
+
+    /// The screen showing test `id` closed: a finished test is forgotten; an unfinished one keeps
+    /// its snapshot.
+    static func closed(_ id: UUID, defaults: UserDefaults = .standard, delete: (String) -> Void = PhotoStore.delete) {
+        if isFinished(id, defaults: defaults) { discard(id: id, defaults: defaults, delete: delete) }
+    }
+
+    /// At launch nothing is on screen: every finished test still kept (its finale killed or never
+    /// closed) is forgotten.
+    static func releaseFinished(defaults: UserDefaults = .standard, delete: (String) -> Void = PhotoStore.delete) {
+        for s in finishedIDs(defaults: defaults) {
+            if let id = UUID(uuidString: s) { discard(id: id, defaults: defaults, delete: delete) }
+        }
+        defaults.removeObject(forKey: finishedKey)
     }
 
     static func save(_ steps: [MissionStep], defaults: UserDefaults = .standard) {
@@ -422,6 +464,12 @@ enum FoilText {
         return parts.joined(separator: " · ")
     }
 
+    /// Said inside the app, where the person can act on it: touching the line asks the phone again.
+    static let armAgain = "touch to arm again"
+
+    /// Whether an engraved line asks to be touched to arm again.
+    static func asksToArm(_ line: String) -> Bool { line.contains(armAgain) }
+
     /// The real scheduling limit, when the system holds fewer rings than the chain promises
     /// (none at all included).
     static func armedLimit(_ session: WakeSession, now: Date) -> String? {
@@ -429,30 +477,30 @@ enum FoilText {
         case .noBackups, .full: return nil
         case .none(let planned):
             if planned == 0 { return nil }
-            return "no backups armed · open Rise to arm them"
+            return "no backups armed · \(armAgain)"
         case .partial(let armed, let of):
-            return "\(armed) of \(of) backups still armed · open Rise to arm the rest"
+            return "\(armed) of \(of) backups still armed · \(armAgain)"
         case .rolling(let through):
-            return "armed through \(time(through)) · Rise arms more while open"
+            return "armed through \(time(through)) · more are armed while open"
         }
     }
 
     /// What the system holds for an alarm's next (or current) morning, said at Set and whenever
-    /// the alarm is revisited: "3 backups armed · through 06:52", "2 of 3 backups armed · open Rise
-    /// to arm the rest", "No backups armed · open Rise to arm them", "Armed through 07:40 · Rise
-    /// arms more while open". nil when the alarm has no backups or no planned morning.
+    /// the alarm is revisited: "3 backups armed · through 06:52", "2 of 3 backups armed · touch to
+    /// arm again", "No backups armed · touch to arm again", "Armed through 07:40 · more are
+    /// armed while open". nil when the alarm has no backups or no planned morning.
     static func coverage(_ session: WakeSession?, now: Date) -> String? {
         guard let session else { return nil }
         switch ChainCoverage(session, now: now) {
         case .noBackups: return nil
         case .none(let planned):
-            return planned == 0 ? nil : "No backups armed · open Rise to arm them"
+            return planned == 0 ? nil : "No backups armed · \(armAgain)"
         case .partial(let armed, let of):
-            return "\(armed) of \(of) backups armed · open Rise to arm the rest"
+            return "\(armed) of \(of) backups armed · \(armAgain)"
         case .full(let count, let through):
             return "\(count) backup\(count == 1 ? "" : "s") armed · through \(time(through))"
         case .rolling(let through):
-            return "Armed through \(time(through)) · Rise arms more while open"
+            return "Armed through \(time(through)) · more are armed while open"
         }
     }
 

@@ -99,6 +99,71 @@ struct PersistedState: Codable {
         return nil
     }
 
+    /// The occurrence a main ring arriving at `now` belongs to: the alarm's latest scheduled time
+    /// at or before `now` (within a week). A recurring alarm keeps one AlarmKit ID for every
+    /// occurrence, so the ID alone never says which morning rang.
+    static func dueOccurrence(of c: AlarmConfig, at now: Date, calendar: Calendar = .current) -> Date? {
+        var next = WakePlanner.nextOccurrence(of: c, after: now.addingTimeInterval(-8 * 86_400), calendar: calendar)
+        var last: Date?
+        var guardCount = 0
+        while let d = next, d <= now, guardCount < 64 {
+            last = d
+            next = WakePlanner.nextOccurrence(of: c, after: d, calendar: calendar)
+            guardCount += 1
+        }
+        return last
+    }
+
+    /// The morning an incoming ring opens. A backup, check or deadline belongs to the morning that
+    /// armed it (`morningKey`). The main alarm belongs to its due occurrence: an earlier morning
+    /// of the same alarm left unfinished stays open on its own, and is never what Tuesday's ring
+    /// opens. When the app was closed through the ring, that occurrence's morning is started here
+    /// (held as the alarm is now), so Tuesday rings as Tuesday. Settles first.
+    mutating func resolveRing(alarm alarmID: UUID, configID: UUID, at now: Date) -> MorningKey? {
+        settle(now: now)
+        guard alarmID == configID, let c = config(configID), let due = Self.dueOccurrence(of: c, at: now) else {
+            return morningKey(alarm: alarmID, configID: configID, at: now)
+        }
+        // That occurrence's own morning, at its latest open attempt.
+        var candidates = mornings(for: configID, at: now)
+        if let s = sessions[configID], !s.completed, !candidates.contains(where: { $0.key(configID) == s.key(configID) }) { candidates.append(s) }
+        if let own = candidates.filter({ $0.morningAt == due && $0.phase == .mission }).max(by: { $0.attempt < $1.attempt }) {
+            return own.key(configID)
+        }
+        // Already finished or stopped (it has a record and no open morning): nothing to reopen.
+        if history.contains(where: { $0.configID == configID && $0.ringAt == due }) { return nil }
+        // Rang while Rise was closed: this occurrence starts now, beside any earlier open morning.
+        let interval = TimeInterval(max(c.backupIntervalMinutes, 1) * 60)
+        var fresh = WakeSession(occurrence: due, backupsStart: due.addingTimeInterval(interval),
+                                count: WakePlanner.backupCount(for: c), interval: interval)
+        fresh.held = c
+        fresh.origin = due
+        if let s = sessions[configID], !s.completed {
+            guard s.phase == .mission else {
+                // A promised check of an earlier morning keeps its place; this one waits beside it.
+                var list = unfinished[configID] ?? []
+                list.append(fresh)
+                unfinished[configID] = list
+                return fresh.key(configID)
+            }
+            var list = unfinished[configID] ?? []
+            if !list.contains(where: { $0.key(configID) == s.key(configID) }) { list.append(s) }
+            unfinished[configID] = list
+        }
+        sessions[configID] = fresh
+        return fresh.key(configID)
+    }
+
+    /// The morning a lapsed check hands over to: its own restarted attempt (the same morning,
+    /// attempt + 1), while it is open. nil when that morning has ended (finished, stopped or
+    /// cleared): the check's cover then goes, rather than opening another morning of the alarm.
+    func successor(ofCheck key: MorningKey, at now: Date) -> MorningKey? {
+        let id = key.configID
+        var all = mornings(for: id, at: now)
+        if let s = sessions[id], !s.completed, !all.contains(where: { $0.key(id) == s.key(id) }) { all.append(s) }
+        return all.first { $0.attempt == key.attempt + 1 && $0.phase == .mission && $0.occurrence >= key.occurrence }?.key(id)
+    }
+
     /// A promised check that has not rung yet, as one particular morning (so its emergency stop
     /// can cancel it before it rings).
     func pendingCheck(_ key: MorningKey, at now: Date) -> WakeSession? {
@@ -402,7 +467,11 @@ final class AlarmStore {
 
     /// Set by the "Mission" alarm button (or the in-app banner); the UI presents the mission.
     var pendingMission: PendingMission? {
-        didSet { if let key = pendingMission?.morning, pendingMission?.preview == false { selectedMorning = key } }
+        didSet {
+            if let key = pendingMission?.morning, pendingMission?.preview == false { selectedMorning = key }
+            // A finished test's screen (its finale) closed: its snapshot and photo copies go.
+            if let old = oldValue?.testID, old != pendingMission?.testID { FoilTestChain.closed(old) }
+        }
     }
 
     /// The morning the person last opened (from an alarm, Resume, the crease or capture): it keeps
@@ -458,6 +527,17 @@ final class AlarmStore {
                       morning: MorningKey? = nil, now: Date = Date()) {
         guard let key = morning ?? boundMorning(for: id, now: now) else { return }
         mutate { $0.saveProgress(key, layer: layer, target: target, partial: partial, entry: entry, at: now) }
+    }
+
+    /// The morning an incoming ring opens, starting its occurrence's morning if the app was
+    /// closed through it (see PersistedState.resolveRing).
+    func resolveRing(alarm: UUID, configID: UUID, now: Date = Date()) -> MorningKey? {
+        var next = state
+        let key = next.resolveRing(alarm: alarm, configID: configID, at: now)
+        if next.sessions != state.sessions || next.unfinished != state.unfinished || next.history != state.history {
+            mutate { $0 = next }
+        }
+        return key
     }
 
     /// Brings the stored mornings up to date with the clock (see PersistedState.settle).
@@ -597,19 +677,54 @@ struct FinishReceipt: Codable, Equatable, Sendable {
     /// yet). `checkAt` is the intended time, saved at the finish; only acceptance makes it a promise.
     var checkArmed: Bool? = nil
     var deadlineArmed: Bool? = nil
+    /// How the last layer was finished: true without a finger (Walk, Shake, Scan as such), false by
+    /// touch (a Math substitute included). Kept so a relaunched finale shows the same meeting.
+    var handsFree: Bool? = nil
+    /// Why AlarmKit gave no answer at all for the latest attempt to arm (nil: it answered, or
+    /// hasn't been asked yet).
+    var armingProblem: ArmingProblem? = nil
 
-    /// What the finale engraves about the check: its time only once the phone holds both the check
-    /// and its deadline; while AlarmKit answers, that it is being armed; if either was refused,
-    /// which appointment is missing. nil: no check was intended.
+    enum ArmingProblem: String, Codable, Sendable {
+        /// Alarms are not allowed for the app: nothing was submitted.
+        case denied
+        /// The phone's alarms could not be read back, so nothing can be verified.
+        case unverified
+    }
+
+    /// What the finale engraves about the check, one or two lines: its time only once the phone
+    /// holds both the check and its deadline; while AlarmKit answers, that it is being armed;
+    /// otherwise what actually happened (permission denied, an unverified result, or exactly the
+    /// appointments refused, both named when both are missing). nil: no check was intended.
     var checkLine: String? {
         guard let checkAt else { return nil }
         let at = FoilText.time(checkAt)
-        if checkArmed == false { return "Check at \(at) not armed · open Rise to arm it" }
-        if deadlineArmed == false {
-            let when = deadlineAt.map { " at " + FoilText.time($0) } ?? ""
-            return "Check at \(at) · its missed-check alarm\(when) not armed · open Rise to arm it"
+        let deadline = deadlineAt.map { FoilText.time($0) }
+        // Read inside the app: the second line is what touching it does there.
+        switch armingProblem {
+        case .denied: return "Check at \(at) not armed · alarms are off\nTouch here to open Settings"
+        case .unverified: return "Check at \(at) · not confirmed by the phone\nTouch here to check again"
+        case nil: break
+        }
+        let checkMissing = checkArmed == false
+        let deadlineMissing = deadlineArmed == false && deadline != nil
+        if checkMissing, deadlineMissing, let deadline {
+            return "Check \(at) and missed-check \(deadline) not armed\nTouch here to arm them again"
+        }
+        if checkMissing { return "Check at \(at) not armed\nTouch here to arm it again" }
+        if deadlineMissing, let deadline {
+            return "Check at \(at) · missed-check \(deadline) not armed\nTouch here to arm it again"
         }
         return checkHeld ? "Check at \(at)" : "Check at \(at) · arming"
+    }
+
+    /// What touching the finale's check line does, when it reports a problem.
+    enum CheckAction: Equatable { case openSettings, armAgain }
+
+    var checkAction: CheckAction? {
+        guard checkAt != nil else { return nil }
+        if armingProblem == .denied { return .openSettings }
+        if armingProblem == .unverified || checkArmed == false || (deadlineArmed == false && deadlineAt != nil) { return .armAgain }
+        return nil
     }
 
     /// The phone holds every appointment the check needs.
@@ -621,6 +736,8 @@ struct FinishReceipt: Codable, Equatable, Sendable {
     mutating func noteArming(scheduled: [UUID: Date], failed: Set<UUID>) {
         let checkID = WakePlanner.checkID(configID: morning.configID)
         let deadlineID = WakePlanner.deadlineID(configID: morning.configID)
+        // AlarmKit answered: whatever kept it from answering before no longer applies.
+        armingProblem = nil
         if let checkAt {
             if scheduled[checkID] == checkAt { checkArmed = true } else if failed.contains(checkID) { checkArmed = false }
         }

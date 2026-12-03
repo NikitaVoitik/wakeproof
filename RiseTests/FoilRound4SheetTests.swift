@@ -98,10 +98,10 @@ final class FoilRound4SheetTests: XCTestCase {
         let c = config(6, 43)
         let now = Date()
         var s = WakePlanner.freshSession(for: c, after: now)!
-        XCTAssertEqual(FoilSheet.sealLine(c, mainArmed: false, session: s, now: now), "06:43 sealed · not armed · open Rise to arm it")
-        XCTAssertEqual(FoilSheet.sealLine(c, mainArmed: true, session: s, now: now), "06:43 armed · No backups armed · open Rise to arm them")
+        XCTAssertEqual(FoilSheet.sealLine(c, mainArmed: false, session: s, now: now), "06:43 sealed · not armed · touch to arm again")
+        XCTAssertEqual(FoilSheet.sealLine(c, mainArmed: true, session: s, now: now), "06:43 armed · No backups armed · touch to arm again")
         s.armed = [0: s.backupDate(0), 1: s.backupDate(1)]
-        XCTAssertEqual(FoilSheet.sealLine(c, mainArmed: true, session: s, now: now), "06:43 armed · 2 of 3 backups armed · open Rise to arm the rest")
+        XCTAssertEqual(FoilSheet.sealLine(c, mainArmed: true, session: s, now: now), "06:43 armed · 2 of 3 backups armed · touch to arm again")
         s.armed[2] = s.backupDate(2)
         XCTAssertEqual(FoilSheet.sealLine(c, mainArmed: true, session: s, now: now),
                        "06:43 armed · 3 backups armed · through \(FoilText.time(s.backupDate(2)))")

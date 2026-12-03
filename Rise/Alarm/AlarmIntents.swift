@@ -61,9 +61,10 @@ struct StartMissionIntent: LiveActivityIntent {
             // whichever of this alarm's mornings happens to be first.
             let config = UUID(uuidString: configID)
             let alarm = UUID(uuidString: alarmID)
+            // The main alarm resolves to its due occurrence (one ID rings every occurrence), so an
+            // earlier unfinished morning of the same alarm is never what this ring opens.
             let store = AlarmStore.shared
-            store.settle(now: Date())
-            let key = config.flatMap { c in alarm.flatMap { store.state.morningKey(alarm: $0, configID: c, at: Date()) } }
+            let key = config.flatMap { c in alarm.flatMap { store.resolveRing(alarm: $0, configID: c) } }
             AlarmScheduler.beginMission(configID: config, morning: key)
         }
         return .result()

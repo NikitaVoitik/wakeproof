@@ -67,12 +67,17 @@ enum AlarmScheduler {
     }
 
     private static func performSync(store: AlarmStore, now: Date) async {
-        guard manager.authorizationState == .authorized else { return }
+        guard manager.authorizationState == .authorized else {
+            // Nothing can be armed: the finale says so instead of waiting on an answer.
+            store.mutate { noteArmingProblem(&$0, .denied) }
+            return
+        }
         let live: [UUID: Alarm]
         do {
             live = Dictionary(try manager.alarms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         } catch {
             log.error("Reading alarms failed: \(error.localizedDescription)")
+            store.mutate { noteArmingProblem(&$0, .unverified) }
             return
         }
         func isAlerting(_ id: UUID) -> Bool { live[id]?.state == .alerting }
@@ -240,6 +245,40 @@ enum AlarmScheduler {
         }
     }
 
+    /// What a check left on screen does once its window has closed.
+    enum LapsedCheckRoute: Equatable {
+        /// Still open (or a preview): nothing to do.
+        case stay
+        /// Mission one of its own restarted attempt.
+        case open(MorningKey)
+        /// Its morning has ended (finished, stopped, cleared): the cover goes.
+        case dismiss
+    }
+
+    /// Decided from the check's own occurrence and attempt only, never by alarm ID (which would
+    /// find whichever morning of the alarm is open, or nothing, again and again).
+    static func lapsedCheckRoute(check: MorningKey?, state: PersistedState, now: Date) -> LapsedCheckRoute {
+        guard let check else { return .stay }
+        if let s = state.session(check), s.phase == .check, !s.completed, now < s.confirmBy { return .stay }
+        if let next = state.successor(ofCheck: check, at: now) { return .open(next) }
+        return .dismiss
+    }
+
+    /// A lapsed check on screen hands over exactly once: to its own restarted attempt, or, when
+    /// that morning has ended, by taking its cover down. Only while that check is still what is on
+    /// screen, so a repeated call (its timer, its appearance, the button) does nothing more.
+    static func leaveLapsedCheck(_ check: MorningKey?) {
+        let store = AlarmStore.shared
+        let now = Date()
+        store.settle(now: now)
+        guard let check, let current = store.pendingMission, current.isCheck, current.morning == check else { return }
+        switch lapsedCheckRoute(check: check, state: store.state, now: now) {
+        case .stay: break
+        case .open(let next): beginMission(configID: next.configID, morning: next)
+        case .dismiss: present(nil)
+        }
+    }
+
     /// On foreground: what to put on screen (nil: leave the screen as it is). A screen bound to a
     /// morning that is still open, or showing that morning's own finale, stays. One whose morning
     /// has ended or restarted (a check left on screen past its deadline) is replaced by the open
@@ -254,28 +293,12 @@ enum AlarmScheduler {
         return entry
     }
 
-    /// "Ring in 20 minutes": a one-shot alarm that removes itself afterwards.
-    /// Uses the missions and backups of your next regular alarm, so it's as hard to ignore.
+    /// A Nap from Siri (or any shortcut): the sheet's own construction, on the whole minute, named
+    /// `Nap`, with the Nap defaults (never another alarm's missions). A +20 at 06:23:47 rings 06:43:00.
     @discardableResult
-    static func addQuickAlarm(minutes: Int, now: Date = Date()) async -> AlarmConfig {
-        let store = AlarmStore.shared
-        let date = now.addingTimeInterval(TimeInterval(minutes * 60))
-        var config = AlarmConfig()
-        if let template = store.configs.first(where: { $0.enabled && !$0.isQuick }) {
-            config.missions = template.missions.filter { $0.kind != .scan && $0.kind != .photo }
-            if config.missions.isEmpty { config.missions = [MissionStep(kind: .math)] }
-            config.backupsUntilDone = template.backupsUntilDone
-            config.backupCount = template.backupCount
-            config.backupIntervalMinutes = template.backupIntervalMinutes
-        }
-        let parts = Calendar.current.dateComponents([.hour, .minute], from: date)
-        config.hour = parts.hour ?? 0
-        config.minute = parts.minute ?? 0
-        config.weekdays = []
-        config.oneShotDate = date
-        config.label = "Quick · \(minutes < 60 ? "\(minutes) min" : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min")"
-        config.isQuick = true
-        store.upsert(config)
+    static func addNap(minutes: Int, now: Date = Date()) async -> AlarmConfig {
+        let config = FoilDefaults.nap(minutes: minutes, now: now)
+        AlarmStore.shared.upsert(config)
         await sync()
         return config
     }
@@ -329,7 +352,11 @@ enum AlarmScheduler {
                        now: Date = Date()) -> FinishReceipt? {
         let store = AlarmStore.shared
         guard let configID else {
-            if let test = testID { cancelTestAlarm(id: test) }
+            if let test = testID {
+                cancelTestAlarm(id: test)
+                // Its finale still reads the snapshot: kept until that closes, else forgotten now.
+                FoilTestChain.finished(test, onScreen: store.pendingMission?.testID)
+            }
             return nil
         }
         let key = morning ?? store.boundMorning(for: configID)
@@ -496,6 +523,15 @@ enum AlarmScheduler {
 
     /// After a sync: the open finale's check (and its missed-check deadline) is held only when the
     /// phone accepted it at the intended time; `refused` names the submissions AlarmKit turned down.
+    /// A sync that got no answer from AlarmKit at all: the finish's check stays at its intended
+    /// times (the next sync asks for them again) and the finale names the reason. An appointment
+    /// already accepted keeps its answer.
+    static func noteArmingProblem(_ state: inout PersistedState, _ problem: FinishReceipt.ArmingProblem) {
+        guard var finish = state.finish, finish.checkAt != nil, !finish.checkHeld else { return }
+        finish.armingProblem = problem
+        state.finish = finish
+    }
+
     static func noteArming(_ state: inout PersistedState, refused: Set<UUID>) {
         guard var finish = state.finish, finish.checkAt != nil else { return }
         finish.noteArming(scheduled: state.scheduledBackups[finish.morning.configID] ?? [:], failed: refused)
@@ -521,7 +557,7 @@ enum AlarmScheduler {
         let snapshot = FoilTestChain.snapshot(id: id)
         let configuration = AlarmManager.AlarmConfiguration<RiseMetadata>.alarm(
             schedule: .fixed(Date().addingTimeInterval(seconds)),
-            attributes: attributes(title: "Rise test · \(snapshot?.displayLabel ?? "chain")", button: "Mission",
+            attributes: attributes(title: "Meet Me Here test · \(snapshot?.displayLabel ?? "chain")", button: "Mission",
                                    mission: snapshot?.mission ?? .math, configID: nil, isBackup: false),
             stopIntent: StopAlarmIntent(alarmID: id.uuidString),
             secondaryIntent: StartMissionIntent(alarmID: id.uuidString, configID: "test:" + id.uuidString),

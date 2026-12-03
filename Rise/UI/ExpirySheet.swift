@@ -22,8 +22,8 @@ struct ExpirySheet: View {
                         .foregroundStyle(Palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(remaining <= 0
-                         ? "Rise can't open to stop backups. Scheduled alarms keep ringing until they finish."
-                         : "After that, Rise can't open to stop backups. Scheduled alarms keep ringing until they finish.")
+                         ? "Meet Me Here can't open to stop backups. Scheduled alarms keep ringing until they finish."
+                         : "After that, Meet Me Here can't open to stop backups. Scheduled alarms keep ringing until they finish.")
                         .font(.subheadline)
                         .foregroundStyle(Palette.pencil)
                         .fixedSize(horizontal: false, vertical: true)
@@ -62,7 +62,7 @@ struct ExpirySheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Palette.desk, in: .rect(cornerRadius: 14))
 
-                Text("Reinstalling keeps your alarms. If auto-renew is on, your Mac does this by itself when the phone is nearby. Rise also reminds you 48 h and 24 h before it expires.")
+                Text("Reinstalling keeps your alarms. If auto-renew is on, your Mac does this by itself when the phone is nearby. Meet Me Here also reminds you 48 h and 24 h before it expires.")
                     .font(.footnote)
                     .foregroundStyle(Palette.pencil)
                     .fixedSize(horizontal: false, vertical: true)

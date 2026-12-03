@@ -448,7 +448,7 @@ struct CheckTicket: View {
     var body: some View {
         ReturnTicket(label: config.displayLabel, time: session.occurrence)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Wake-up check at \(session.occurrence.formatted(date: .omitted, time: .shortened)), \(untilText(session.occurrence)). When it rings, open Rise and hold I'm up within 2 minutes.")
+            .accessibilityLabel("Wake-up check at \(session.occurrence.formatted(date: .omitted, time: .shortened)), \(untilText(session.occurrence)). When it rings, open Meet Me Here and hold I'm up within 2 minutes.")
     }
 }
 
@@ -478,7 +478,7 @@ struct ReturnTicket: View {
                         .minimumScaleFactor(0.7)
                         .lineLimit(1)
                         .foregroundStyle(Palette.ink)
-                    Text("When it rings, open Rise and hold **I'm up** within 2 minutes. Miss it and \(label)'s backups and missions start over.")
+                    Text("When it rings, open Meet Me Here and hold **I'm up** within 2 minutes. Miss it and \(label)'s backups and missions start over.")
                         .font(.subheadline)
                         .foregroundStyle(Palette.pencil)
                         .fixedSize(horizontal: false, vertical: true)

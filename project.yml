@@ -27,8 +27,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Meet Me Here
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
-        INFOPLIST_KEY_NSCameraUsageDescription: Rise uses the camera only during a wake-up mission, to scan the code you registered.
-        INFOPLIST_KEY_NSMotionUsageDescription: Rise counts your steps only during a Walk wake-up mission.
+        INFOPLIST_KEY_NSCameraUsageDescription: Meet Me Here uses the camera only during a wake-up mission, to scan the code you registered.
+        INFOPLIST_KEY_NSMotionUsageDescription: Meet Me Here counts your steps only during a Walk wake-up mission.
   RiseTests:
     type: bundle.unit-test
     platform: iOS

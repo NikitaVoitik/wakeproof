@@ -217,8 +217,8 @@ struct FoilMakeOverlay: View {
     // MARK: The upper face: resolved date, time and label
 
     private func face(_ draft: FoilDraft, _ a: CGPoint, next: Date?) -> some View {
-        let resolved = draft.resolved(now: sheet.now)
-        let dateText = (next ?? Date()).formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        // The three strings come from the one place Erase also reads them.
+        let strings = FoilFaceStrings.of(draft, now: sheet.now)
         let up = opensUp(a)
         // The face's own room: it grows away from the held point (upward when it opens up), so the
         // date, the complete recurrence and the label wrap without reaching the lips.
@@ -233,16 +233,13 @@ struct FoilMakeOverlay: View {
                                                               emergency: sheet.outstandingMorning != nil) }
         if let kbFace { edge = kbFace.textBottom; growsUp = true }
         return VStack(alignment: .leading, spacing: 3) {
-            Text("\(dateText) · \(FoilText.time(draft.config.hour, draft.config.minute))")
+            Text(strings.dateLine)
                 .font(.foilMono(26, .light))
                 .engraved()
                 .contentTransition(.numericText())
                 .fixedSize()
                 // Each engraved line is measured where it stands: Erase cuts around exactly these.
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { [dateLine = "\(dateText) · \(FoilText.time(draft.config.hour, draft.config.minute))"] frame in
-                    sheet.faceDateFrame = frame
-                    sheet.faceDateLine = dateLine
-                }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { sheet.faceDateFrame = $0 }
             // The blank inscription on the face: type straight into the foil.
             TextField("", text: Binding(get: { sheet.draft?.config.label ?? "" },
                                         set: { v in sheet.updateDraft { $0.config.label = String(v.prefix(32)) } }),
@@ -257,7 +254,7 @@ struct FoilMakeOverlay: View {
                 .overlay(alignment: .bottom) { Rectangle().fill(FoilInk.boneFaint).frame(height: 0.5) }
                 .accessibilityLabel("Label")
             // The complete recurrence, on its own line, wrapping rather than ellipsized.
-            Text(FoilText.schedule(resolved, now: sheet.now))
+            Text(strings.recurrence)
                 .font(.foil(13))
                 .engraved(sheet.datePrompt ? FoilInk.amber : FoilInk.boneDim)
                 .fixedSize(horizontal: false, vertical: true)
@@ -334,7 +331,7 @@ struct FoilMakeOverlay: View {
                 .gesture(DragGesture(minimumDistance: 4)
                     .onChanged { v in discardPull = max(-v.translation.width, -v.translation.height, 0) }
                     .onEnded { _ in
-                        if discardPull > 60 { sheet.discard() }
+                        if discardPull > FoilTuning.travel(60, .peel) { sheet.discard() }
                         withAnimation(.snappy) { discardPull = 0 }
                     })
                 .accessibilityAddTraits(.isButton)
@@ -428,14 +425,15 @@ struct FoilMakeOverlay: View {
                 if sheet.leavesOpen || on {
                     FoilLeaf(hinge: h, tip: tip, name: FoilText.weekdayShort(day), on: on,
                              tension: min(hypot(drag.width, drag.height) / 80, 1))
-                        .animation(.spring(response: 0.4, dampingFraction: 0.78), value: on)
+                        .animation(.spring(response: 0.4, dampingFraction: 1), value: on)
                         .onTapGesture { toggle(day, !on) }
-                        .gesture(DragGesture(minimumDistance: 6)
+                        // 10 pt before a carry starts: a tap that wanders a little is still a tap.
+                        .gesture(DragGesture(minimumDistance: 10)
                             .onChanged { v in leafDrag = (day, v.translation) }
                             .onEnded { v in
                                 let end = CGPoint(x: rest.x + v.translation.width, y: rest.y + v.translation.height)
                                 let nearAnchor = hypot(end.x - a.x, end.y - a.y) < 90
-                                withAnimation(.spring(response: 0.4, dampingFraction: 0.78)) {
+                                withAnimation(.spring(response: 0.4, dampingFraction: 1)) {
                                     leafDrag = nil
                                     if !on, nearAnchor { toggle(day, true) }
                                     if on, !nearAnchor { toggle(day, false) }
@@ -525,11 +523,12 @@ struct FoilMakeOverlay: View {
             .contentShape(.rect)
             .fixedSize()
             .position(x: x + 26, y: a.y + 17)
-            .gesture(DragGesture(minimumDistance: 3)
+            .gesture(DragGesture(minimumDistance: 10)
                 .onChanged { v in shimDrag = v.translation.width }
                 .onEnded { v in
-                    if !inserted, v.translation.width > 40 { sheet.setShim(true) }
-                    if inserted, v.translation.width < -40 { sheet.setShim(false) }
+                    let slip = FoilTuning.travel(40, .peel)
+                    if !inserted, v.translation.width > slip { sheet.setShim(true) }
+                    if inserted, v.translation.width < -slip { sheet.setShim(false) }
                     withAnimation(.snappy) { shimDrag = 0 }
                 })
             .onTapGesture { sheet.setShim(!inserted) }
@@ -537,7 +536,7 @@ struct FoilMakeOverlay: View {
             .accessibilityValue(inserted ? "slipped under the impression, alarm off" : "withdrawn, alarm on")
             .accessibilityAddTraits(.isButton)
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: inserted)
+        .animation(.spring(response: 0.35, dampingFraction: 1), value: inserted)
     }
 
     // MARK: Lips
@@ -557,10 +556,10 @@ struct FoilMakeOverlay: View {
             lip(title: "Prise open", detail: "\(n) layer\(n == 1 ? "" : "s") · \(names)", active: prise > 0)
                 .offset(y: prise * 0.5)
                 .position(x: min(size.width * 0.6, sheet.datedEdge.minX - 90), y: y)
-                .gesture(DragGesture(minimumDistance: 2)
+                .gesture(DragGesture(minimumDistance: 10)
                     .onChanged { v in prise = max(v.translation.height, 0) }
                     .onEnded { _ in
-                        if prise > 30 { sheet.openChain() }
+                        if prise > FoilTuning.travel(30, .peel) { sheet.openChain() }
                         withAnimation(.snappy) { prise = 0 }
                     })
                 .simultaneousGesture(MagnifyGesture().onEnded { v in if v.magnification > 1.2 { sheet.openChain() } })
@@ -723,7 +722,7 @@ struct FoilMakeOverlay: View {
                 }
             }
             // Scroll along the scale: drag the gap itself.
-            Rectangle().fill(.clear).frame(width: window, height: 26).contentShape(.rect)
+            Rectangle().fill(.clear).frame(width: window, height: 44).contentShape(.rect)
                 .position(x: (a.x + windowEnd) / 2 + s * 30, y: a.y - 22)
                 .gesture(DragGesture(minimumDistance: 6)
                     .onChanged { v in
@@ -745,10 +744,11 @@ struct FoilMakeOverlay: View {
         let travel = max(lineY - a.y, 1)
         let f = min(eraseDrag / travel, 1)
         // Cut from what is there: the impression at the held point and the face's engraving where it stands.
+        let strings = FoilFaceStrings.of(draft, now: sheet.now)
         let g = FoilPatchGeometry.of(draft.config, layout: sheet.layout, now: sheet.now,
                                      text: sheet.faceTextFrame.map { $0.offsetBy(dx: -a.x, dy: -a.y) },
-                                     lines: sheet.faceLineFrames?.map { $0.offsetBy(dx: -a.x, dy: -a.y) },
-                                     dateLine: sheet.faceDateLine)
+                                     lines: sheet.faceLineFrames(strings)?.map { $0.offsetBy(dx: -a.x, dy: -a.y) },
+                                     strings: strings)
         // The impression travels with the finger (its contact is what crosses the perforation).
         let contact = CGPoint(x: a.x + (size.width / 2 - a.x) * f * 0.5, y: a.y + eraseDrag)
         let detached = FoilPerforation.crossed(contactY: contact.y, lineY: lineY)
@@ -776,8 +776,9 @@ struct FoilMakeOverlay: View {
                 .opacity(eraseDrag > 2 ? 1 : 0.001)
                 .allowsHitTesting(false)
             // Grip: the impression's trailing edge, just below the held point.
-            Rectangle().fill(.clear).frame(width: 120, height: 30).contentShape(.rect)
-                .position(x: a.x, y: a.y + 30 + eraseDrag)
+            // 44 pt tall, grown downward only so it never reaches the held dent's own press.
+            Rectangle().fill(.clear).frame(width: 120, height: 44).contentShape(.rect)
+                .position(x: a.x, y: a.y + 37 + eraseDrag)
                 .gesture(DragGesture(minimumDistance: 8)
                     .onChanged { v in
                         guard !sheet.holdingAnchor else { return }

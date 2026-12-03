@@ -204,7 +204,7 @@ struct ContentView: View {
     private func quick(_ minutes: Int) {
         Task {
             guard await AlarmScheduler.requestAuthorization() else { return }
-            let config = await AlarmScheduler.addQuickAlarm(minutes: minutes)
+            let config = await AlarmScheduler.addNap(minutes: minutes)
             withAnimation { quickSet = config.oneShotDate }
             AccessibilityNotification.Announcement("Quick alarm set for \(config.timeText)").post()
             try? await Task.sleep(for: .seconds(6))
@@ -225,8 +225,8 @@ struct ContentView: View {
                 .transition(.opacity)
         }
         if authorization == .notDetermined {
-            Notice(systemImage: "alarm.fill", title: "Allow alarms so Rise can wake you",
-                   message: "iOS rings your alarms even when Rise is closed. Finish your mission to stop the backups.") {
+            Notice(systemImage: "alarm.fill", title: "Allow alarms so Meet Me Here can wake you",
+                   message: "iOS rings your alarms even when Meet Me Here is closed. Finish your mission to stop the backups.") {
                 Button { Task { await requestAuthorization() } } label: {
                     Text("Allow alarms").fontWeight(.semibold).foregroundStyle(Palette.onSignal)
                         .frame(maxWidth: .infinity, minHeight: 30)
@@ -235,7 +235,7 @@ struct ContentView: View {
                 .tint(Palette.signal)
             }
         } else if authorization == .denied {
-            Notice(systemImage: "exclamationmark.triangle.fill", title: "Alarms are off for Rise",
+            Notice(systemImage: "exclamationmark.triangle.fill", title: "Alarms are off for Meet Me Here",
                    message: "Nothing will ring until alarms are allowed in Settings.", tint: Palette.error) {
                 Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
@@ -258,7 +258,7 @@ struct ContentView: View {
                 Notice(systemImage: remaining <= 0 ? "xmark.seal.fill" : "clock.badge.exclamationmark",
                        title: remaining <= 0 ? "Install expired — reinstall now"
                                              : "Reinstall by \(expiry.formatted(.dateTime.weekday(.wide).hour().minute()))",
-                       message: "After that, Rise can't open to cancel backups. Scheduled alarms keep ringing until they finish.",
+                       message: "After that, Meet Me Here can't open to cancel backups. Scheduled alarms keep ringing until they finish.",
                        tint: ExpiryTier(remaining: remaining).color,
                        disclosure: true) { EmptyView() }
             }
@@ -275,7 +275,7 @@ struct ContentView: View {
                 Text("Set your first alarm")
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(Palette.ink)
-                Text("iOS rings even when Rise is closed. Finish your mission to clear the backups.")
+                Text("iOS rings even when Meet Me Here is closed. Finish your mission to clear the backups.")
                     .font(.subheadline)
                     .foregroundStyle(Palette.pencil)
                     .fixedSize(horizontal: false, vertical: true)

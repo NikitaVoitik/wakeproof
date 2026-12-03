@@ -18,6 +18,8 @@ struct FoilDent {
     uint ident;       // object ID for picking
     float splay;      // apex x offset while the finger splays nearby folds
     float shim;       // 0…1 the Off shim between dent and glass
+    uint recurrence;  // the alarm's whole recurrence (bit d: day pleat d); 0 for roots and the draft
+    uint pad;
 };
 
 struct FoilUniforms {
@@ -39,18 +41,38 @@ struct FoilUniforms {
     float fan;            // the accordion fanned open by the roll (1 at rest)
     float4 aperture;      // an opening in today's face: sheet x, y, radius, open 0…1
     float4 roll;          // the week opened around a contact: sheet x, y, local fan 0…1, hinge open 0…1
-    float4 apertureAxis;  // the opening drawn out into a slit: unit direction x, y, half-length (0: round)
+    float4 apertureAxis;  // the meeting: last night's slip direction x, y; daylight thickness; 0 round, 1 pad, 2 straight edge
 };
 
-// Distance from the opening's spine: a circle, or a capsule drawn out along the meeting lips.
-static float apertureDistance(float2 xy, constant FoilUniforms &u) {
-    float2 v = xy - u.aperture.xy;
-    float L = u.apertureAxis.z;
-    if (L <= 0.0) return length(v);
-    float2 a = u.apertureAxis.xy;
+// Last night's lip as it meets: an egg drawn out along its own slip (longer ahead of the slip than
+// behind it), so the rim is asymmetric. Signed: < 0 inside.
+static float eveningRim(float2 v, float2 a, float R) {
     float along = dot(v, a);
     float across = dot(v, float2(-a.y, a.x));
-    return length(float2(max(abs(along) - L, 0.0), across));
+    float k = along > 0.0 ? 1.45 : 1.0;
+    return (length(float2(along / k, across)) - R) * min(1.0, 1.0 / k + 0.35);
+}
+
+// The meeting gap: the daylight between last night's lip and what meets it. Returns (inside the
+// evening rim, outside the waking boundary): the gap is where both are > 0. A measured pad is the same
+// rim pressed from the other side, set back by the thickness, so the light is a long crescent along the
+// lips; a withdrawing layer's straight edge cuts a chord the thickness short of the rim.
+static float2 meetingGap(float2 xy, constant FoilUniforms &u) {
+    float2 v = xy - u.aperture.xy;
+    float2 a = u.apertureAxis.xy;
+    float2 n = float2(-a.y, a.x);
+    float R = u.aperture.z;
+    float th = u.apertureAxis.z;
+    float inE = -eveningRim(v, a, R);
+    float outW = u.apertureAxis.w > 1.5
+        ? dot(v, n) - (R - th)                        // the straight edge, th short of the rim
+        : eveningRim(v + n * th, a, R);               // the pad: the same rim, set back by th
+    return float2(inE, outW);
+}
+
+// Distance from a round opening's centre.
+static float apertureDistance(float2 xy, constant FoilUniforms &u) {
+    return length(xy - u.aperture.xy);
 }
 
 struct SheetVertex {
@@ -174,6 +196,19 @@ static Deformed deformSheet(float4 rest, float day, constant FoilUniforms &u, co
             // so its lip never joins another alarm's tip. Smooth, so no lip jumps.
             g[k] = k > 0 ? smoothstep(8.0, 24.0, zs[k] + float(k) * u.gap * F) : 1.0;
         }
+        // A day with an alarm of its own lies between the days a shared alarm gathers: they carry it
+        // forward with them (it cannot pass through them), so its lip crosses their bundle in order.
+        // A day with no alarm (Saturday) is not carried and stays clear.
+        uint lone = 0u;
+        int ndents = min(int(u.dentCount), kMaxDents);
+        for (int i = 0; i < ndents; i++) if (popcount(dents[i].recurrence) == 1u) lone |= dents[i].recurrence;
+        for (int k = 5; k >= 1; k--) {
+            if (((lone >> uint(k)) & 1u) == 0u) continue;
+            float carried = 0.0, deepZ = -1e9;
+            for (int j = k + 1; j < 7; j++) { carried = max(carried, g[j]); deepZ = max(deepZ, zs[j]); }
+            zs[k] = mix(zs[k], max(zs[k], deepZ + sep), carried);
+            g[k] = max(g[k], carried);
+        }
         // Nearer gathered days hold the deeper ones behind them (a partly gathered Sunday pushes the
         // weekdays behind it back for clearance rather than being pulled into their tip).
         float nearZ = zs[0];
@@ -273,22 +308,52 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     // and the opening's rim is the waking face's own lip.
     float apertureLip = 0;
     float daylight = 0;   // the last hairline of light between the lips as they close
+    float meetSeam = 0;   // where the lips meet (kept through the contact)
+    float meetRules = 0;  // the withdrawing layer's ruled edge
     // Both of today's layers (its face and the night return folded behind it) are opened, so the
     // evening face's print is what shows through.
+    if (u.aperture.w > 0.001 && u.apertureAxis.w > 0.5) {
+        // The meeting: one long sliver of daylight between the two lips, closing in thickness.
+        float2 g = meetingGap(in.sheet, u);
+        float gap = min(g.x, g.y);
+        float open = step(0.02, u.apertureAxis.z) * u.aperture.w;
+        if (in.day < 0.5 && gap > 0.0 && open > 0.0) discard_fragment();
+        // The waking lip along the gap (its rim), and the light: on the evening face behind it fills the
+        // sliver; on the waking lip it is the edge itself.
+        apertureLip = (1.0 - smoothstep(0.0, 5.0, abs(g.y))) * smoothstep(-3.0, 1.0, g.x) * open * 0.7;
+        if (in.day < 1.5) {
+            float fill = in.day < 0.5 ? 1.0 - smoothstep(0.0, 0.9, abs(gap)) : smoothstep(-0.4, 0.4, gap);
+            daylight = fill * open;
+        }
+        // The seam where they meet stays drawn through the contact (after the light has closed): a
+        // measured pad meets the lip along its curve; the withdrawing layer meets it with a straight,
+        // ruled edge laid across the print.
+        if (in.day < 0.5) {
+            float2 v = in.sheet - u.aperture.xy;
+            float2 a = u.apertureAxis.xy;
+            float2 n = float2(-a.y, a.x);
+            float R = u.aperture.z;
+            float line = 1.0 - smoothstep(0.35, 1.4, abs(g.y));
+            if (u.apertureAxis.w > 1.5) {
+                float along = dot(v, a);
+                float span = 1.0 - smoothstep(1.5 * R, 1.9 * R, abs(along));
+                float ticks = step(0.75, fract(along / 3.2));          // its rules, square to the edge
+                float beside = (1.0 - smoothstep(0.0, 4.0, -g.y)) * step(g.y, 0.0);
+                meetSeam = line * span;
+                meetRules = beside * ticks * span;
+            } else {
+                meetSeam = line * smoothstep(-R * 0.5, R * 0.1, dot(v, n));
+            }
+            meetSeam *= u.aperture.w;
+            meetRules *= u.aperture.w;
+        }
+    } else {
     if (u.aperture.w > 0.001 && in.day < 0.5) {
         float r = apertureDistance(in.sheet, u);
         float R = u.aperture.z * u.aperture.w;
         if (r < R) discard_fragment();
         apertureLip = (1.0 - smoothstep(R, R + 7.0, r)) * step(0.05, R);
     }
-    // A narrow opening is lit from beyond: a fine line of daylight along the meeting lips (on the
-    // waking lip and on the evening face it is pressed against), gone at contact.
-    if (u.aperture.w > 0.001 && in.day < 1.5) {
-        float r = apertureDistance(in.sheet, u);
-        float R = u.aperture.z * u.aperture.w;
-        // Seen through the gap (the face behind), the light fills it; on the waking lip it is the edge.
-        float band = in.day < 0.5 ? abs(r - R - 0.6) : max(r - R, 0.0);
-        daylight = (1.0 - smoothstep(0.25, 0.9, band)) * (1.0 - smoothstep(1.5, 10.0, R)) * step(0.05, R) * u.aperture.w;
     }
     // Registration: each stroke of the time is printed on the pleat it belongs to; every nearer
     // layer is cut through along that stroke, so face-on the numeral reads whole and, turned,
@@ -330,7 +395,6 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     float3 nw;
     float ridges = 0;
     float dentField = 0;
-    float gather = 0;
     float hi = 0;
     float shim = 0;
     float xs = in.day < 0.5 ? 1.0 : squash(u);
@@ -360,14 +424,6 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
             hi = max(hi, d.highlight * exp(-r2 / 3.0));
             shim = max(shim, d.shim * exp(-r2 / 2.0));
             if (w > whorlW) { whorlW = w; whorlR = sqrt(r2) * d.radius; }
-            // How strongly this day is gathered here by an alarm of its own (its diagonal toward the glass).
-            if (di > 0 && ((d.dayMask >> uint(di)) & 1u) != 0u) {
-                float spread = 1.0 + in.day / 1.6;
-                // Only a lone day's fold (an alarm of its own, crossing the bundle) takes the lit edge;
-                // the weekday lips keep their ruled flanks and a quiet crest.
-                float lone = popcount(d.dayMask) <= 1u ? 1.0 : 0.0;
-                gather = max(gather, exp(-r2 / (2.0 * spread * spread)) * d.pull * lone);
-            }
         }
         float spacingMin = 10.0;
         float lineScreen = ppm * u.zoom;                 // screen points per minute
@@ -457,9 +513,36 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         // Opened, a turned wall recedes as the back of the sheet: dark carbon carrying its rules, so the
         // lips in front, not the walls, are what the eye follows.
         color = mix(color, color + float3(0.04, 0.04, 0.07), opened);
-        color = mix(color, float3(0.26, 0.28, 0.40) * (0.6 + 0.4 * diff), clamp(ridges, 0.0, 1.0) * 0.32 * opened);
+        color = mix(color, float3(0.32, 0.34, 0.48) * (0.6 + 0.4 * diff), clamp(ridges, 0.0, 1.0) * 0.5 * opened);
     }
     color *= depthFade;
+    // The week's folds by recurrence (each dent carries its alarm's whole recurrence): a day folded by
+    // an alarm of its own is the lone fold that crosses the bundle along its whole lip; days folded by
+    // a shared (weekday) alarm are packed into one compression shadow around that alarm's root.
+    float loneDay = 0;
+    float packed = 0;
+    float reach = 0;
+    {
+        int nd = min(int(u.dentCount), kMaxDents);
+        int di = int(in.day + 0.5);
+        float xs2 = in.day < 0.5 ? 1.0 : squash(u);
+        float ys2 = in.day < 0.5 ? 1.0 + 2.6 * u.roll.z : 1.0;
+        for (int i = 0; i < nd && di > 0; i++) {
+            constant FoilDent &d = dents[i];
+            if (d.recurrence == 0u) continue;
+            uint n = popcount(d.recurrence);
+            float r2 = dentR2(in.sheet, d, xs2, ys2);
+            // The stretch of the lone lip worth lighting: from its own dent across the bundle it crosses.
+            reach = max(reach, exp(-r2 / 72.0) * d.pull);
+            if (((d.dayMask >> uint(di)) & 1u) == 0u) continue;
+            if (n == 1u) { loneDay = max(loneDay, d.pull); continue; }
+            float spread = 1.0 + in.day / 1.6;
+            packed = max(packed, exp(-r2 / (2.0 * spread * spread)) * d.pull);
+        }
+    }
+    float openedWeek = smoothstep(0.05, 0.4, u.roll.z) * (1.0 - step(0.5, u.underside));
+    // The packed flanks share one shadow where they are pressed together.
+    color *= 1.0 - 0.38 * packed * openedWeek;
     // The hinge's bends: today's is the one lit midnight bend, the deeper days' are its lips.
     if (in.bend > 0.001) {
         float crest = sin(min(in.bend, 1.0) * 3.14159);
@@ -467,14 +550,21 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         // gathers catches the low light along its diagonal, a grazing edge that can be followed
         // across the others to its root.
         float edge = pow(crest, 5.0);
-        float lit = (in.day < 0.5 && in.face > 0.5) ? 0.42 : 0.14 + 0.10 * edge + 0.70 * edge * clamp(gather * 1.6, 0.0, 1.0);
+        float lone = loneDay * openedWeek * reach;
+        float lit = (in.day < 0.5 && in.face > 0.5) ? 0.42 : 0.14 + 0.10 * edge * (1.0 - packed) + 0.85 * edge * lone;
+        // The lone fold passes over: its falling side throws a shadow onto what lies under it.
+        color *= 1.0 - 0.5 * lone * smoothstep(0.55, 0.85, in.bend) * (1.0 - edge);
         color += float3(0.95, 0.90, 1.0) * crest * lit * (1.0 - u.night * 0.5);
     }
     // A deeper stroke left on a nearer layer as a blind impression.
-    color *= 1.0 - 0.22 * blind;
+    // Opened, the nearer layers carry the deeper stroke as a pale blind impression, so its ink can be
+    // followed round the bend (the lower stroke of the 6 runs on from its bright crescent).
+    color = mix(color * (1.0 - 0.22 * blind), float3(0.62, 0.59, 0.53) * (0.55 + 0.45 * diff), blind * 0.42 * (1.0 - u.night * 0.4));
     // The opening's rim: a lit lip catching the low light on its inner edge.
     color = mix(color, color * 0.45 + float3(0.25, 0.22, 0.2) * apertureLip, apertureLip * 0.6);
     color += float3(0.95, 0.86, 0.66) * daylight * 0.6;
+    color += float3(0.92, 0.88, 1.0) * meetSeam * 0.5;
+    color += float3(0.70, 0.68, 0.80) * meetRules * 0.35;
     if (front && inkCover > 0) {
         // Ink keeps its value face-on whatever pleat holds it; it only dims as its face turns away.
         float3 bone = mix(float3(0.90, 0.86, 0.78), float3(0.60, 0.57, 0.51), u.night);

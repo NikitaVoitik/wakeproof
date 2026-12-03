@@ -246,13 +246,13 @@ final class FoilRound4MorningTests: XCTestCase {
         XCTAssertEqual((0..<3).map { s0.backupDate($0) }, [at(6, 46), at(6, 49), at(6, 52)], "placed times preserved")
         // Nothing accepted by the system: no "next", no "rang", and the warning is not suppressed.
         XCTAssertEqual(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 50)),
-                       "First train · no backups armed · open Rise to arm them")
+                       "First train · no backups armed · touch to arm again")
         // Only 06:46 and 06:49 accepted: "next" never offers the unarmed 06:52.
         st.sessions[c.id]?.armed = [0: at(6, 46), 1: at(6, 49)]
         XCTAssertEqual(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 47)),
-                       "First train · next 06:49 · 1 of 2 backups still armed · open Rise to arm the rest")
+                       "First train · next 06:49 · 1 of 2 backups still armed · touch to arm again")
         XCTAssertEqual(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 50)),
-                       "First train · no backups armed · open Rise to arm them")
+                       "First train · no backups armed · touch to arm again")
         // The observed backup names its own ordinal (06:49 is backup 2), not a count of elapsed time.
         st.sessions[c.id]?.armed[2] = at(6, 52)
         st.scheduledBackups[c.id] = [WakePlanner.backupID(configID: c.id, index: 1): at(6, 49)]
@@ -267,9 +267,9 @@ final class FoilRound4MorningTests: XCTestCase {
         let c = firstTrain()
         var st = morning(c)
         let s = st.sessions[c.id]!
-        XCTAssertEqual(FoilText.coverage(s, now: at(1, 0)), "No backups armed · open Rise to arm them")
+        XCTAssertEqual(FoilText.coverage(s, now: at(1, 0)), "No backups armed · touch to arm again")
         st.sessions[c.id]?.armed = [0: at(6, 46), 1: at(6, 49)]
-        XCTAssertEqual(FoilText.coverage(st.sessions[c.id], now: at(1, 0)), "2 of 3 backups armed · open Rise to arm the rest")
+        XCTAssertEqual(FoilText.coverage(st.sessions[c.id], now: at(1, 0)), "2 of 3 backups armed · touch to arm again")
         st.sessions[c.id]?.armed[2] = at(6, 52)
         XCTAssertEqual(FoilText.coverage(st.sessions[c.id], now: at(1, 0)), "3 backups armed · through 06:52")
         XCTAssertEqual(ChainCoverage(st.sessions[c.id]!, now: at(1, 0)), .full(count: 3, through: at(6, 52)))
@@ -277,7 +277,7 @@ final class FoilRound4MorningTests: XCTestCase {
         let u = firstTrain(untilDone: true)
         var us = morning(u)
         let us0 = us.sessions[u.id]!; for i in 0..<20 { us.sessions[u.id]?.armed[i] = us0.backupDate(i) }
-        XCTAssertEqual(FoilText.coverage(us.sessions[u.id], now: at(1, 0)), "Armed through 07:43 · Rise arms more while open")
+        XCTAssertEqual(FoilText.coverage(us.sessions[u.id], now: at(1, 0)), "Armed through 07:43 · more are armed while open")
         XCTAssertNil(FoilText.coverage(nil, now: at(1, 0)))
     }
 

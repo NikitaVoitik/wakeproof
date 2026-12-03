@@ -34,7 +34,7 @@ struct FoilPatchGeometry: Equatable {
     }
 
     static func of(_ c: AlarmConfig, layout: FoilLayout, now: Date = Date(), text: CGRect? = nil,
-                   lines: [CGRect]? = nil, dateLine: String? = nil) -> FoilPatchGeometry {
+                   lines: [CGRect]? = nil, strings: FoilFaceStrings? = nil) -> FoilPatchGeometry {
         let print = c.touchPrint
         let radius = CGFloat(min(max((print?.meanRadius ?? 20) * 0.85, 13), 30))
         let skid = print.map { CGVector(dx: $0.skid.dx * layout.size.width * 3, dy: $0.skid.dy * layout.size.height * 3) } ?? .zero
@@ -43,7 +43,8 @@ struct FoilPatchGeometry: Equatable {
         let next = (minute / 10).rounded(.up) * 10
         let date = (WakePlanner.nextOccurrence(of: c, after: now) ?? now).formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
         return FoilPatchGeometry(radius: radius, skid: skid, spacing: ppm * 10, phase: CGFloat(next - minute) * ppm,
-                                 dateLine: dateLine ?? "\(date) · \(c.timeText)", label: c.label, recurrence: FoilText.schedule(c, now: now),
+                                 dateLine: strings?.dateLine ?? "\(date) · \(c.timeText)", label: strings?.label ?? c.label,
+                                 recurrence: strings?.recurrence ?? FoilText.schedule(c, now: now),
                                  text: text ?? defaultText(radius: radius), measured: lines.flatMap { $0.isEmpty ? nil : $0 })
     }
 

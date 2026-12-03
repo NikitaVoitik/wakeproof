@@ -21,13 +21,13 @@ struct OnboardingView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Stamp("Rise", color: Palette.signalText)
+                Stamp("Meet Me Here", color: Palette.signalText)
                     .padding(.top, 24)
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Stop silences one ring.")
                         .font(.largeTitle.bold())
                         .foregroundStyle(Palette.ink)
-                    Text("Finish your mission to cancel the backups. iOS rings even when Rise is closed.")
+                    Text("Finish your mission to cancel the backups. iOS rings even when Meet Me Here is closed.")
                         .font(.body)
                         .foregroundStyle(Palette.pencil)
                 }
@@ -73,7 +73,7 @@ struct OnboardingView: View {
                 .sensoryFeedback(.impact(weight: .light), trigger: stopped)
                 .sensoryFeedback(.success, trigger: cleared)
 
-                Text("Every alarm is handed to iOS up front. Rise never runs in the background or plays silent audio, so your battery and AirPods are left alone.")
+                Text("Every alarm is handed to iOS up front. Meet Me Here never runs in the background or plays silent audio, so your battery and AirPods are left alone.")
                     .font(.footnote)
                     .foregroundStyle(Palette.pencil)
                     .fixedSize(horizontal: false, vertical: true)

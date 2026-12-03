@@ -95,11 +95,15 @@ final class FoilSheet {
         /// the frame it landed on: the first pick's own answer, kept for the hold, the roll and the settle.
         var material: FoilMaterialPoint?
         var firstPickPending = false
+        /// The last ~100 ms of the path (glass points), for the release velocity (FoilTuning).
+        var recent: [(CGPoint, TimeInterval)] = []
+        /// Hour sweep: the fractional hours travelled so far, at the speed-dependent pitch.
+        var hourTravel: Double = 0
 
         /// Down and not yet travelling: it can be the thumb a second finger rolls the week around
         /// (bare foil, a pick still pending, a saved ridge, or a hold that already opened).
         var stationaryThumb: Bool {
-            guard hypot(location.x - start.x, location.y - start.y) < 14 else { return false }
+            guard hypot(location.x - start.x, location.y - start.y) < FoilTuning.slop(FoilTuning.plantSlop, .roll) else { return false }
             switch role {
             case .bare, .anchor, .undecided, .ridge: return true
             default: return planted
@@ -163,7 +167,7 @@ final class FoilSheet {
 
     static func sealLine(_ c: AlarmConfig, mainArmed: Bool, session: WakeSession?, now: Date) -> String {
         guard c.enabled else { return "\(c.timeText) sealed Off · nothing armed" }
-        guard mainArmed else { return "\(c.timeText) sealed · not armed · open Rise to arm it" }
+        guard mainArmed else { return "\(c.timeText) sealed · not armed · \(FoilText.armAgain)" }
         let backups = FoilText.coverage(session, now: now)
         return "\(c.timeText) armed" + (backups.map { " · \($0)" } ?? " · no backups")
     }
@@ -206,17 +210,31 @@ final class FoilSheet {
 
     /// Bit d set when `config` rings on day d of the displayed week (0 = today).
     func dayMask(_ c: AlarmConfig) -> UInt32 {
+        let week = displayedWeek()
         var mask: UInt32 = 0
-        let cal = Calendar.current
-        for d in 0..<7 {
-            let day = startOfDay(d + shownWeek)
-            if c.repeats {
-                if let wd = Weekday(rawValue: cal.component(.weekday, from: day)), c.weekdays.contains(wd) { mask |= 1 << d }
-            } else if let date = c.oneShotDate, cal.isDate(date, inSameDayAs: day) {
-                mask |= 1 << d
-            }
+        if c.repeats {
+            for d in 0..<7 where week.weekdays[d].map({ c.weekdays.contains($0) }) == true { mask |= 1 << d }
+        } else if let date = c.oneShotDate {
+            let start = Calendar.current.startOfDay(for: date)
+            if let d = week.starts.firstIndex(of: start) { mask |= 1 << d }
         }
         return mask
+    }
+
+    /// The displayed week's seven dates and weekdays, worked out once per (today, week shown) rather
+    /// than seven calendar walks for every alarm on every query: a dense page asks thousands of times.
+    private struct DisplayedWeek { var today: Date; var shown: Int; var starts: [Date]; var weekdays: [Weekday?] }
+    @ObservationIgnored private var weekCache: DisplayedWeek?
+    private func displayedWeek() -> DisplayedWeek {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: now)
+        let shown = shownWeek
+        if let w = weekCache, w.today == today, w.shown == shown { return w }
+        let starts = (0..<7).map { cal.date(byAdding: .day, value: $0 + shown, to: today) ?? today }
+        let w = DisplayedWeek(today: today, shown: shown, starts: starts,
+                              weekdays: starts.map { Weekday(rawValue: cal.component(.weekday, from: $0)) })
+        weekCache = w
+        return w
     }
 
     func occurrences(onDay d: Int) -> [(config: AlarmConfig, date: Date)] {
@@ -383,12 +401,10 @@ final class FoilSheet {
     }
 
     /// Where an occurrence's tip is on the glass now: on its own date's layer, under the current
-    /// deformation, with its splay.
+    /// deformation, with its splay (a fanned tip is read from the page's fan, measured once).
     func occurrenceScreen(_ c: AlarmConfig, day: Int) -> CGPoint {
-        var p = occurrencePoint(c, day: day)
-        p.x += splayOffsets()[FoilOccurrence(id: c.id, day: day)] ?? 0
-        let m = FoilMaterialPoint(sheet: p, layer: Double(min(day, 6)))
-        return FoilDeform.screen(m, pose: stage.pose, dents: stage.dents(stage.pose), layout: layout)
+        if let f = fan(), f.day == day, let tip = f.tips[c.id] { return tip }
+        return deformedTip(c, day: day)
     }
 
     /// The date picked for an alarm: the touched lip, else its first date this week (7: none).
@@ -412,31 +428,93 @@ final class FoilSheet {
     /// Splay: dense or coincident folds of one date spread around an approaching finger, keeping their
     /// roots. Only that date's tips move (picking Tuesday spreads Tuesday; Monday stays put).
     func splayOffsets() -> [FoilOccurrence: Double] {
-        // Measuring the drawn tips builds a frame, which asks for the splay again: inside that
-        // measurement the tips are unsplayed.
-        guard !measuringSplay else { return [:] }
-        guard let finger = splayFinger, mode == .face || mode == .edge, let day = focusDay, day < 7 else { return [:] }
+        fan()?.offsets ?? [:]
+    }
+
+    /// The fan of the page in view, worked out once for the current state: the occurrences of the
+    /// date in focus that are drawn on this page and near the finger, each one's stationary root (its
+    /// unsplayed tip as deformed now), its splay, and its fanned tip under the splayed deformation.
+    /// Drawing, names, leaders and the readout all read this one measurement; picking reads the same
+    /// splay from the dents it draws.
+    func fan() -> FoilFan? {
+        // Measuring the tips builds a frame, which asks for the splay again: while the roots are
+        // measured there is none; while the fanned tips are measured, it is the splay just found.
+        if measuringSplay { return fanCache?.partial }
+        guard let finger = splayFinger, mode == .face || mode == .edge, let day = focusDay, day < 7 else { return nil }
+        let pageIndex = currentPage
+        let key = FoilFanKey(finger: finger, day: day, page: pageIndex, mode: mode, pose: stage.pose,
+                             configs: store.configs, size: size, today: startOfDay(0), week: shownWeek)
+        if let cache = fanCache, cache.key == key { return cache.fan }
         measuringSplay = true
-        defer { measuringSplay = false }
+        defer { measuringSplay = false; fanCache?.partial = nil }
+        fanCache = (key, nil, nil)
         let bit: UInt32 = 1 << UInt32(day)
-        let page = pages[currentPage]
-        let near = store.configs.compactMap { c -> (AlarmConfig, CGPoint)? in
-            guard dayMask(c) & bit != 0 else { return nil }
+        let page = pages[pageIndex]
+        let pose = stage.pose
+        // One unsplayed deformation for every candidate.
+        let flat = stage.dents(pose)
+        var near: [(AlarmConfig, CGPoint)] = []
+        var k = 0
+        for c in store.configs where dayMask(c) & bit != 0 {
+            defer { k += 1 }
             // Only occurrences actually drawn on the page in view fan (a dense date's other pages stay put).
-            let k = ordinal(c, day: day)
-            guard page.contains(where: { $0.day == day && $0.range.contains(k) }) else { return nil }
+            guard page.contains(where: { $0.day == day && $0.range.contains(k) }) else { continue }
             // Proximity to the tip as drawn now (its own date's deformed layer), not the flat sheet.
-            let p = deformedTip(c, day: day)
-            return hypot(p.x - finger.x, p.y - finger.y) < 90 ? (c, p) : nil
+            let p = FoilDeform.screen(FoilMaterialPoint(sheet: occurrencePoint(c, day: day), layer: Double(day)),
+                                      pose: pose, dents: flat, layout: layout)
+            if hypot(p.x - finger.x, p.y - finger.y) < 90 { near.append((c, p)) }
         }
-        guard near.count > 1 else { return [:] }
+        guard near.count > 1 else { fanCache = (key, nil, nil); return nil }
         let sorted = near.sorted { ($0.1.x, $0.0.id.uuidString) < ($1.1.x, $1.0.id.uuidString) }
         let mean = sorted.map(\.1.x).reduce(0, +) / Double(sorted.count)
-        var out: [FoilOccurrence: Double] = [:]
+        var f = FoilFan(day: day)
         for (i, item) in sorted.enumerated() {
             let fanned = mean + (Double(i) - Double(sorted.count - 1) / 2) * 58
             let proximity = max(0, 1 - hypot(item.1.x - finger.x, item.1.y - finger.y) / 90)
-            out[FoilOccurrence(id: item.0.id, day: day)] = (fanned - item.1.x) * min(1, proximity * 1.6) / max(stage.pose.scale, 1)
+            f.offsets[FoilOccurrence(id: item.0.id, day: day)] = (fanned - item.1.x) * min(1, proximity * 1.6) / max(stage.pose.scale, 1)
+            f.roots[item.0.id] = item.1
+        }
+        // The fanned tips, under the deformation actually drawn (the splay just found).
+        fanCache = (key, nil, f)
+        let splayed = stage.dents(pose)
+        for (c, _) in sorted {
+            var p = occurrencePoint(c, day: day)
+            p.x += f.offsets[FoilOccurrence(id: c.id, day: day)] ?? 0
+            f.tips[c.id] = FoilDeform.screen(FoilMaterialPoint(sheet: p, layer: Double(day)), pose: pose, dents: splayed, layout: layout)
+        }
+        fanCache = (key, f, nil)
+        return f
+    }
+
+    @ObservationIgnored private var fanCache: (key: FoilFanKey, fan: FoilFan?, partial: FoilFan?)?
+
+    /// A fanned occurrence of `c` in `fan`: its stationary root and its own tip.
+    func fannedTip(_ c: AlarmConfig, in fan: FoilFan?) -> (root: CGPoint, tip: CGPoint)? {
+        guard let fan, let off = fan.offsets[FoilOccurrence(id: c.id, day: fan.day)], abs(off) > 1,
+              let root = fan.roots[c.id], let tip = fan.tips[c.id] else { return nil }
+        return (root, tip)
+    }
+
+    /// Where a name's one leader ends: once its fold is fanned, its own pickable tip (never the lip
+    /// it shared while collapsed); opened and collapsed, the lip of the date it leads to.
+    func nameLeaderEnd(_ c: AlarmConfig, fan: FoilFan?) -> CGPoint? {
+        if let fanned = fannedTip(c, in: fan) { return fanned.tip }
+        return lipScreen(c)
+    }
+
+    /// The alarms with an impression on the page in view (a dense week's other pages lay out nothing).
+    func drawnOnPage() -> Set<UUID> {
+        let page = pages[currentPage]
+        var seen = Array(repeating: 0, count: 7)
+        var out: Set<UUID> = []
+        for c in store.configs {
+            let mask = dayMask(c)
+            if mask == 0 { out.insert(c.id); continue }
+            for d in 0..<7 where mask & (1 << d) != 0 {
+                let k = seen[d]
+                seen[d] += 1
+                if page.contains(where: { $0.day == d && $0.range.contains(k) }) { out.insert(c.id) }
+            }
         }
         return out
     }
@@ -485,6 +563,7 @@ final class FoilSheet {
                 d.pull = c.enabled ? 1 : 0.35
                 d.shim = c.enabled ? 0 : 1
                 d.dayMask = 1 << UInt32(day)
+                d.recurrence = mask
                 d.ident = ident
                 let touched = touchedID == c.id && (touchedDay == nil || touchedDay == day)
                 d.highlight = touched ? 1 : (scrubDay == day ? 0.6 : 0)
@@ -793,11 +872,12 @@ final class FoilSheet {
     private func scheduleHold(for id: ObjectIdentifier, at p: CGPoint, editing: UUID? = nil) {
         holdTimer?.cancel()
         holdTimer = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(editing == nil ? 420 : 520))
+            let hold = FoilTuning.hold(editing == nil ? FoilTuning.draftHold : FoilTuning.editHold, .hold)
+            try? await Task.sleep(for: .milliseconds(Int(hold * 1000)))
             guard let self, !Task.isCancelled, let track = self.tracks[id],
-                  hypot(track.location.x - track.start.x, track.location.y - track.start.y) < 12 else { return }
+                  hypot(track.location.x - track.start.x, track.location.y - track.start.y) < FoilTuning.slop(FoilTuning.holdSlop, .hold) else { return }
             if let editing, let config = self.store.config(id: editing) {
-                self.edit(config)
+                self.edit(config, thumb: id)
                 self.tracks[id]?.role = .ignore
                 self.tracks[id]?.planted = true   // still the thumb a second finger can roll around
             } else if track.role == .bare {
@@ -810,17 +890,21 @@ final class FoilSheet {
 
     private func moved(_ t: FoilTouch) {
         guard var track = tracks[t.id] else { return }
+        let previous = (track.location, track.time)
         track.location = t.location
         track.time = t.timestamp
+        track.recent.append((t.location, t.timestamp))
+        track.recent.removeAll { t.timestamp - $0.1 > 0.1 }
         for c in t.coalesced { track.samples.append(sample(c.0, c.1, c.2)) }
         if track.samples.count > 240 { track.samples.removeFirst(track.samples.count - 240) }
         let dx = t.location.x - track.start.x, dy = t.location.y - track.start.y
 
         switch track.role {
         case .undecided, .bare:
-            if hypot(dx, dy) > 12, track.role == .bare { track.role = .splay }
+            if hypot(dx, dy) > FoilTuning.slop(FoilTuning.holdSlop, .hold), track.role == .bare { track.role = .splay }
         case .ridge:
-            if hypot(dx, dy) > 10 { track.role = .splay; holdTimer?.cancel() }
+            // A thumb rolling on its pad while it holds a ridge is still holding (FoilTuning.ridgeSlop).
+            if hypot(dx, dy) > FoilTuning.slop(FoilTuning.ridgeSlop, .hold) { track.role = .splay; holdTimer?.cancel() }
         case .splay:
             splayFinger = t.location
             let id = t.id
@@ -834,11 +918,11 @@ final class FoilSheet {
             }
             stage.redraw()
         case .roll:
-            let t = max(min(track.baseTurn + Double(-dx) / 240, 1.08), 0)
+            let t = max(min(track.baseTurn + Double(-dx) / FoilTuning.travel(FoilTuning.rollSpan, .roll), 1.08), 0)
             applyRoll(t)
             rollProgress = t
         case .scrub:
-            if abs(dx) > 28, abs(dx) > abs(dy) * 1.4 {
+            if abs(dx) > FoilTuning.travel(FoilTuning.scrubToRoll, .sheet), abs(dx) > abs(dy) * 1.4 {
                 // Rolling the dated edge inward turns the week edge-on around the sheet's middle.
                 if tracks.values.allSatisfy({ $0.role != .anchor && $0.role != .bare }), rollProgress == 0 {
                     // Rolled from the dated edge alone: the week opens around the featured contact.
@@ -851,20 +935,25 @@ final class FoilSheet {
                 scrub(at: t.location)
             }
         case .turnOver:
-            let turn = min(max(Double(dx) / Double(size.width) * Double.pi * 1.1 + (mode == .history ? Double.pi : 0), 0), Double.pi)
+            let turn = min(max(Double(dx) / Double(size.width) * Double.pi * 1.1 * FoilTuning.sensitivity(.roll) + (mode == .history ? Double.pi : 0), 0), Double.pi)
             stage.set { $0.turn = turn }
             turnProgress = turn / Double.pi
         case .nap:
             // Measured from the latched pull: up or left draws the lip out, down or right pushes it back.
             let pull = abs(dy) >= abs(dx) * 0.8 ? Double(-dy) : Double(-dx) * 0.8
-            let d = FoilDefaults.napLatch(base: track.baseNap, pull: pull)
+            var d = FoilDefaults.napLatch(base: track.baseNap, pull: pull)
+            // Hysteresis: a thumb resting on a minute boundary keeps the minute it shows.
+            if d >= 0, let shown = lastDetentMinute.map({ $0 - FoilDefaults.napRange.lowerBound }) {
+                let k = FoilTuning.detent(d, step: 3, current: shown, band: FoilTuning.napHysteresis)
+                if k == shown { d = min(max(d, Double(k) * 3), Double(k + 1) * 3 - 0.001) }
+            }
             napDistance = max(d, 0)
             napArmed = d > -FoilDefaults.napRetract
             let m = FoilDefaults.napMinutes(forDistance: d)
             if m != lastDetentMinute { lastDetentMinute = m; FoilHaptics.detent() }
             if m != track.napStartMinutes || napArmed != track.napWasArmed { track.napCrossed = true }
         case .mover:
-            moveTime(&track)
+            moveTime(&track, previous: previous)
         case .setPress:
             if hypot(dx, dy) > 70 { track.role = .mover; setPressing = false; track.baseMinute = draft?.minuteOfDay ?? 0 }
         case .anchor, .ignore:
@@ -877,7 +966,9 @@ final class FoilSheet {
         guard let track = tracks.removeValue(forKey: t.id) else { return }
         if track.planted, plantedRoll, !tracks.values.contains(where: { $0.planted }) { releasePlant() }
         let dx = t.location.x - track.start.x, dy = t.location.y - track.start.y
-        let quick = t.timestamp - track.startTime < 0.32 && hypot(dx, dy) < 10
+        let quick = t.timestamp - track.startTime < FoilTuning.tapTime && hypot(dx, dy) < FoilTuning.slop(FoilTuning.tapSlop, .sheet)
+        // The release velocity along x (pt/s): a flick decides a roll or a turn by its direction.
+        let vx = Double(FoilTuning.velocity(track.recent + [(t.location, t.timestamp)]).dx)
         holdTimer?.cancel()
 
         switch track.role {
@@ -896,7 +987,8 @@ final class FoilSheet {
                 stage.redraw()
             }
         case .roll:
-            if rollProgress > 0.4 {
+            // Rolling inward (leftward) opens the week edge-on.
+            if FoilTuning.releaseOpens(progress: rollProgress, threshold: 0.4, velocity: -vx, family: .roll) {
                 settleEdge()
             } else {
                 settleFace()
@@ -906,7 +998,7 @@ final class FoilSheet {
         case .turnOver:
             // The turn followed the finger's hinge; the sheet comes to rest centred on its own middle.
             recentre()
-            if stage.pose.turn > Double.pi / 2 {
+            if FoilTuning.releaseOpens(progress: stage.pose.turn / Double.pi, threshold: 0.5, velocity: vx, family: .roll) {
                 mode = .history
                 stage.settle(response: 0.6) { $0.turn = .pi; $0.pan = .zero }
             } else {
@@ -1109,7 +1201,7 @@ final class FoilSheet {
         return CGRect(x: c.x - 46, y: c.y - 20, width: 92, height: 40)
     }
 
-    func startMaking(at p: CGPoint, isNew: Bool, config existing: AlarmConfig? = nil) {
+    func startMaking(at p: CGPoint, isNew: Bool, config existing: AlarmConfig? = nil, held: FoilMaterialPoint? = nil) {
         var config = existing ?? AlarmConfig()
         if existing == nil {
             FoilDefaults.apply(to: &config)
@@ -1121,7 +1213,7 @@ final class FoilSheet {
         // An existing occurrence opened near the top or bottom of the glass (from the dated edge, or
         // an early or late time) is brought into reach: the sheet slides it to a workable height.
         var p = p
-        if existing != nil {
+        if existing != nil, held == nil {
             p.y = min(max(p.y, safeTop + 200), size.height - safeBottom - 230)
         }
         var draft = FoilDraft(config: config, isNew: isNew, anchor: CGPointCodable(x: p.x, y: p.y))
@@ -1143,10 +1235,15 @@ final class FoilSheet {
         FoilHaptics.knock()
         // The pivot is the pressed surface itself, at its actual depth; the pin keeps that material
         // point under the touched pixel through every slide and zoom frame.
-        let z = surfaceDepth(at: CGPoint(x: p.x, y: layout.y(minute: Double(draft.minuteOfDay))))
+        heldMaterial = held
+        let z = held.map { FoilDeform.position($0, pose: stage.pose, dents: stage.dents(stage.pose)).p.z }
+            ?? surfaceDepth(at: CGPoint(x: p.x, y: layout.y(minute: Double(draft.minuteOfDay))))
         stage.set { $0.anchor = p; $0.anchorZ = z }
         followDraft(animated: true)
     }
+
+    /// The thumb's first-touched material point while a held edit settles (cleared once the time moves).
+    @ObservationIgnored private(set) var heldMaterial: FoilMaterialPoint?
 
     /// The saved alarm as it was when this edit opened (nil for a new one).
     @ObservationIgnored private(set) var original: AlarmConfig?
@@ -1220,7 +1317,13 @@ final class FoilSheet {
     }
 
     /// Taking hold of a saved ridge opens the same physical section.
-    func edit(_ config: AlarmConfig) {
+    func edit(_ config: AlarmConfig, thumb: ObjectIdentifier? = nil) {
+        // Held by a thumb: the triangle it first touched (a deeper lip stays that lip) is the hinge,
+        // held at the thumb's own pixel through the hold and the settle.
+        if let thumb, let t = tracks[thumb], let m = t.material {
+            startMaking(at: t.start, isNew: false, config: config, held: m)
+            return
+        }
         // The impression opens exactly where it is; the inscriptions arrange themselves around the hand.
         startMaking(at: stage.screen(dentPoint(config)), isNew: false, config: config)
     }
@@ -1235,7 +1338,8 @@ final class FoilSheet {
         let contact = CGPoint(x: draft.anchor.x, y: layout.y(minute: Double(draft.minuteOfDay)))
         // The material point itself is pinned; its depth (the draft's dent, sized by the zoom) is
         // evaluated afresh every frame.
-        stage.pin = FoilPin(material: FoilMaterialPoint(sheet: contact), pixel: CGPoint(x: draft.anchor.x, y: draft.anchor.y))
+        if draft.minuteOfDay != draftStartMinute { heldMaterial = nil }
+        stage.pin = FoilPin(material: heldMaterial ?? FoilMaterialPoint(sheet: contact), pixel: CGPoint(x: draft.anchor.x, y: draft.anchor.y))
         if animated {
             stage.settle(response: 0.42) { $0.slide = slide; $0.scale = scale; $0.turn = 0; $0.pitch = 0.0; $0.pan = .zero; $0.fan = 1; $0.roll = 0; $0.open = 0 }
         } else {
@@ -1243,7 +1347,7 @@ final class FoilSheet {
         }
     }
 
-    private func moveTime(_ track: inout Track) {
+    private func moveTime(_ track: inout Track, previous: (CGPoint, TimeInterval)) {
         guard var draft else { return }
         let dx = track.location.x - track.start.x
         let dy = track.location.y - track.start.y
@@ -1258,8 +1362,14 @@ final class FoilSheet {
                 followDraft(animated: true)
                 return
             }
-            // Sweep horizontally through hours (40 points per hour).
-            let hours = Int((dx / 40).rounded())
+            // Sweep horizontally through hours: 40 points per hour at a deliberate pace, fewer when
+            // the sweep is fast (FoilTuning.hourPoints), so a whole day fits one thumb movement.
+            let step = Double(track.location.x - previous.0.x)
+            let dt = track.time - previous.1
+            let speed = dt > 0.001 ? abs(step) / dt : 0
+            track.hourTravel += step / FoilTuning.hourPoints(speed: speed)
+            let hours = Int(track.hourTravel.rounded())
+            _ = dx
             if hours != track.appliedHours {
                 draft.slide(by: (hours - track.appliedHours) * 60)
                 track.appliedHours = hours
@@ -1425,27 +1535,31 @@ final class FoilSheet {
     var looseText: CGRect?
     /// The make face's engraving block, measured where it stands (overlay points).
     @ObservationIgnored var faceTextFrame: CGRect?
-    /// The make face's engraved lines' ink, measured where they stand (overlay points): the date and
-    /// time, the label, then each wrapped line of the recurrence as laid out at its measured width.
-    var faceLineFrames: [CGRect]? {
-        guard let date = faceDateFrame, let rec = faceRecurrenceFrame, let draft else { return nil }
-        var out = [date]
-        let label = draft.config.label
+    /// The make face's three engraved strings for the open draft, from the one place the face itself
+    /// reads them (so what is cut is what was shown).
+    var faceStrings: FoilFaceStrings? { draft.map { FoilFaceStrings.of($0, now: now) } }
+
+    /// The make face's engraved lines' ink where they stand (overlay points), for `strings`: the date
+    /// and time, the label, then each wrapped line of the recurrence as laid out at its measured
+    /// width. Each extent is laid out from its string at the measured place, so a string and its
+    /// extent can never come from different moments (a same-width edit that left no new frame).
+    func faceLineFrames(_ strings: FoilFaceStrings) -> [CGRect]? {
+        guard let date = faceDateFrame, let rec = faceRecurrenceFrame else { return nil }
+        let dw = ceil((strings.dateLine as NSString).size(withAttributes: [.font: FoilPatchGeometry.dateFont]).width)
+        var out = [CGRect(x: date.minX, y: date.minY, width: dw, height: date.height)]
+        let label = strings.label
         if let lf = faceLabelFrame, !label.isEmpty {
             let w = ceil((label as NSString).size(withAttributes: [.font: FoilPatchGeometry.labelFont]).width)
             let h = ceil(FoilPatchGeometry.labelFont.lineHeight)
             out.append(CGRect(x: lf.minX, y: lf.midY - h / 2, width: min(w, lf.width), height: h))
         }
-        out += FoilPatchGeometry.wrappedLines(FoilText.schedule(draft.resolved(now: now), now: now),
-                                              font: FoilPatchGeometry.recurrenceFont, in: rec)
+        out += FoilPatchGeometry.wrappedLines(strings.recurrence, font: FoilPatchGeometry.recurrenceFont, in: rec)
         return out
     }
     /// The face's date line, label field and recurrence block where they stand (overlay points).
     @ObservationIgnored var faceDateFrame: CGRect?
     @ObservationIgnored var faceLabelFrame: CGRect?
     @ObservationIgnored var faceRecurrenceFrame: CGRect?
-    /// The date and time line exactly as the face engraves it.
-    @ObservationIgnored var faceDateLine: String?
     /// The loose piece's cut, frozen at detachment.
     var loosePatch: FoilPatchGeometry?
     /// The alarm already restored by an accepted Undo while its patch is still seating.
@@ -1468,9 +1582,11 @@ final class FoilSheet {
         // Frozen at detachment: the silhouette and the lettering exactly as the face showed them (the
         // draft's own label and lines, measured where they stood), not recomputed from the saved alarm
         // or the clock while it lies loose or seats.
+        // The strings and their extents are taken together, here, from the draft as displayed.
+        let strings = FoilFaceStrings.of(draft, now: now)
         let patch = FoilPatchGeometry.of(draft.config, layout: layout, now: now, text: looseText,
-                                          lines: faceLineFrames.map { $0.map { $0.offsetBy(dx: -held.x, dy: -held.y) } },
-                                          dateLine: faceDateLine)
+                                          lines: faceLineFrames(strings).map { $0.map { $0.offsetBy(dx: -held.x, dy: -held.y) } },
+                                          strings: strings)
         // The sheet lays flat as the draft closes: the vacancy is the impression's resting place.
         looseAt = dentPoint(config)
         // A piece still seating from an accepted Undo goes home first; any other loose piece lapses.
@@ -1607,7 +1723,7 @@ final class FoilSheet {
                     self.testEnds = nil
                     self.testID = nil
                     FoilTestChain.discard(id: id)
-                    self.testFailure = allowed ? "The phone refused the test alarm" : "Rise isn’t allowed to ring · Settings"
+                    self.testFailure = allowed ? "The phone refused the test alarm" : "Meet Me Here isn’t allowed to ring · Settings"
                     FoilHaptics.slip()
                     return
                 }
@@ -1676,6 +1792,43 @@ final class FoilSheet {
         mode = .making
         followDraft(animated: true)
     }
+}
+
+/// The make face's three engraved strings for a draft: the date and time of its resolved next
+/// morning, its label, and its complete recurrence (of the resolved one-off date).
+struct FoilFaceStrings: Equatable {
+    var dateLine: String
+    var label: String
+    var recurrence: String
+
+    static func of(_ draft: FoilDraft, now: Date) -> FoilFaceStrings {
+        let resolved = draft.resolved(now: now)
+        let next = draft.next(now: now) ?? now
+        let dateText = next.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        return FoilFaceStrings(dateLine: "\(dateText) · \(FoilText.time(draft.config.hour, draft.config.minute))",
+                               label: draft.config.label, recurrence: FoilText.schedule(resolved, now: now))
+    }
+}
+
+/// The page's fan: per fanned alarm, its stationary root and its own tip on the glass, and its splay.
+struct FoilFan {
+    var day: Int
+    var roots: [UUID: CGPoint] = [:]
+    var tips: [UUID: CGPoint] = [:]
+    var offsets: [FoilOccurrence: Double] = [:]
+}
+
+/// Everything the fan depends on.
+struct FoilFanKey: Equatable {
+    var finger: CGPoint
+    var day: Int
+    var page: Int
+    var mode: FoilSheet.Mode
+    var pose: FoilPose
+    var configs: [AlarmConfig]
+    var size: CGSize
+    var today: Date
+    var week: Int
 }
 
 /// One alarm on one date.

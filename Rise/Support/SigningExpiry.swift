@@ -53,7 +53,7 @@ enum SigningExpiry {
             let fireDate = expiry.addingTimeInterval(-hoursBefore * 3600)
             guard fireDate > Date() else { continue }
             let content = UNMutableNotificationContent()
-            content.title = "Rise expires in \(Int(hoursBefore))h"
+            content.title = "Meet Me Here expires in \(Int(hoursBefore))h"
             content.body = "Reinstall it from your Mac (scripts/install.sh) so tomorrow's alarm still rings."
             content.sound = .default
             let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)

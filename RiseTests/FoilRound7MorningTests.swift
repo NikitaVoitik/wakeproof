@@ -61,7 +61,7 @@ final class FoilRound7MorningTests: XCTestCase {
         AlarmScheduler.noteArming(&st, refused: [checkID])
         XCTAssertEqual(st.finish?.checkArmed, false)
         XCTAssertEqual(st.finish?.deadlineArmed, true)
-        XCTAssertEqual(st.finish?.checkLine, "Check at 06:59 not armed · open Rise to arm it")
+        XCTAssertEqual(st.finish?.checkLine, "Check at 06:59 not armed\nTouch here to arm it again")
         // The retry asks for the same appointment: the check session still holds 06:59.
         let retry = WakePlanner.checkAppointments(st.sessions[c.id]!, configID: c.id, now: at(6, 53))
         XCTAssertEqual(retry[checkID], at(6, 59))
@@ -79,7 +79,7 @@ final class FoilRound7MorningTests: XCTestCase {
         st.scheduledBackups[c.id] = [checkID: at(6, 59)]
         AlarmScheduler.noteArming(&st, refused: [deadlineID])
         XCTAssertEqual(st.finish?.checkArmed, true)
-        XCTAssertEqual(st.finish?.checkLine, "Check at 06:59 · its missed-check alarm at 07:01 not armed · open Rise to arm it")
+        XCTAssertEqual(st.finish?.checkLine, "Check at 06:59 · missed-check 07:01 not armed\nTouch here to arm it again")
         // An answer about another time is not acceptance of this one.
         st.scheduledBackups[c.id] = [checkID: at(7, 30), deadlineID: at(7, 32)]
         var f = st.finish!
@@ -199,7 +199,7 @@ final class FoilRound7MorningTests: XCTestCase {
         XCTAssertNil(check.rang, "the delivery time stays unknown: the appointment stays open")
         XCTAssertEqual(check.seenAt ?? -1, 16 * 60 + 5, accuracy: 0.5)
         XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 0)),
-                       "I’m up 07:00:20 · check for 06:59 · seen ringing 06:59:05 · both impressions kept")
+                       "I’m up 07:00:20 · check for 06:59 · both impressions kept")
     }
 
     func testAnEmergencyDuringTheCheckLeavesTheStopAndOnlyAnAlertActuallySeen() throws {
@@ -241,7 +241,7 @@ final class FoilRound7MorningTests: XCTestCase {
         XCTAssertTrue(marks.contains { $0.kind == .checkMissed && $0.at == at(7, 1) })
         let r = seen.history.last!
         XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 0)),
-                       "Check for 06:59 missed · no answer by 07:01 · seen ringing 07:00:10 · mission one came back")
+                       "Check for 06:59 missed · no answer by 07:01 · mission one came back")
         _ = c
     }
 }

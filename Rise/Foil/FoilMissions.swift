@@ -32,7 +32,7 @@ struct FoilMissionLayer: View {
         case .walk: FoilWalk(step: step, memory: memory, onSolved: onSolved)
         case .order: FoilOrder(step: step, memory: memory, onSolved: onSolved)
         case .photo: FoilPhoto(step: step, photoID: step.photoID ?? config?.photoID ?? "", onSolved: onSolved)
-        case .scan: FoilScan(step: step, expected: config?.registeredCode, onSolved: onSolved)
+        case .scan: FoilScan(step: step, expected: config?.registeredCode(at: layerIndex), onSolved: onSolved)
         case .none: FoilHold(step: step, print: config?.touchPrint, progress: $holdProgress, onSolved: onSolved)
         case .substitute(_, _):
             FoilMath(step: MissionStep(kind: .math, difficulty: step.difficulty), memory: memory, onSolved: onSolved)
@@ -364,7 +364,8 @@ private struct Target<Label: View>: View {
     let action: () -> Void
     @ViewBuilder var content: Label
     var body: some View {
-        Button(action: action) { content.frame(width: size.width, height: size.height).contentShape(.rect) }
+        // 7 pt of invisible margin: a thumb landing in the gap between two blisters still presses the nearer.
+        Button(action: action) { content.frame(width: size.width, height: size.height).contentShape(.rect).foilHitSlop(7) }
             .buttonStyle(.plain)
             .position(center)
             .accessibilityLabel(label)
@@ -520,7 +521,8 @@ struct FoilShakeDetector {
     var window: TimeInterval = 0.6
     private var out: (axis: Int, sign: Double, at: TimeInterval)?
 
-    init(threshold: Double = 1.3, window: TimeInterval = 0.6) { self.threshold = threshold; self.window = window }
+    /// The default threshold follows the Missions sensitivity slider (1.3 g at 1×).
+    init(threshold: Double = 1.3 / FoilTuning.sensitivity(.missions), window: TimeInterval = 0.6) { self.threshold = threshold; self.window = window }
 
     /// Feed one sample of user acceleration (gravity removed); returns true on a completed cycle.
     mutating func feed(x: Double, y: Double, z: Double, at t: TimeInterval) -> Bool {
@@ -1618,6 +1620,37 @@ extension AlarmConfig {
         scanSymbology = code?.symbology.rawValue
         scanModules = code?.observed?.encoded
     }
+
+    /// The code Scan layer `index` requires (nil: any readable code): its own registration, or the
+    /// alarm-wide one an older chain still carries.
+    func registeredCode(at index: Int) -> FoilCode? {
+        guard missions.indices.contains(index), missions[index].scanOwn else { return registeredCode }
+        let s = missions[index]
+        guard let p = s.scanPayload else { return nil }
+        return FoilCode(payload: p, symbology: VNBarcodeSymbology(rawValue: s.scanSymbology ?? VNBarcodeSymbology.qr.rawValue),
+                        observed: s.scanModules.flatMap(FoilSymbol.Modules.init(encoded:)))
+    }
+
+    /// Registers `code` on Scan layer `index` only: every other Scan layer keeps the code it
+    /// requires now (an older alarm-wide code is first written onto each of them), so editing a
+    /// second Scan never replaces the first. The alarm-wide fields mirror the first Scan layer for
+    /// older readers.
+    mutating func register(_ code: FoilCode?, at index: Int) {
+        guard missions.indices.contains(index) else { return }
+        for j in missions.indices where j != index && missions[j].kind == .scan && !missions[j].scanOwn {
+            let inherited = registeredCode
+            missions[j].scanOwn = true
+            missions[j].scanPayload = inherited?.payload
+            missions[j].scanSymbology = inherited?.symbology.rawValue
+            missions[j].scanModules = inherited?.observed?.encoded
+        }
+        missions[index].scanOwn = true
+        missions[index].scanPayload = code?.payload
+        missions[index].scanSymbology = code?.symbology.rawValue
+        missions[index].scanModules = code?.observed?.encoded
+        let first = missions.firstIndex { $0.kind == .scan }.flatMap { registeredCode(at: $0) }
+        register(first)
+    }
 }
 
 /// VisionKit scanner that reports the code currently in view (added, updated, removed), with
@@ -1627,6 +1660,8 @@ struct FoilScanner: UIViewControllerRepresentable {
     let onValue: (FoilCode?) -> Void
     /// A late reading of a code (its bars read from a still): only refines a code still in view.
     var onLate: ((FoilCode) -> Void)? = nil
+    /// The host's word that this opening is the one shown (not covered, replaced or dismissed).
+    var visible: Bool = true
     static var isAvailable: Bool { DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
@@ -1634,30 +1669,45 @@ struct FoilScanner: UIViewControllerRepresentable {
                                           recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: true,
                                           isHighlightingEnabled: false)
         s.delegate = context.coordinator
-        context.coordinator.attach(s)
+        context.coordinator.attach(s, visible: visible)
         return s
     }
-    func updateUIViewController(_ c: DataScannerViewController, context: Context) {}
+    func updateUIViewController(_ c: DataScannerViewController, context: Context) { context.coordinator.setVisible(visible) }
     static func dismantleUIViewController(_ c: DataScannerViewController, coordinator: Coordinator) { coordinator.detach() }
     func makeCoordinator() -> Coordinator { Coordinator(onValue: onValue, onLate: onLate) }
+
+    /// Whether `view` is really on screen: in a window, not hidden, and inside the topmost presented
+    /// controller's view. A sheet or cover presented over it means it is covered, even though it is
+    /// still in a window.
+    static func onTop(_ view: UIView?) -> Bool {
+        guard let v = view, let w = v.window, !w.isHidden else { return false }
+        var a: UIView? = v
+        while let u = a {
+            if u.isHidden || u.alpha < 0.01 { return false }
+            a = u.superview
+        }
+        var top = w.rootViewController
+        while let p = top?.presentedViewController, !p.isBeingDismissed { top = p }
+        guard let topView = top?.view else { return false }
+        return v.isDescendant(of: topView)
+    }
 
     @MainActor
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onValue: (FoilCode?) -> Void
         let onLate: ((FoilCode) -> Void)?
-        /// Bars read from a still, per code (payload and symbology), read in this foreground session.
-        private var bars: [String: FoilSymbol.Modules] = [:]
-        private var reading: Set<String> = []
-        /// The code in view now, how many times the view has changed, and which foreground session
-        /// this is: a still's result is cached only if it was read in this same session, for the
-        /// same payload and symbology, and applied only if that code has stayed in view since.
-        private var inView: FoilCode?
-        private var generation = 0
+        /// The code in view in this one uninterrupted sighting, and the bars read for it. Any break
+        /// (the code leaves view, another code, the opening covered, the app in the background)
+        /// ends the sighting and its bars with it.
+        private var sighting = FoilSighting()
         private var gate = FoilForegroundGate()
         private var observers: [NSObjectProtocol] = []
-        /// The scanner itself, started only while it is shown and Rise is in front.
+        /// The scanner itself, started only while its opening owns capture.
         private weak var scanner: DataScannerViewController?
         private var lifecycle = FoilCaptureLifecycle()
+        private var hostVisible = true
+        /// While attached: re-checks that nothing has been presented over the opening.
+        private var watch: Timer?
         init(onValue: @escaping (FoilCode?) -> Void, onLate: ((FoilCode) -> Void)?) {
             self.onValue = onValue; self.onLate = onLate
             super.init()
@@ -1675,22 +1725,43 @@ struct FoilScanner: UIViewControllerRepresentable {
             ]
         }
 
-        func attach(_ s: DataScannerViewController) {
+        func attach(_ s: DataScannerViewController, visible: Bool) {
             scanner = s
-            apply(lifecycle.show(true))
+            hostVisible = visible
+            // Not yet in a window when made: the host's word decides the first start, and the watch
+            // revokes it the moment anything covers it.
+            apply(lifecycle.show(visible))
+            watch = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
+            }
         }
 
         func detach() {
+            watch?.invalidate(); watch = nil
+            revoke()
             apply(lifecycle.show(false))
             scanner = nil
         }
 
+        func setVisible(_ v: Bool) {
+            guard v != hostVisible else { return }
+            hostVisible = v
+            refresh()
+        }
+
+        /// The opening owns capture only while the host shows it and nothing covers it.
+        private func refresh() {
+            guard let view = scanner?.viewIfLoaded, view.window != nil || !hostVisible else { return }
+            let owns = FoilCaptureOwnership.owns(hostVisible: hostVisible, onTop: FoilScanner.onTop(view))
+            if !owns, lifecycle.visible { revoke() }
+            apply(lifecycle.show(owns))
+        }
+
         private func enterForeground() {
             gate.enter()
-            // Restarted only if this opening is still the one on screen.
-            let shown = scanner?.viewIfLoaded?.window != nil
-            apply(lifecycle.show(shown))
             apply(lifecycle.setForeground(true))
+            // Restarted only if this opening is still the one shown.
+            refresh()
         }
 
         private func apply(_ a: FoilCaptureLifecycle.Action) {
@@ -1702,21 +1773,25 @@ struct FoilScanner: UIViewControllerRepresentable {
         }
         deinit { observers.forEach(NotificationCenter.default.removeObserver) }
 
-        /// Out of the foreground: whatever was in view is forgotten, stills in flight are void and
-        /// nothing reported counts until Rise is in front again.
+        /// Capture revoked: whatever was in view is forgotten, stills in flight are void, and the
+        /// next sighting starts from nothing (its own dwell, its own bars).
+        private func revoke() {
+            sighting.revoke()
+            onValue(nil)
+        }
+
         private func leaveForeground() {
             // The camera itself stops, not only its reports.
             apply(lifecycle.setForeground(false))
             gate.leave()
-            generation += 1
-            inView = nil
-            reading.removeAll()
-            bars.removeAll()
-            onValue(nil)
+            revoke()
         }
 
+        /// Reports count only from the opening that owns capture now.
+        private var owns: Bool { gate.active && lifecycle.running }
+
         private func report(_ all: [RecognizedItem], in s: DataScannerViewController) {
-            guard gate.active else { return }
+            guard owns else { return }
             let seen = all.compactMap { item -> (FoilCode, VNBarcodeObservation)? in
                 if case .barcode(let b) = item, let p = b.payloadStringValue {
                     return (FoilCode(payload: p, symbology: b.observation.symbology), b.observation)
@@ -1724,31 +1799,28 @@ struct FoilScanner: UIViewControllerRepresentable {
                 return nil
             }.first
             guard var (code, observation) = seen else {
-                if inView != nil { generation += 1 }
-                inView = nil
+                sighting.see(nil)
                 onValue(nil)
                 return
             }
-            if !code.sameCode(as: inView) { generation += 1; inView = code }
-            let key = FoilStill.key(code)
-            code.observed = FoilSymbol.observed(observation, in: nil) ?? bars[key]
+            sighting.see(code)
+            // Bars only from this sighting: the live frame's, or a still read while it lasts.
+            code.observed = FoilSymbol.observed(observation, in: nil) ?? sighting.bars
             onValue(code)
-            // A linear code's bars are read from a still of the code in view, once per session.
-            guard code.observed == nil, !reading.contains(key) else { return }
-            reading.insert(key)
-            let asked = FoilStill(session: gate.session, generation: generation, payload: code.payload, symbology: code.symbology)
+            guard code.observed == nil, let asked = sighting.beginReading() else { return }
+            let session = gate.session
             Task { @MainActor in
-                defer { if gate.session == asked.session { reading.remove(key) } }
-                guard let still = try? await s.capturePhoto(), let cg = FoilPhotoFrame.upright(still, maxSide: 2048) else { return }
+                defer { sighting.endReading(asked) }
+                guard let still = try? await s.capturePhoto() else { return }
+                // Ownership before decoding: the same opening, foreground session and sighting.
+                guard owns, gate.session == session, sighting.current(asked) else { return }
+                guard let cg = FoilPhotoFrame.upright(still, maxSide: 2048) else { return }
                 let request = VNDetectBarcodesRequest()
                 try? VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
                 let o = request.results?.first { $0.payloadStringValue == code.payload && $0.symbology == code.symbology }
-                // Cached only for the same code read in this same foreground session.
-                guard asked.cacheable(session: gate.session, foreground: gate.active, read: o?.payloadStringValue, symbology: o?.symbology),
-                      let o, let m = FoilSymbol.observed(o, in: cg) else { return }
-                bars[key] = m
-                // Applied only while that same code has stayed in view since the still.
-                guard asked.applies(session: gate.session, foreground: gate.active, generation: generation, inView: inView) else { return }
+                guard let o, let m = FoilSymbol.observed(o, in: cg) else { return }
+                // And again before keeping it: still this sighting of this code.
+                guard owns, gate.session == session, sighting.store(m, asked: asked) else { return }
                 var updated = code
                 updated.observed = m
                 if let onLate { onLate(updated) } else { onValue(updated) }
@@ -1757,6 +1829,75 @@ struct FoilScanner: UIViewControllerRepresentable {
         func dataScanner(_ s: DataScannerViewController, didAdd a: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems, in: s) }
         func dataScanner(_ s: DataScannerViewController, didUpdate u: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems, in: s) }
         func dataScanner(_ s: DataScannerViewController, didRemove r: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems, in: s) }
+    }
+}
+
+/// Which camera opening owns capture. Pure, so the rules can be tested.
+enum FoilCaptureOwnership {
+    /// A scanner owns capture only while its host shows it AND nothing is presented over it: being
+    /// in a window is not enough.
+    static func owns(hostVisible: Bool, onTop: Bool) -> Bool { hostVisible && onTop }
+
+    /// A capture taken by one opening, stamped with what owned the camera when it was taken.
+    struct Claim: Equatable {
+        let session: Int
+        let opening: Int
+        let layer: Int
+        let step: MissionStep
+    }
+
+    /// Whether a capture's claim still holds now: the same foreground session, the same opening
+    /// still looking out (not covered, replaced or dismissed since: `opening` counts every change),
+    /// and the same layer still holding the same mission. Checked before decoding and before saving.
+    static func holds(_ c: Claim, session: Int, foreground: Bool, opening: Int, looking: Int?, steps: [MissionStep]) -> Bool {
+        guard foreground, c.session == session, c.opening == opening, looking == c.layer, steps.indices.contains(c.layer) else { return false }
+        let now = steps[c.layer]
+        return now.kind == c.step.kind && now.photoID == c.step.photoID
+    }
+}
+
+/// One uninterrupted sighting of a code and the bars read for it. Any break (the code leaves view,
+/// a different code, capture revoked) starts a new sighting with no bars: a linear code's bars can
+/// differ between two physical codes with the same value, so they never carry over. Pure, so the
+/// rules can be tested.
+struct FoilSighting: Equatable {
+    private(set) var generation = 0
+    private(set) var inView: FoilCode?
+    /// Bars read from a still during this sighting.
+    private(set) var bars: FoilSymbol.Modules?
+    private var reading: Int?
+
+    mutating func see(_ code: FoilCode?) {
+        guard let code else {
+            if inView != nil { generation += 1 }
+            inView = nil; bars = nil; reading = nil
+            return
+        }
+        if !code.sameCode(as: inView) { generation += 1; bars = nil; reading = nil }
+        inView = code
+    }
+
+    /// Capture was revoked: the sighting ends, whatever was in view.
+    mutating func revoke() { generation += 1; inView = nil; bars = nil; reading = nil }
+
+    /// Starts one still read for this sighting (nil: one is in flight, or its bars are known).
+    mutating func beginReading() -> Int? {
+        guard inView != nil, bars == nil, reading == nil else { return nil }
+        reading = generation
+        return generation
+    }
+
+    mutating func endReading(_ asked: Int) { if reading == asked { reading = nil } }
+
+    /// The sighting a read was started in is still the one under way.
+    func current(_ asked: Int) -> Bool { asked == generation && inView != nil }
+
+    /// Keeps bars read during sighting `asked`, only if that sighting is still under way.
+    @discardableResult
+    mutating func store(_ m: FoilSymbol.Modules, asked: Int) -> Bool {
+        guard current(asked) else { return false }
+        bars = m
+        return true
     }
 }
 
@@ -2120,7 +2261,7 @@ struct FoilScan: View {
                     // The cut, looking out at the code.
                     ZStack {
                         if FoilScanner.isAvailable {
-                            FoilScanner(onValue: { see($0) }, onLate: { refine($0) })
+                            FoilScanner(onValue: { see($0) }, onLate: { refine($0) }, visible: !done && !frozenInstant)
                         } else {
                             // Simulator: press and hold the cut to present the stand-in code.
                             Color(white: 0.08)

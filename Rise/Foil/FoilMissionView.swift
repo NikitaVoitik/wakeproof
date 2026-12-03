@@ -56,8 +56,9 @@ struct FoilMissionView: View {
             }
             .allowsHitTesting(false)
             if let finished {
-                FoilFinishView(finish: finished, checkLine: Self.finaleCheckLine(receipt: receipt, stored: store.state.finish,
-                                                                                  debugArmed: Self.debugCheckArmed),
+                let shown = Self.finaleReceipt(receipt: receipt, stored: store.state.finish, debugArmed: Self.debugCheckArmed,
+                                               debugProblem: Self.debugCheckProblem)
+                FoilFinishView(finish: finished, checkLine: shown?.checkLine, checkAction: shown?.checkAction,
                                heldBeat: DebugScene.held ? live.heldBeat : nil,
                                nextRadius: live.next?.radius,
                                nextY: live.next.map { Self.framedPoint($0, layout: stage.layout).y },
@@ -103,7 +104,13 @@ struct FoilMissionView: View {
                 // Killed during the release: the finish was persisted at its last target, so the
                 // finale reopens with its own time, contact and the check it actually armed.
                 receipt = f
-                if let c = f.contact { live.wakingPrint = FoilWakingContact(radius: c.radius, skid: CGVector(dx: c.dx, dy: c.dy)) }
+                let restored = Self.restoredInput(f)
+                live.wakingPrint = restored.contact
+                if let handsFree = restored.handsFree {
+                    // The action that finished, as saved: not re-derived from what is available now.
+                    live.handsFree = handsFree
+                    live.inputFrozen = true
+                }
                 solved(escaped: f.escaped)
             } else if pending.allSolved {
                 // Older state: every layer committed but the morning never finished. It finishes now.
@@ -183,12 +190,11 @@ struct FoilMissionView: View {
         // The last of the daylight: as the final layer withdraws the opening narrows to a hairline,
         // which closes only as the lips come fully together.
         func ease(_ x: Double) -> Double { let x = min(max(x, 0), 1); return x * x * (3 - 2 * x) }
-        // At the finish the opening is drawn out into a long gap along the two lips (last night's slip
-        // direction): its length stays while its thickness closes, the last of it a line of daylight.
+        // At the finish the opening becomes the gap between the two lips themselves (see `meetingGap`
+        // in the shader): it runs along them and only its thickness closes, the last of it a hairline.
         let opening = live.finishAt == nil
             ? radius * (1 - closed)
             : radius * 0.5 * (1 - closedBefore) * (1 - ease(meet / 0.6)) + FoilPrintState.hairline * (1 - ease((meet - 0.55) / 0.45))
-        let slitLength = live.finishAt == nil ? 0 : oldRadius * 1.7 * ease(meet / 0.35 + 0.35)
         let contact = gap / 2
         // The two lips are lit at a grazing angle while they touch, so each reads in the dark room.
         f.night = 1 - 0.55 * meet * keep
@@ -283,11 +289,15 @@ struct FoilMissionView: View {
         // Under a Hold layer the bowl is the only hollow: no second, shrinking opening shows through
         // it (the faces still close behind it, and the opening returns for the meeting itself).
         let apertureShown = live.holdLayer && live.finishAt == nil ? 0.0 : 1.0
-        f.aperture = SIMD4(Float(old.x), Float(old.y), Float(opening), Float(rise * keep * apertureShown))
-        if slitLength > 0 {
+        if live.finishAt == nil {
+            f.aperture = SIMD4(Float(old.x), Float(old.y), Float(opening), Float(rise * keep * apertureShown))
+        } else {
+            // Last night's lip (its radius, drawn out along its slip) meets either the measured pad or the
+            // withdrawing layer's straight edge; `opening` is the daylight's thickness between them.
             let eveningSkidLen = hypot(Double(eveningSkid.x), Double(eveningSkid.y))
             let dir = eveningSkidLen > 0.5 ? SIMD2(Float(Double(eveningSkid.x) / eveningSkidLen), Float(Double(eveningSkid.y) / eveningSkidLen)) : SIMD2<Float>(1, 0)
-            f.apertureAxis = SIMD4(dir.x, dir.y, Float(slitLength), 0)
+            f.aperture = SIMD4(Float(old.x), Float(old.y), Float(oldRadius * 1.1), Float(rise * keep))
+            f.apertureAxis = Self.meetingAxis(direction: dir, thickness: opening, handsFree: live.handsFree)
         }
 
         // Waking contacts: each press tensions a crease toward last night's skid, then relaxes.
@@ -332,6 +342,12 @@ struct FoilMissionView: View {
         // The evening print last, so its absolute depth wins on its own pleat.
         if keep > 0 { f.dents.append(evening) }
         return f
+    }
+
+    /// The meeting gap's shader parameters: last night's slip direction, the daylight's thickness, and
+    /// what meets the lip (1: the measured waking pad, 2: the withdrawing layer's straight edge).
+    static func meetingAxis(direction: SIMD2<Float>, thickness: Double, handsFree: Bool) -> SIMD4<Float> {
+        SIMD4(direction.x, direction.y, Float(max(thickness, 0)), handsFree ? 2 : 1)
     }
 
     /// The oblique view of the contact: turned a little about the print so both faces and the gap
@@ -451,6 +467,13 @@ struct FoilMissionView: View {
         let contact = live.wakingPrint.map { FinishContact(radius: $0.radius, dx: Double($0.skid.dx), dy: Double($0.skid.dy)) }
         receipt = AlarmScheduler.finish(configID: pending.configID, testID: pending.testID, morning: pending.morning,
                                         escaped: escaped, touch: touch, print: confirmPrint, contact: contact)
+        if let r = receipt {
+            let handsFree = live.handsFree
+            receipt?.handsFree = handsFree
+            store.mutate { state in
+                if state.finish?.morning == r.morning, state.finish?.at == r.at { state.finish?.handsFree = handsFree }
+            }
+        }
         if pending.configID != nil { Task { await AlarmScheduler.sync() } }
         return receipt
     }
@@ -470,17 +493,38 @@ struct FoilMissionView: View {
         }
     }
 
+    /// What a relaunched finale restores of the solving input: the saved action (nil on a receipt
+    /// from before it was kept: derived again) and the measured contact, none after a hands-free finish.
+    static func restoredInput(_ f: FinishReceipt) -> (handsFree: Bool?, contact: FoilWakingContact?) {
+        let contact = f.handsFree == true ? nil : f.contact.map { FoilWakingContact(radius: $0.radius, skid: CGVector(dx: $0.dx, dy: $0.dy)) }
+        return (f.handsFree, contact)
+    }
+
     /// The finale's check line, from AlarmKit's answer as stored: the receipt this screen finished
     /// with, updated by whatever the syncs since have learned for that same finish. A debug scene
     /// (no AlarmKit) states its arming outright (`RiseCheckArmed`: 0 refused, otherwise held).
     static func finaleCheckLine(receipt: FinishReceipt?, stored: FinishReceipt?, debugArmed: Bool?) -> String? {
+        finaleReceipt(receipt: receipt, stored: stored, debugArmed: debugArmed)?.checkLine
+    }
+
+    /// The receipt the finale reads: this screen's finish, updated by what the syncs since have
+    /// learned for that same finish (a debug scene states its arming outright).
+    static func finaleReceipt(receipt: FinishReceipt?, stored: FinishReceipt?, debugArmed: Bool?,
+                              debugProblem: FinishReceipt.ArmingProblem? = nil) -> FinishReceipt? {
         guard var r = receipt, r.checkAt != nil else { return nil }
         if let stored, stored.morning == r.morning, stored.at == r.at { r = stored }
         if let debugArmed {
             r.checkArmed = debugArmed
             r.deadlineArmed = r.deadlineAt == nil ? nil : debugArmed
         }
-        return r.checkLine
+        if let debugProblem { r.armingProblem = debugProblem }
+        return r
+    }
+
+    /// A debug scene's arming problem (`RiseCheckProblem`: 1 denied, 2 unverified).
+    private static var debugCheckProblem: FinishReceipt.ArmingProblem? {
+        guard DebugScene.active, let v = DebugScene.double("RiseCheckProblem") else { return nil }
+        return v == 1 ? .denied : v == 2 ? .unverified : nil
     }
 
     private static var debugCheckArmed: Bool? {
@@ -570,12 +614,15 @@ struct FoilMissionView: View {
         let at = next.pos(layout), pan = framedPan(next, layout: layout)
         let fold = layout.y(minute: 1440) + pan.height
         guard fold < layout.size.height - 0.5 else { return nil }
-        return FoilTomorrowBand(top: fold, pointsPerMinute: layout.dayHeight / 1440)
+        let held = framedPoint(next, layout: layout)
+        return FoilTomorrowBand(top: fold, pointsPerMinute: layout.dayHeight / 1440,
+                                dent: held, dentRadius: next.radius)
     }
 
-    /// The glass kept below a framed impression: its lower lip, the gap, `Check at …` and the
-    /// sign-off line under it.
-    static func checkRoom(radius: Double) -> Double { radius * 1.6 + 30 + 24 + 70 }
+    /// The glass kept below a framed impression: its lower lip, the gap, `Check at …` (up to two
+    /// lines, when it has to say what is missing) and the sign-off line under it, which sits 24 pt
+    /// above the home indicator's 34 pt: 44 for the check, 98 for the sign-off and the air above it.
+    static func checkRoom(radius: Double) -> Double { radius * 1.6 + 30 + 44 + 98 }
 
     /// Where the framed next impression comes to rest on the glass.
     static func framedPoint(_ next: FoilHeldImpression, layout: FoilLayout) -> CGPoint {
@@ -686,6 +733,26 @@ struct FoilHeldImpression {
 struct FoilTomorrowBand: Equatable {
     var top: Double
     var pointsPerMinute: Double
+    /// The held impression just above the fold (glass points) and its contact radius: its outer rings
+    /// carry on across the fold and die out in tomorrow's foil.
+    var dent: CGPoint? = nil
+    var dentRadius: Double = 0
+
+    /// The held impression's rings as they continue past the fold: semi-axes (the framed dent reads
+    /// about 2.7 times as wide as it is tall).
+    var rings: [CGSize] {
+        guard dent != nil, dentRadius > 0 else { return [] }
+        return [3.0, 3.8, 4.7, 5.7].map { k in CGSize(width: dentRadius * k, height: dentRadius * k / 2.7) }
+    }
+
+    /// The x-range a rule at `y` keeps clear for the rings (nil: the rule runs whole).
+    func ringGap(at y: Double) -> ClosedRange<Double>? {
+        guard let c = dent, let outer = rings.last else { return nil }
+        let dy = (y - c.y) / outer.height
+        guard abs(dy) < 1 else { return nil }
+        let half = outer.width * (1 - dy * dy).squareRoot()
+        return (c.x - half)...(c.x + half)
+    }
 }
 
 /// Tomorrow's first hours, face-on and flat like the framed sheet: the same dark foil, a rule every
@@ -700,13 +767,30 @@ struct FoilTomorrowFoil: View {
                      with: .color(Color(.sRGB, red: 0.052, green: 0.042, blue: 0.084)))   // the framed sheet's own night foil
             // The crease: a lit lip over a shadow, as the fold catches the low light.
             ctx.fill(Path(CGRect(x: 0, y: top - 0.5, width: size.width, height: 0.8)), with: .color(Color(red: 0.35, green: 0.32, blue: 0.42).opacity(0.35)))
+            let rule = Color(red: 0.55, green: 0.52, blue: 0.47)
             var m = 10.0
             while top + m * band.pointsPerMinute < size.height {
                 let y = top + m * band.pointsPerMinute
                 let hour = m.truncatingRemainder(dividingBy: 60) == 0
-                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: hour ? 0.9 : 0.6)),
-                         with: .color(Color(red: 0.55, green: 0.52, blue: 0.47).opacity(hour ? 0.22 : 0.12)))
+                let h = hour ? 0.9 : 0.6, o = hour ? 0.22 : 0.12
+                // A rule stops where the held impression's rings run on past the fold.
+                if let gap = band.ringGap(at: y) {
+                    ctx.fill(Path(CGRect(x: 0, y: y, width: max(gap.lowerBound, 0), height: h)), with: .color(rule.opacity(o)))
+                    ctx.fill(Path(CGRect(x: gap.upperBound, y: y, width: max(size.width - gap.upperBound, 0), height: h)), with: .color(rule.opacity(o)))
+                } else {
+                    ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: h)), with: .color(rule.opacity(o)))
+                }
                 m += 10
+            }
+            // The impression's lower rim carried across the fold: its rings continue below 24:00 and fade.
+            if let c = band.dent {
+                ctx.drawLayer { layer in
+                    layer.clip(to: Path(CGRect(x: 0, y: top, width: size.width, height: size.height - top)))
+                    for (i, ring) in band.rings.enumerated() {
+                        let rect = CGRect(x: c.x - ring.width, y: c.y - ring.height, width: ring.width * 2, height: ring.height * 2)
+                        layer.stroke(Path(ellipseIn: rect), with: .color(rule.opacity(0.24 - Double(i) * 0.04)), lineWidth: 0.7)
+                    }
+                }
             }
         }
         .allowsHitTesting(false)
@@ -734,6 +818,8 @@ struct FoilFinishView: View {
     let finish: FoilFinish
     /// What the phone holds of the check (nil: no check intended): its time only once accepted.
     var checkLine: String? = nil
+    /// What touching the check line does when it reports a problem (nil: it is only read).
+    var checkAction: FinishReceipt.CheckAction? = nil
     /// The frozen beat in a held debug scene (nil when live).
     var heldBeat: Double?
     /// The framed next impression's radius, so the check line sits below its geometry.
@@ -793,12 +879,17 @@ struct FoilFinishView: View {
                 // Clear of the held dent: under it when the dent settled high on the glass.
                 .padding(.top, dentY < h * 0.32 ? checkY + 44 + geo.safeAreaInsets.top : 24)
                 if finish.check != nil, let checkLine {
-                    // A fine line, under the impression it refers to.
-                    HStack(spacing: 10) {
+                    // A fine line, under the impression it refers to. When it reports a problem,
+                    // touching it is the action it names (arm again, or Settings), not the dismissal.
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Rectangle().fill(FoilInk.bone.opacity(0.5)).frame(width: 40, height: 0.6)
-                        Text(checkLine).font(.foilMono(14)).engraved(FoilInk.bone)
-                            .lineLimit(2).minimumScaleFactor(0.8)
+                        Text(checkLine).font(.foilMono(14)).engraved(checkAction == nil ? FoilInk.bone : FoilInk.amber)
+                            .lineLimit(2).minimumScaleFactor(0.75).lineSpacing(4)
                     }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                    .highPriorityGesture(TapGesture().onEnded { Self.perform(checkAction) }, including: checkAction == nil ? .none : .all)
+                    .accessibilityAddTraits(checkAction == nil ? [] : .isButton)
                     .offset(y: checkY)
                 }
                 Text("Touch to put the sheet down").font(.foil(11)).engraved(FoilInk.boneFaint)
@@ -806,6 +897,16 @@ struct FoilFinishView: View {
                     .padding(.bottom, 24)
             }
             .padding(.horizontal, 28)
+        }
+    }
+
+    private static func perform(_ action: FinishReceipt.CheckAction?) {
+        switch action {
+        case .openSettings:
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        case .armAgain:
+            Task { await AlarmScheduler.sync() }
+        case nil: break
         }
     }
 
@@ -871,8 +972,11 @@ struct FoilCheckLayer: View {
                     } else {
                         Text("The join closed").font(.foil(30, .light)).engraved()
                         Text("Mission one returns · the backups start over").font(.foil(14)).engraved(FoilInk.boneDim)
-                        Button("Open mission one") { AlarmScheduler.beginMission(configID: configID) }
-                            .font(.foil(15, .semibold)).foregroundStyle(FoilInk.amber).padding(.top, 10)
+                        Button { AlarmScheduler.leaveLapsedCheck(morning) } label: {
+                            Text("Open mission one").font(.foil(15, .semibold)).foregroundStyle(FoilInk.amber).foilHitSlop(12)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 10)
                     }
                 }
             }
@@ -902,12 +1006,12 @@ struct FoilCheckLayer: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(open ? .isButton : [])
             .onChange(of: open) { _, isOpen in
-                if !isOpen { AlarmScheduler.beginMission(configID: configID) }
+                if !isOpen, !DebugScene.active { AlarmScheduler.leaveLapsedCheck(morning) }
             }
             .onAppear {
-                // Shown after its deadline (or its morning already replaced): straight to mission
-                // one of the restarted attempt.
-                if !open, morning != nil, !DebugScene.active { AlarmScheduler.beginMission(configID: configID) }
+                // Shown after its deadline (or its morning already replaced): to mission one of its
+                // own restarted attempt, or the cover goes if that morning has ended. Once.
+                if !open, !DebugScene.active { AlarmScheduler.leaveLapsedCheck(morning) }
             }
         }
     }

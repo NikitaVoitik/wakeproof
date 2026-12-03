@@ -162,13 +162,19 @@ struct FoilFaceOverlay: View {
             datedEdge
             if let sealed = sheet.sealCoverage {
                 // What AlarmKit accepted for the alarm just sealed: none, part, or through a time.
+                // A line that asks to be armed again is the action itself: touching it asks the phone.
+                let asks = FoilText.asksToArm(sealed)
                 Text(sealed)
                     .font(.foil(11.5, .medium))
-                    .engraved(sealed.contains("open Rise") || sealed.contains("not armed") ? FoilInk.amber : FoilInk.bone)
+                    .engraved(asks || sealed.contains("not armed") ? FoilInk.amber : FoilInk.bone)
                     .fixedSize()
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                    .onTapGesture { if asks { Task { await AlarmScheduler.sync() } } }
                     .position(x: size.width / 2, y: sheet.nearEdge.minY - 84)
                     .transition(.opacity)
-                    .allowsHitTesting(false)
+                    .allowsHitTesting(asks)
+                    .accessibilityAddTraits(asks ? .isButton : [])
             }
             let pages = sheet.pages
             if pages.count > 1 {
@@ -215,7 +221,7 @@ struct FoilFaceOverlay: View {
     @ViewBuilder
     private var accessLine: some View {
         let text: String? = switch sheet.access {
-        case .denied: "Rise isn’t allowed to ring · open Settings"
+        case .denied: "Meet Me Here isn’t allowed to ring · open Settings"
         case .unavailable: "This device can’t ring alarms · simulator"
         case .unasked, .granted: nil
         }
@@ -249,13 +255,14 @@ struct FoilFaceOverlay: View {
                 Text("Ends \(expiry.formatted(.dateTime.weekday(.abbreviated).day())) · remind me")
                     .font(.foil(10, .semibold)).engraved(FoilInk.amber.opacity(0.85))
                     .fixedSize().frame(minWidth: 44, minHeight: 30)
+                    .foilHitSlop(7)
             }
             .buttonStyle(.plain)
             // Its own measured line under the date line (and under the ringing notice when that is
             // shown), left-aligned with it: it never shares a line with "turn over for history".
             .frame(width: sheet.size.width - 32, alignment: .leading)
             .position(x: sheet.size.width / 2, y: y)
-            .accessibilityHint("Asks to send a notification two days and one day before Rise needs reinstalling.")
+            .accessibilityHint("Asks to send a notification two days and one day before Meet Me Here needs reinstalling.")
         }
     }
 
@@ -298,22 +305,26 @@ struct FoilFaceOverlay: View {
     /// Edge-on (or splayed), every fold carries its name at its apex; roots stay put.
     @ViewBuilder
     private var dentLabels: some View {
-        let splay = sheet.splayOffsets()
-        let showAll = sheet.mode == .edge || !splay.isEmpty
-        let configs = store.configs
+        // The page's fan, measured once and read by every name, leader and tip below.
+        let fan = sheet.fan()
+        let showAll = sheet.mode == .edge || fan != nil
+        // Only the alarms pressed on the page in view carry a name.
+        let drawn = sheet.drawnOnPage()
+        let configs = store.configs.filter { drawn.contains($0.id) }
         let bounds = labelBounds
-        let layout = labelLayout()
+        let layout = labelLayout(fan: fan, drawn: drawn)
         ForEach(configs) { c in
             // Coincident alarms share a root; collapsed, their names stack beside it, and when the
             // tips fan each name rides its own tip.
             let twins = sheet.coincident(c)
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
             let root = sheet.dentPoint(c)
-            let fanned = fannedTip(c, splay: splay)
+            let fanned = fannedTip(c, fan: fan)
             let off: Double = fanned == nil ? 0 : 2
             let apex = fanned?.tip ?? sheet.stage.screen(root, z: sheet.labelDepth(c))
             let rootScreen = fanned?.root ?? sheet.stage.screen(root, z: -14)
-            let lip = sheet.lipScreen(c)
+            // Once fanned, a name has one destination, its own tip: no second leader to the shared lip.
+            let lip = fanned == nil ? sheet.nameLeaderEnd(c, fan: fan) : nil
             ZStack(alignment: .topLeading) {
                 if let fanned {
                     // The picked date's own fold: from the stationary root it shares to its own tip,
@@ -355,25 +366,23 @@ struct FoilFaceOverlay: View {
     }
 
     /// A fanned occurrence of the date in focus: its stationary root and its own tip as drawn.
-    private func fannedTip(_ c: AlarmConfig, splay: [FoilOccurrence: Double]) -> (root: CGPoint, tip: CGPoint)? {
-        guard let day = sheet.focusDay, let off = splay[FoilOccurrence(id: c.id, day: day)], abs(off) > 1 else { return nil }
-        return (sheet.deformedTip(c, day: day), sheet.occurrenceScreen(c, day: day))
+    private func fannedTip(_ c: AlarmConfig, fan: FoilFan?) -> (root: CGPoint, tip: CGPoint)? {
+        sheet.fannedTip(c, in: fan)
     }
 
     /// The rectangles the engraved names occupy right now (to keep the readout off them).
     private func labelRects() -> [CGRect] {
-        labelLayout().values.map { CGRect(x: $0.x - 34, y: $0.y - 18, width: 68, height: 36) }
+        labelLayout(fan: sheet.fan(), drawn: sheet.drawnOnPage()).values.map { CGRect(x: $0.x - 34, y: $0.y - 18, width: 68, height: 36) }
     }
 
     /// Each shown name's centre: beside its impression, then moved clear of every name already
     /// placed (dents of one day can project almost on top of each other once the week is rolled).
-    private func labelLayout() -> [UUID: CGPoint] {
-        let splay = sheet.splayOffsets()
-        let showAll = sheet.mode == .edge || !splay.isEmpty
+    private func labelLayout(fan: FoilFan?, drawn: Set<UUID>) -> [UUID: CGPoint] {
+        let showAll = sheet.mode == .edge || fan != nil
         let bounds = labelBounds
         var wanted: [(UUID, CGPoint)] = []
-        for c in store.configs where showAll || !c.enabled {
-            let fanned = fannedTip(c, splay: splay)
+        for c in store.configs where (showAll || !c.enabled) && drawn.contains(c.id) {
+            let fanned = fannedTip(c, fan: fan)
             let off: Double = fanned == nil ? 0 : 2
             let root = sheet.dentPoint(c)
             let apex = fanned?.tip ?? sheet.stage.screen(root, z: sheet.labelDepth(c))
@@ -467,7 +476,10 @@ struct FoilFaceOverlay: View {
             Text(c.enabled ? "On · hold the ridge to open it" : "Off · shim in · hold to open").font(.foil(11)).opacity(0.6)
             // What the system actually holds for its next morning (none, part, or through a time).
             if c.enabled, let coverage = FoilText.coverage(store.session(for: c.id), now: sheet.now) {
-                Text(coverage).font(.foil(11)).engraved(coverage.contains("open Rise") ? FoilInk.amber : FoilInk.boneDim)
+                Text(coverage).font(.foil(11)).engraved(FoilText.asksToArm(coverage) ? FoilInk.amber : FoilInk.boneDim)
+                    .frame(minHeight: FoilText.asksToArm(coverage) ? 44 : nil)
+                    .contentShape(.rect)
+                    .highPriorityGesture(TapGesture().onEnded { Task { await AlarmScheduler.sync() } }, including: FoilText.asksToArm(coverage) ? .all : .none)
             }
         }
         .engraved()
@@ -544,9 +556,10 @@ struct FoilFaceOverlay: View {
                 HStack(spacing: 14) {
                     Text("Test · \(max(Int(ends.timeIntervalSince(ctx.date).rounded(.up)), 0)) s\(sheet.testSimulated ? " · simulated" : "")")
                         .font(.foilMono(13, .semibold))
-                    Button("Cancel") { sheet.cancelTest() }
-                        .font(.foil(13, .semibold))
-                        .foregroundStyle(FoilInk.amber)
+                    Button { sheet.cancelTest() } label: {
+                        Text("Cancel").font(.foil(13, .semibold)).foregroundStyle(FoilInk.amber).foilHitSlop(14)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .engraved()
             }

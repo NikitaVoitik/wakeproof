@@ -17,6 +17,8 @@ struct FoilHistoryMap: Equatable {
         case observation(UUID, attempt: Int, ordinal: Int)
         /// That attempt's wake-up check (a paired print, or an open one).
         case check(UUID, attempt: Int)
+        /// Where that attempt's check was observed (seen alerting, its Stop, its Mission), at its own time.
+        case checkObservation(UUID, attempt: Int)
         /// A restarted attempt's segment.
         case restart(UUID, attempt: Int)
         case emergency(UUID)
@@ -24,7 +26,7 @@ struct FoilHistoryMap: Equatable {
         var id: UUID {
             switch self {
             case .trace(let i), .endpoint(let i, _), .backup(let i, _, _), .armed(let i, _, _), .observation(let i, _, _), .check(let i, _),
-                 .restart(let i, _), .emergency(let i): i
+                 .checkObservation(let i, _), .restart(let i, _), .emergency(let i): i
             }
         }
     }
@@ -72,9 +74,21 @@ struct FoilHistoryMap: Equatable {
         var seenBy: RingEvidence? = nil
     }
 
+    /// A check's alert as Rise saw it (or its own Stop or Mission action): a mark of its own at
+    /// its own time, apart from the appointment and from whatever outcome followed.
+    struct CheckSighting: Equatable {
+        var attempt: Int
+        /// The check's appointment.
+        var appointment: TimeInterval
+        /// When it was seen.
+        var at: TimeInterval
+        var evidence: RingEvidence?
+    }
+
     var segments: [Segment] = []
     var holes: [Hole] = []
     var checks: [Check] = []
+    var checkSightings: [CheckSighting] = []
     var emergency: TimeInterval?
     /// The appointment of a check the emergency stop cancelled (during its window, or before it rang).
     var stoppedCheck: TimeInterval?
@@ -136,6 +150,10 @@ struct FoilHistoryMap: Equatable {
             // (or the stop) is placed at its own time.
             let rang = mine.last { $0.kind == .checkRang }
             let rangAt = rang?.deliveredAt.map(off)
+            // The sighting is its own mark whatever followed it: an answer, a miss or a stop.
+            if let rang, let seen = rang.observedAt {
+                checkSightings.append(CheckSighting(attempt: a, appointment: off(rang.appointment ?? rang.at), at: off(seen), evidence: rang.evidence))
+            }
             func appointment(_ m: WakeMark) -> TimeInterval? { (m.appointment ?? rang?.at).map(off) }
             if let passed = mine.last(where: { $0.kind == .checkPassed }) {
                 checks.append(Check(attempt: a, rang: rangAt, at: off(passed.at), passed: true, waking: passed.print,
@@ -157,7 +175,7 @@ struct FoilHistoryMap: Equatable {
 
     /// The whole morning's extent.
     var end: TimeInterval? {
-        let all = segments.map(\.to) + checks.map(\.at) + [emergency].compactMap { $0 }
+        let all = segments.map(\.to) + checks.map(\.at) + checkSightings.map(\.at) + [emergency].compactMap { $0 }
         return all.max()
     }
 
@@ -176,6 +194,7 @@ struct FoilHistoryMap: Equatable {
             if h.known, h.actionAt != nil { out.append(.observation(id, attempt: h.attempt, ordinal: h.ordinal)) }
         }
         for c in checks { out.append(.check(id, attempt: c.attempt)) }
+        for c in checkSightings { out.append(.checkObservation(id, attempt: c.attempt)) }
         if emergency != nil { out.append(.emergency(id)) }
         return out
     }

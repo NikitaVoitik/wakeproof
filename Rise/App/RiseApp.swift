@@ -4,6 +4,11 @@ import SwiftUI
 struct RiseApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        // Nothing is on screen at launch: a finished test whose finale never closed is forgotten.
+        FoilTestChain.releaseFinished()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
 	<key>NSAlarmKitUsageDescription</key>
-	<string>Rise schedules system alarms so they ring even when the app is closed — no background audio, no keep-alive tricks.</string>
+	<string>Meet Me Here schedules system alarms so they ring even when the app is closed — no background audio, no keep-alive tricks.</string>
 </dict>
 </plist>

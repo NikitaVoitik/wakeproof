@@ -63,13 +63,33 @@ struct MissionStep: Codable, Hashable, Sendable {
     var steps: Int? = nil
     /// Photo: this mission's own reference photo (nil: the alarm's `photoID`).
     var photoID: String? = nil
+    /// Scan: this layer holds its own registration (true), so another Scan layer's code never
+    /// replaces it. Its code is `scanPayload` (nil: any readable code). False: the alarm's
+    /// alarm-wide code (older chains) applies.
+    var scanOwn: Bool = false
+    var scanPayload: String? = nil
+    var scanSymbology: String? = nil
+    var scanModules: String? = nil
 
     init(kind: MissionKind, difficulty: Difficulty = .normal) {
         self.kind = kind
         self.difficulty = difficulty
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, difficulty, phrase, steps, photoID }
+    private enum CodingKeys: String, CodingKey { case kind, difficulty, phrase, steps, photoID, scanOwn, scanPayload, scanSymbology, scanModules }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(difficulty, forKey: .difficulty)
+        try c.encodeIfPresent(phrase, forKey: .phrase)
+        try c.encodeIfPresent(steps, forKey: .steps)
+        try c.encodeIfPresent(photoID, forKey: .photoID)
+        if scanOwn { try c.encode(true, forKey: .scanOwn) }
+        try c.encodeIfPresent(scanPayload, forKey: .scanPayload)
+        try c.encodeIfPresent(scanSymbology, forKey: .scanSymbology)
+        try c.encodeIfPresent(scanModules, forKey: .scanModules)
+    }
 
     /// A missing or unknown difficulty falls back to Normal instead of losing the alarm.
     init(from decoder: Decoder) throws {
@@ -79,6 +99,10 @@ struct MissionStep: Codable, Hashable, Sendable {
         phrase = try? c.decodeIfPresent(String.self, forKey: .phrase)
         steps = try? c.decodeIfPresent(Int.self, forKey: .steps)
         photoID = try? c.decodeIfPresent(String.self, forKey: .photoID)
+        scanOwn = (try? c.decodeIfPresent(Bool.self, forKey: .scanOwn)) ?? false
+        scanPayload = try? c.decodeIfPresent(String.self, forKey: .scanPayload)
+        scanSymbology = try? c.decodeIfPresent(String.self, forKey: .scanSymbology)
+        scanModules = try? c.decodeIfPresent(String.self, forKey: .scanModules)
     }
 }
 

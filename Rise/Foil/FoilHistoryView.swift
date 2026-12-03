@@ -119,7 +119,7 @@ struct FoilHistoryView: View {
         VStack(alignment: .leading, spacing: 4) {
             Button { sheet.turnBack() } label: {
                 Text("Turn the sheet back").font(.foil(12, .semibold)).tracking(1).textCase(.uppercase)
-                    .engraved(FoilInk.boneDim).padding(.vertical, 10)
+                    .engraved(FoilInk.boneDim).padding(.vertical, 10).foilHitSlop(4)
             }
             .buttonStyle(.plain)
             Text("Mornings, pressed through").font(.foil(26, .light)).engraved(FoilInk.bone)
@@ -235,6 +235,19 @@ struct FoilHistoryView: View {
                     g.stroke(Path(ellipseIn: rect), with: .color(FoilInk.bone.opacity(0.4)), style: StrokeStyle(lineWidth: 0.8, dash: [1.5, 1.5]))
                 }
             }
+            // A check seen alerting (or its own Stop or Mission): its own mark at its own time, tied to
+            // the open appointment by a fine groove, whatever outcome followed.
+            for o in map.checkSightings {
+                let a = point(t, o.appointment)
+                let q = checkSightingPoint(t, o)
+                let sel = selected == .checkObservation(r.id, attempt: o.attempt)
+                if q.y - a.y > 9 {
+                    groove(g, Path { l in l.move(to: CGPoint(x: a.x, y: a.y + 4)); l.addLine(to: CGPoint(x: q.x, y: q.y - 3)) }, width: 0.8, dash: [1.5, 2])
+                }
+                g.fill(Path(CGRect(x: q.x - 3, y: q.y - 3, width: 6, height: 6)), with: .color(.black))
+                g.stroke(Path(CGRect(x: q.x - 3.5, y: q.y - 3.5, width: 7, height: 7)),
+                         with: .color(FoilInk.bone.opacity(sel ? 0.9 : 0.45)), lineWidth: sel ? 1.2 : 0.8)
+            }
             for c in map.checks {
                 let p = point(t, c.at)
                 let from = map.segments.first { $0.attempt == c.attempt }.map { point(t, $0.to) } ?? point(t, 0)
@@ -266,6 +279,13 @@ struct FoilHistoryView: View {
     private func observationPoint(_ t: Trace, _ h: FoilHistoryMap.Hole) -> CGPoint? {
         guard h.known, !h.delivered, let act = h.actionAt else { return nil }
         let p = point(t, h.at), q = point(t, act)
+        return q.y - p.y > 9 ? q : CGPoint(x: p.x + 11, y: q.y)
+    }
+
+    /// Where a check's sighting sits: at its own time, or beside the appointment when seen within
+    /// moments of it (never on top of it).
+    private func checkSightingPoint(_ t: Trace, _ o: FoilHistoryMap.CheckSighting) -> CGPoint {
+        let p = point(t, o.appointment), q = point(t, o.at)
         return q.y - p.y > 9 ? q : CGPoint(x: p.x + 11, y: q.y)
     }
 
@@ -326,6 +346,7 @@ struct FoilHistoryView: View {
                 }
             }
             for c in map.checks { consider(.check(r.id, attempt: c.attempt), point(t, c.at), 18, priority: 1) }
+            for o in map.checkSightings { consider(.checkObservation(r.id, attempt: o.attempt), checkSightingPoint(t, o), 12, priority: 3) }
             if let at = map.emergency { consider(.emergency(r.id), point(t, at), 22, priority: 12) }
             if best == nil || best!.1 > 10 {
                 let a = point(t, 0), b = point(t, e)
@@ -371,14 +392,16 @@ struct FoilHistoryView: View {
         case .check(_, let a):
             guard let c = map.checks.first(where: { $0.attempt == a }) else { return FoilText.history(r) }
             let appt = c.appointment.map { " for \(at($0))" } ?? ""
-            // Delivery placed only where timestamped; otherwise only what Rise saw, at its own time.
-            let rang = c.rang.map { " · rang \(FoilText.timeSeconds(r.ringAt.addingTimeInterval($0)))" }
-                ?? c.seenAt.map { " · \(evidenceName(c.seenBy).lowercased()) \(FoilText.timeSeconds(r.ringAt.addingTimeInterval($0)))" } ?? ""
+            // Delivery only where timestamped. A sighting is its own mark, never folded in here.
+            let rang = c.rang.map { " · rang \(FoilText.timeSeconds(r.ringAt.addingTimeInterval($0)))" } ?? ""
             if c.passed {
                 // The answer establishes only itself and its time.
                 return "I’m up \(FoilText.timeSeconds(r.ringAt.addingTimeInterval(c.at))) · check\(appt)\(rang)\(attemptName(a)) · both impressions kept"
             }
             return "Check\(appt) missed · no answer by \(at(c.at))\(rang)\(attemptName(a)) · mission one came back"
+        case .checkObservation(_, let a):
+            guard let o = map.checkSightings.first(where: { $0.attempt == a }) else { return FoilText.history(r) }
+            return "\(evidenceName(o.evidence)) \(FoilText.timeSeconds(r.ringAt.addingTimeInterval(o.at))) · check for \(at(o.appointment))\(attemptName(a))"
         case .restart(_, let a):
             guard let s = map.segments.first(where: { $0.attempt == a }) else { return "Restarted chain" }
             let rang = map.holes.filter { $0.attempt == a && $0.known }.count

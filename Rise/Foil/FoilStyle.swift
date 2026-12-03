@@ -61,44 +61,44 @@ enum FoilHaptics {
 
     /// Each minute ridge passing under the held point.
     static func detent() {
-        fine.impactOccurred(intensity: 0.38)
+        fine.impactOccurred(intensity: FoilTuning.intensity(0.38))
         note("detent")
     }
 
     /// The contact is committed: two low transients 70 ms apart.
     static func commit() {
-        low.impactOccurred(intensity: 1.0)
+        low.impactOccurred(intensity: FoilTuning.intensity(1.0))
         note("commit")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { low.impactOccurred(intensity: 0.85) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.07) { low.impactOccurred(intensity: FoilTuning.intensity(0.85)) }
     }
 
     /// A mission layer released: one short, dry catch.
     static func release() {
-        dry.impactOccurred(intensity: 0.9)
+        dry.impactOccurred(intensity: FoilTuning.intensity(0.9))
         note("release")
     }
 
     /// A soft knock (Hold's surfaces meeting, a leaf taking the dent).
     static func knock() {
-        low.impactOccurred(intensity: 0.7)
+        low.impactOccurred(intensity: FoilTuning.intensity(0.7))
         note("knock")
     }
 
     /// A tooth catching (Shake), a blister sinking (Order).
     static func tooth() {
-        fine.impactOccurred(intensity: 0.6)
+        fine.impactOccurred(intensity: FoilTuning.intensity(0.6))
         note("tooth")
     }
 
     /// A mistake: still a material sound, never an alert.
     static func slip() {
-        low.impactOccurred(intensity: 0.45)
+        low.impactOccurred(intensity: FoilTuning.intensity(0.45))
         note("slip")
     }
 
     /// The emergency strip flattening by a second.
     static func flatten() {
-        thud.impactOccurred(intensity: 0.5)
+        thud.impactOccurred(intensity: FoilTuning.intensity(0.5))
         note("flatten")
     }
 
