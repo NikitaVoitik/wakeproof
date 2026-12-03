@@ -57,7 +57,14 @@ struct StartMissionIntent: LiveActivityIntent {
         if configID.hasPrefix("test:"), let test = UUID(uuidString: String(configID.dropFirst(5))) {
             AlarmScheduler.beginTest(id: test)
         } else {
-            AlarmScheduler.beginMission(configID: UUID(uuidString: configID))
+            // Bound to the morning of the alarm that rang (main, backup, check or deadline), not
+            // whichever of this alarm's mornings happens to be first.
+            let config = UUID(uuidString: configID)
+            let alarm = UUID(uuidString: alarmID)
+            let store = AlarmStore.shared
+            store.settle(now: Date())
+            let key = config.flatMap { c in alarm.flatMap { store.state.morningKey(alarm: $0, configID: c, at: Date()) } }
+            AlarmScheduler.beginMission(configID: config, morning: key)
         }
         return .result()
     }

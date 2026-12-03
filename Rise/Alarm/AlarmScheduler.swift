@@ -84,6 +84,8 @@ enum AlarmScheduler {
         var state = base
         // Spent Naps go, rung one-offs switch off, and each alarm's morning is planned.
         state.reconcile(now: now)
+        // Only what AlarmKit actually holds counts as armed from here on.
+        state.dropStaleReceipts(live: Set(live.keys), now: now)
         let configIDs = Set(state.configs.map(\.id))
         // An erased alarm whose morning is still open keeps ringing its chain as it rang, until
         // that morning is finished or stopped.
@@ -122,7 +124,7 @@ enum AlarmScheduler {
 
         // Pass 2: share the remaining AlarmKit budget between the backup chains. A promised
         // check takes two (the check and its deadline) before any backup.
-        let pendingChecks = state.sessions.values.filter { $0.isCheckPending(at: now) }.count * 2
+        let pendingChecks = state.sessions.values.filter { $0.holdsCheckAppointments(at: now) }.count * 2
         let wants = chainConfigs.compactMap { config -> (id: UUID, at: Date, want: Int)? in
             guard let session = state.sessions[config.id] else { return nil }
             return (config.id, session.backupsStart, WakePlanner.wantedBackups(session, now: now))
@@ -136,11 +138,12 @@ enum AlarmScheduler {
             } ?? [:]
             let checkID = WakePlanner.checkID(configID: config.id)
             let deadlineID = WakePlanner.deadlineID(configID: config.id)
-            if let session, session.isCheckPending(at: now) {
-                // Armed before Rise leaves: the check, the missed-check deadline (the fresh
-                // attempt's first ring) and that attempt's configured backups (above).
-                desired[checkID] = session.occurrence
-                if let deadline = session.deadline { desired[deadlineID] = deadline }
+            if let session {
+                // Armed before Rise leaves and kept through the answer window: the check, the
+                // missed-check deadline (the fresh attempt's first ring) and that attempt's
+                // configured backups (above). A foreground sync while the check rings never drops
+                // the deadline.
+                for (id, date) in WakePlanner.checkAppointments(session, configID: config.id, now: now) { desired[id] = date }
             }
             var current = state.scheduledBackups[config.id] ?? [:]
 
@@ -326,7 +329,10 @@ enum AlarmScheduler {
     static func complete(_ state: inout PersistedState, configID: UUID, morning key: MorningKey? = nil, now: Date,
                          escaped: Bool, touch: CGPoint? = nil, print: TouchPrint? = nil) -> Bool {
         state.settle(now: now)
-        let target = key.map { state.morning($0, at: now) } ?? state.morning(for: configID, at: now)
+        // An open morning, or a promised check that has not rung yet (its stop cancels it).
+        let target = key.map { state.morning($0, at: now) ?? state.pendingCheck($0, at: now) }
+            ?? state.morning(for: configID, at: now)
+            ?? state.sessions[configID].flatMap { $0.isCheckPending(at: now) ? $0 : nil }
         guard let session = target, let config = state.heldConfig(configID, session) else { return false }
         let skey = session.key(configID)
         let ringing = state.sessions[configID].map { $0.key(configID) == skey && !$0.completed } ?? false
@@ -381,9 +387,12 @@ enum AlarmScheduler {
             if let check { state.sessions[configID] = check }
         case .check:
             if escaped {
-                // An emergency during the check cancels the occurrence and cuts its history at the stop.
-                state.mark(configID: configID, morningAt: morningAt,
-                           WakeMark(kind: .checkRang, at: session.occurrence, attempt: attempt), finish)
+                // An emergency during the check (or before it rings) cancels the occurrence and cuts
+                // its history at the stop. The check is marked as rung only if its time had come.
+                if session.occurrence <= now {
+                    state.mark(configID: configID, morningAt: morningAt, WakeMark(kind: .checkRang, at: session.occurrence, attempt: attempt))
+                }
+                state.mark(configID: configID, morningAt: morningAt, finish)
                 if let i = state.recordIndex(configID: configID, morningAt: morningAt) {
                     state.history[i].outcome = .escaped
                     state.history[i].check = nil

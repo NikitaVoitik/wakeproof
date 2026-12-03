@@ -49,6 +49,42 @@ extension PersistedState {
     }
 }
 
+extension PersistedState {
+    /// Receipts for appointments AlarmKit no longer holds are dropped before anything is promised
+    /// from them: a future backup, check or deadline that is not among `live` was removed by the
+    /// system (or never kept), so it is forgotten here and on its morning's chain, and the sync
+    /// re-arms it if it is still wanted. Appointments whose time has passed are kept: they are the
+    /// evidence of what was armed when it was due.
+    mutating func dropStaleReceipts(live: Set<UUID>, now: Date) {
+        for (configID, backups) in scheduledBackups {
+            var kept = backups
+            for (id, date) in backups where !live.contains(id) && date > now {
+                kept[id] = nil
+                forgetArmed(configID: configID, date: date)
+            }
+            scheduledBackups[configID] = kept.isEmpty ? nil : kept
+        }
+        // A chain may remember an armed backup that no receipt backs at all (an older build, a
+        // merge that lost it): it cannot ring either.
+        for (configID, s) in sessions {
+            let held = Set((scheduledBackups[configID] ?? [:]).values)
+            for (i, date) in s.armed where date > now && !held.contains(date) {
+                sessions[configID]?.armed[i] = nil
+            }
+        }
+    }
+
+    private mutating func forgetArmed(configID: UUID, date: Date) {
+        if let s = sessions[configID], let i = s.index(of: date), s.armed[i] == date {
+            sessions[configID]?.armed[i] = nil
+        }
+        if var list = unfinished[configID] {
+            for k in list.indices { if let i = list[k].index(of: date), list[k].armed[i] == date { list[k].armed[i] = nil } }
+            unfinished[configID] = list
+        }
+    }
+}
+
 /// What the system actually holds for a chain, as Rise can state it truthfully.
 enum ChainCoverage: Equatable, Sendable {
     /// No backups were asked for.

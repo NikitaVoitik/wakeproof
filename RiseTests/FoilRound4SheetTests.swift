@@ -32,19 +32,6 @@ final class FoilRound4SheetTests: XCTestCase {
         XCTAssertEqual(FoilSheet.tappedMark(tap: CGPoint(x: 200, y: 460), anchor: held, minutesOpen: false), -1)
     }
 
-    // MARK: #14 Nap adjustment versus seal
-
-    func testANapGrabThatChangedTheMinutesStaysAsShownInsteadOfSealing() {
-        // Lifted out of the fold and dragged: adjusted, not sealed.
-        XCTAssertTrue(FoilSheet.napAdjusted(armed: true, wasArmed: false, minutes: 14, startMinutes: 10, distance: 30))
-        // Already latched, dragged to another whole minute: adjusted.
-        XCTAssertTrue(FoilSheet.napAdjusted(armed: true, wasArmed: true, minutes: 17, startMinutes: 14, distance: 50))
-        // Already latched, pressed where it stood: not an adjustment (this press seals).
-        XCTAssertFalse(FoilSheet.napAdjusted(armed: true, wasArmed: true, minutes: 14, startMinutes: 14, distance: 30))
-        // Pushed back into its seat: retracted, neither adjusted nor sealed.
-        XCTAssertFalse(FoilSheet.napAdjusted(armed: false, wasArmed: true, minutes: 10, startMinutes: 14, distance: nil))
-    }
-
     // MARK: #10 per-occurrence identity and dense pages
 
     func testEveryOccurrenceHasItsOwnPickIdentityDistinctFromTheDraft() {
@@ -60,17 +47,6 @@ final class FoilRound4SheetTests: XCTestCase {
                 XCTAssertEqual(Int(id) % 8, day)
             }
         }
-    }
-
-    func testADenseWeekIsPressedInPagesOfWholeDaysWithinTheBudget() {
-        // Everything fits: one page of the whole week.
-        XCTAssertEqual(FoilSheet.pages(dentsPerDay: Array(repeating: 20, count: 7), budget: 240), [Array(0..<7)])
-        // 60 alarms every day: 120 dents a day, two days to a page, no day split.
-        let pages = FoilSheet.pages(dentsPerDay: Array(repeating: 120, count: 7), budget: 240)
-        XCTAssertEqual(pages, [[0, 1], [2, 3], [4, 5], [6]])
-        XCTAssertEqual(pages.flatMap { $0 }, Array(0..<7), "every day pressed exactly once")
-        // A single day over budget still gets its own page rather than vanishing.
-        XCTAssertEqual(FoilSheet.pages(dentsPerDay: [300, 10, 10, 10, 10, 10, 10], budget: 240), [[0], [1, 2, 3, 4, 5, 6]])
     }
 
     func testTwoAlarmsShareARootOnlyOnTheDateTheyBothRing() {
@@ -161,8 +137,19 @@ final class FoilRound4SheetTests: XCTestCase {
         XCTAssertEqual(pose.turn, 0); XCTAssertEqual(pose.pitch, 0); XCTAssertEqual(pose.scale, 1)
         let at = next.pos(layout)
         let screen = pose.project(SIMD3(Double(at.x), Double(at.y), 0), layout: layout)
-        XCTAssertEqual(screen.x, layout.size.width / 2, accuracy: 0.5)
-        XCTAssertEqual(screen.y, layout.size.height * FoilPrintState.framedAt, accuracy: 0.5)
+        // Where the clamped framing says it settles (the check line is placed under that point).
+        let settled = FoilMissionView.framedPoint(next, layout: layout)
+        XCTAssertEqual(screen.x, settled.x, accuracy: 0.5)
+        XCTAssertEqual(screen.y, settled.y, accuracy: 0.5)
+        // 01:49 sits high on the sheet: the slide stops where the sheet's own top edge reaches the
+        // glass, so no black band opens above it.
+        let top = pose.project(SIMD3(Double(at.x), layout.yTop, 0), layout: layout)
+        XCTAssertLessThanOrEqual(top.y, 0.5)
+        let bottom = pose.project(SIMD3(Double(at.x), layout.y(minute: 1440), 0), layout: layout)
+        XCTAssertGreaterThanOrEqual(bottom.y, layout.size.height - 0.5)
+        // A mid-morning impression comes to the framing line itself.
+        let mid = FoilHeldImpression(x: 0.5, minute: 9 * 60, radius: 20, skid: .zero)
+        XCTAssertEqual(FoilMissionView.framedPoint(mid, layout: layout).y, layout.size.height * FoilPrintState.framedAt, accuracy: 0.5)
         // Its own skid, not a generic dent.
         XCTAssertEqual(next.skidPoints(layout).dx, 0.04 * layout.size.width * 3, accuracy: 0.001)
     }

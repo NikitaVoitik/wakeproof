@@ -70,6 +70,33 @@ struct PersistedState: Codable {
         }
     }
 
+    /// The morning a particular AlarmKit alarm belongs to: the main ring, a backup of a chain, or
+    /// a check and its deadline. nil when no open morning owns it (the caller then falls back to
+    /// the alarm's open morning).
+    func morningKey(alarm alarmID: UUID, configID: UUID, at now: Date) -> MorningKey? {
+        let date = scheduledBackups[configID]?[alarmID]
+        var candidates = mornings(for: configID, at: now)
+        if let s = sessions[configID], !s.completed, !candidates.contains(where: { $0.key(configID) == s.key(configID) }) { candidates.append(s) }
+        for s in candidates {
+            if alarmID == configID, s.attempt == 0, s.phase == .mission { return s.key(configID) }
+            if alarmID == WakePlanner.checkID(configID: configID) || alarmID == WakePlanner.deadlineID(configID: configID), s.phase == .check {
+                return s.key(configID)
+            }
+            if let date, s.index(of: date) != nil, s.armed.values.contains(date) { return s.key(configID) }
+        }
+        if let date {
+            for s in candidates where s.index(of: date) != nil { return s.key(configID) }
+        }
+        return nil
+    }
+
+    /// A promised check that has not rung yet, as one particular morning (so its emergency stop
+    /// can cancel it before it rings).
+    func pendingCheck(_ key: MorningKey, at now: Date) -> WakeSession? {
+        guard let s = sessions[key.configID], s.key(key.configID) == key, s.isCheckPending(at: now) else { return nil }
+        return s
+    }
+
     /// The alarm an open morning belongs to, as it was when it rang.
     func heldConfig(_ id: UUID, _ s: WakeSession) -> AlarmConfig? { s.held ?? config(id) }
 
@@ -90,7 +117,8 @@ struct PersistedState: Codable {
         }
         guard s.phase == .mission, let c = heldConfig(id, s) else { return nil }
         let steps = c.missionSteps
-        return PendingMission(configID: id, steps: steps, startAt: min(s.progress?.solved ?? 0, max(steps.count - 1, 0)),
+        // A last layer committed before its release finished resumes as finished (startAt == count).
+        return PendingMission(configID: id, steps: steps, startAt: min(s.progress?.solved ?? 0, steps.count),
                               morning: s.key(id))
     }
 
@@ -135,11 +163,12 @@ struct PersistedState: Codable {
             if !s.completed, s.occurrence <= now {
                 var changed = false
                 if s.held == nil, let c = config(id) { s.held = c; changed = true }
-                if s.origin == nil { s.origin = s.occurrence; changed = true }
+                // A ringing chain is its own morning; a check (older state, no origin) is not.
+                if s.origin == nil, s.phase == .mission { s.origin = s.occurrence; changed = true }
                 if changed { sessions[id] = s }
             }
             if s.checkLapsed(at: now) {
-                recordCheck(configID: id, morningAt: s.morningAt, attempt: s.attempt, .missed, checkAt: s.occurrence, at: s.confirmBy)
+                recordCheck(configID: id, morningAt: s.recordMorning, attempt: s.attempt, .missed, checkAt: s.occurrence, at: s.confirmBy)
                 if let c = config(id) ?? s.held {
                     sessions[id] = WakePlanner.restartAfterMissedCheck(s, config: c)
                 } else {
@@ -226,10 +255,11 @@ struct PersistedState: Codable {
         if history.count > WakeRecord.limit { history.removeFirst(history.count - WakeRecord.limit) }
     }
 
-    /// The record of one morning (its first ring), else the alarm's latest (older state).
+    /// The record of one morning (its first ring). Only when no morning is named (older state)
+    /// is it the alarm's latest; a named morning never falls back to another date's record.
     func recordIndex(configID: UUID, morningAt: Date?) -> Int? {
-        if let morningAt, let i = history.lastIndex(where: { $0.configID == configID && $0.ringAt == morningAt }) { return i }
-        return history.lastIndex { $0.configID == configID }
+        guard let morningAt else { return history.lastIndex { $0.configID == configID } }
+        return history.lastIndex { $0.configID == configID && $0.ringAt == morningAt }
     }
 
     /// The wake-up check result belongs to the morning and attempt it followed.
@@ -239,7 +269,9 @@ struct PersistedState: Codable {
         history[index].check = result
         guard let checkAt, let at else { return }
         var marks = history[index].marks ?? []
-        marks.append(WakeMark(kind: .checkRang, at: checkAt, attempt: attempt))
+        // An answer proves the check was ringing; an elapsed window proves only the miss (whether
+        // the check's alarm was delivered is not known), so no ring is recorded for it.
+        if result == .passed { marks.append(WakeMark(kind: .checkRang, at: checkAt, attempt: attempt)) }
         marks.append(WakeMark(kind: result == .passed ? .checkPassed : .checkMissed, at: at, attempt: attempt))
         history[index].marks = marks
     }
@@ -320,7 +352,13 @@ final class AlarmStore {
     private(set) var state: PersistedState
 
     /// Set by the "Mission" alarm button (or the in-app banner); the UI presents the mission.
-    var pendingMission: PendingMission?
+    var pendingMission: PendingMission? {
+        didSet { if let key = pendingMission?.morning, pendingMission?.preview == false { selectedMorning = key } }
+    }
+
+    /// The morning the person last opened (from an alarm, Resume, the crease or capture): it keeps
+    /// the reserved lower strip, the crease and Resume while the week is in view, until it closes.
+    var selectedMorning: MorningKey?
 
     /// The morning an action on `id` belongs to: the one on screen, else the alarm's open morning.
     func boundMorning(for id: UUID, now: Date = Date()) -> MorningKey? {
@@ -378,7 +416,16 @@ final class AlarmStore {
 
     /// Everything the emergency stop covers: open mornings, then promised checks that haven't rung.
     func outstandingMornings(now: Date = Date()) -> [(AlarmConfig, WakeSession)] {
-        openMornings(now: now) + pendingChecks(now: now).map { c, s in (s.held ?? c, s) }
+        Self.selectedFirst(openMornings(now: now) + pendingChecks(now: now).map { c, s in (s.held ?? c, s) }, selectedMorning)
+    }
+
+    /// The opened morning first (when it is still among them), the rest in their own order.
+    static func selectedFirst(_ list: [(AlarmConfig, WakeSession)], _ selected: MorningKey?) -> [(AlarmConfig, WakeSession)] {
+        guard let selected, let i = list.firstIndex(where: { $0.0.id == selected.configID && $0.1.key(selected.configID) == selected }) else { return list }
+        var out = list
+        let s = out.remove(at: i)
+        out.insert(s, at: 0)
+        return out
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -443,7 +490,7 @@ final class AlarmStore {
     /// every entry point (launch, Resume, a backup, the week's crease) reaches the same
     /// occurrence and attempt through this.
     func activeSessions(now: Date = Date()) -> [(AlarmConfig, WakeSession)] {
-        openMornings(now: now).filter { !$0.1.checkLapsed(at: now) }
+        Self.selectedFirst(openMornings(now: now).filter { !$0.1.checkLapsed(at: now) }, selectedMorning)
     }
 
     /// Wake-up checks that haven't rung yet.
@@ -481,4 +528,7 @@ struct PendingMission: Identifiable, Equatable {
     var morning: MorningKey? = nil
 
     var mission: MissionKind { steps.first?.kind ?? .none }
+
+    /// Every layer was committed (a kill during the last release): nothing is left but finishing.
+    var allSolved: Bool { !isCheck && !preview && configID != nil && !steps.isEmpty && startAt >= steps.count }
 }

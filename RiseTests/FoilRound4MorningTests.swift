@@ -247,7 +247,7 @@ final class FoilRound4MorningTests: XCTestCase {
         // Only 06:46 and 06:49 accepted: "next" never offers the unarmed 06:52.
         st.sessions[c.id]?.armed = [0: at(6, 46), 1: at(6, 49)]
         XCTAssertEqual(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 47)),
-                       "First train · next 06:49 · 1 of 2 still armed · open Rise to arm the rest")
+                       "First train · next 06:49 · 1 of 2 backups still armed · open Rise to arm the rest")
         XCTAssertEqual(FoilText.morning(label: "First train", session: st.sessions[c.id], now: at(6, 50)),
                        "First train · no backups armed · open Rise to arm them")
         // The observed backup names its own ordinal (06:49 is backup 2), not a count of elapsed time.
@@ -344,8 +344,10 @@ final class FoilRound4MorningTests: XCTestCase {
             .init(attempt: 1, from: 17 * 60, to: 24 * 60, finished: true),
         ])
         XCTAssertEqual(map.holes, [
-            .init(attempt: 1, ordinal: 1, at: 20 * 60, known: true, observedAt: at(7, 3, 10)),
-            .init(attempt: 1, ordinal: 2, at: 23 * 60, known: false, observedAt: nil),
+            // Seen only at its Stop, 10 s after the appointment: it rang, but delivery is known
+            // only for an alert seen in the foreground (review round 4, #11).
+            FoilHistoryMap.Hole(attempt: 1, ordinal: 1, at: 1200.0, known: true, observedAt: at(7, 3, 10), evidence: .stopped, actionAt: 1210.0),
+            .init(attempt: 1, ordinal: 2, at: 1380.0, known: false, observedAt: nil),
         ], "the second segment's holes, not clipped at the first finish; the unseen one stays unknown")
         XCTAssertEqual(map.checks.map(\.attempt), [0, 1])
         XCTAssertEqual(map.checks.map(\.passed), [false, true], "an open print, then a paired one")
@@ -357,9 +359,10 @@ final class FoilRound4MorningTests: XCTestCase {
                   .armed(r.id, attempt: 1, ordinal: 2), .restart(r.id, attempt: 1), .endpoint(r.id, attempt: 0), .endpoint(r.id, attempt: 1)] {
             XCTAssertTrue(picks.contains(p), "\(p)")
         }
-        XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 0)), "Check missed 07:00 · mission one came back")
+        XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 0)), "Check missed · no answer by 07:00 · mission one came back")
         XCTAssertEqual(FoilHistoryView.detail(r, .check(r.id, attempt: 1)), "I’m up 07:16 · attempt 2 · both impressions kept")
-        XCTAssertEqual(FoilHistoryView.detail(r, .backup(r.id, attempt: 1, ordinal: 1)), "Backup 1 for 07:03 rang · seen 07:03 · attempt 2")
+        XCTAssertEqual(FoilHistoryView.detail(r, .backup(r.id, attempt: 1, ordinal: 1)),
+                       "Backup 1 for 07:03 rang · stopped 07:03 · when it began is unknown · attempt 2")
         XCTAssertEqual(FoilHistoryView.detail(r, .armed(r.id, attempt: 1, ordinal: 2)), "Backup 2 armed for 07:06 · whether it rang is unknown · attempt 2")
         XCTAssertEqual(FoilHistoryView.detail(r, .restart(r.id, attempt: 1)), "Restarted chain · finished again 07:07 · 1 backup rang")
         // Both contacts are kept with the occurrence: last night's and the waking touches.

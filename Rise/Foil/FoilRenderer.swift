@@ -200,9 +200,10 @@ enum FoilDeform {
 
     static func squash(_ pose: FoilPose) -> Double { 1 - 0.75 * pose.roll }
 
-    static func dentR2(_ p: SIMD2<Double>, _ d: FoilGPUDent, xs: Double) -> Double {
+    static func dentR2(_ p: SIMD2<Double>, _ d: FoilGPUDent, xs: Double, ys: Double = 1) -> Double {
         var v = p - SIMD2(Double(d.pos.x + d.splay), Double(d.pos.y))
         v.x *= xs
+        v.y *= ys
         let skid = SIMD2(Double(d.skid.x), Double(d.skid.y))
         let sk = simd_length(skid)
         let dir = sk > 0.5 ? skid / sk : SIMD2(1, 0)
@@ -217,15 +218,16 @@ enum FoilDeform {
         var out = z
         for d in dents.prefix(FoilRenderer.maxDents) {
             let applies = di < 32 && (d.dayMask >> UInt32(di)) & 1 != 0
-            let r2 = dentR2(p, d, xs: di == 0 ? 1 : xs)
+            let e = (1 - xs) / 0.75
+            let r2 = dentR2(p, d, xs: di == 0 ? 1 : xs, ys: di == 0 ? 1 + 2.6 * e : 1)
             let shim = Double(d.shim)
             if applies {
                 let spread = 1 + day / 1.6
                 let w = exp(-r2 / (2 * spread * spread)) * Double(d.pull)
-                let tip = -Double(d.depth) * (1 - 0.55 * shim) - Double(di) * 0.6
+                let tip = -Double(d.depth) * (1 - 0.55 * shim) * (di == 0 ? 1 - 0.35 * e : 1) - Double(di) * 0.6
                 out += (tip - out) * w
             } else if di == 0 {
-                out += -Double(d.depth) * 0.45 * exp(-r2 * 0.5) * (1 - 0.55 * shim)
+                out += -Double(d.depth) * 0.45 * exp(-r2 * 0.5) * (1 - 0.55 * shim) * (1 - 0.35 * e)
             }
         }
         return out
@@ -239,6 +241,21 @@ enum FoilDeform {
         return 1 + (0.2 + 0.36 * k - 1) * e
     }
 
+    /// A day's face depth as drawn: its dents, and, opened, kept behind the day in front of it (the
+    /// shader's deformSheet).
+    static func orderedFaceDepth(_ xy: SIMD2<Double>, day: Double, pose: FoilPose, dents: [FoilGPUDent]) -> Double {
+        let gap = FoilLayout.gap
+        let F = localFan(xy, pose: pose) * pose.fan
+        let zFace = faceDepth(xy, day: day, z: -day * gap * F, xs: squash(pose), dents: dents)
+        guard pose.roll > 0 else { return zFace }
+        let di = min(Int(day + 0.5), 6)
+        let sep = 0.3 + 0.02 * gap * F
+        var zs = (0..<7).map { k in k == di ? zFace : faceDepth(xy, day: Double(k), z: -Double(k) * gap * F, xs: squash(pose), dents: dents) }
+        for k in stride(from: 5, through: 1, by: -1) { zs[k] = max(zs[k], zs[k + 1] + sep) }
+        for k in 1..<7 { zs[k] = min(zs[k], zs[k - 1] - sep) }
+        return zFace + (zs[di] - zFace) * min(pose.roll * 4, 1)
+    }
+
     /// The material point's current position (sheet space, before the slide), and how far past the
     /// hinge's bend it has been rolled away (> 0: out of sight).
     static func position(_ m: FoilMaterialPoint, pose: FoilPose, dents: [FoilGPUDent]) -> (p: SIMD3<Double>, cut: Double) {
@@ -248,7 +265,7 @@ enum FoilDeform {
         let faceZ = -day * gap
         let off = m.restZ - faceZ
         let F = localFan(xy, pose: pose) * pose.fan
-        let zFace = faceDepth(xy, day: day, z: faceZ * F, xs: squash(pose), dents: dents)
+        let zFace = orderedFaceDepth(xy, day: day, pose: pose, dents: dents)
         let z = m.isFace ? zFace : zFace + off * F * (1 + (0.12 - 1) * pose.roll)
         var p = SIMD3(xy.x, xy.y, z)
         var cut = -1.0

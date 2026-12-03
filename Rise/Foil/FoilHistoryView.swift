@@ -199,7 +199,17 @@ struct FoilHistoryView: View {
             for h in map.holes {
                 let p = point(t, h.at)
                 let rect = CGRect(x: p.x - 5, y: p.y - 5, width: 10, height: 10)
-                if h.known {
+                if h.known, !h.delivered {
+                    // It rang (Stop, Mission or a late sighting says so), but when is not known: the
+                    // appointment stays an outline and the observed action is punched where it happened.
+                    g.stroke(Path(ellipseIn: rect), with: .color(FoilInk.bone.opacity(0.55)), style: StrokeStyle(lineWidth: 1))
+                    if let act = h.actionAt {
+                        let q = point(t, act)
+                        groove(g, Path { l in l.move(to: CGPoint(x: p.x, y: p.y + 5)); l.addLine(to: CGPoint(x: q.x, y: q.y - 3)) }, width: 0.8, dash: [1.5, 2])
+                        g.fill(Path(CGRect(x: q.x - 3, y: q.y - 3, width: 6, height: 6)), with: .color(.black))
+                        g.stroke(Path(CGRect(x: q.x - 3.5, y: q.y - 3.5, width: 7, height: 7)), with: .color(FoilInk.bone.opacity(0.45)), lineWidth: 0.8)
+                    }
+                } else if h.known {
                     g.fill(Path(ellipseIn: rect), with: .color(.black))
                     g.stroke(Path(ellipseIn: rect.insetBy(dx: -1, dy: -1)), with: .linearGradient(
                         Gradient(colors: [.black, FoilInk.bone.opacity(0.45)]), startPoint: CGPoint(x: p.x, y: p.y - 6), endPoint: CGPoint(x: p.x, y: p.y + 6)), lineWidth: 1.4)
@@ -313,22 +323,33 @@ struct FoilHistoryView: View {
             return "Left unfinished\(attemptName(a))"
         case .backup(_, let a, let n):
             let h = map.holes.first { $0.attempt == a && $0.ordinal == n && $0.known }
-            let seen = h?.observedAt.map { " · seen \(FoilText.time($0))" } ?? ""
-            return "Backup \(n) for \(h.map { at($0.at) } ?? "—") rang\(seen)\(attemptName(a))"
+            guard let h else { return "Backup \(n) rang\(attemptName(a))" }
+            if h.delivered {
+                return "Backup \(n) rang \(at(h.at))\(h.observedAt.map { " · seen \(FoilText.time($0))" } ?? "")\(attemptName(a))"
+            }
+            let action: String
+            switch h.evidence {
+            case .stopped: action = "stopped"
+            case .opened: action = "opened"
+            default: action = "seen ringing"
+            }
+            let when = h.observedAt.map { " \(FoilText.time($0))" } ?? ""
+            return "Backup \(n) for \(at(h.at)) rang · \(action)\(when) · when it began is unknown\(attemptName(a))"
         case .armed(_, let a, let n):
             let h = map.holes.first { $0.attempt == a && $0.ordinal == n && !$0.known }
             return "Backup \(n) armed for \(h.map { at($0.at) } ?? "—") · whether it rang is unknown\(attemptName(a))"
         case .check(_, let a):
             guard let c = map.checks.first(where: { $0.attempt == a }) else { return FoilText.history(r) }
             return c.passed ? "I’m up \(at(c.at))\(attemptName(a)) · both impressions kept"
-                : "Check missed \(at(c.at))\(attemptName(a)) · mission one came back"
+                : "Check missed · no answer by \(at(c.at))\(attemptName(a)) · mission one came back"
         case .restart(_, let a):
             guard let s = map.segments.first(where: { $0.attempt == a }) else { return "Restarted chain" }
             let rang = map.holes.filter { $0.attempt == a && $0.known }.count
             let tail = rang == 0 ? "" : " · \(rang) backup\(rang == 1 ? "" : "s") rang"
             return (s.finished ? "Restarted chain · finished again \(at(s.to))" : "Restarted chain · not finished") + tail
         case .emergency:
-            return "Emergency stop \(map.emergency.map(at) ?? "—") · cut here"
+            guard let cut = map.emergency else { return "Stopped" }
+            return "Stopped after \(WakeRecord.duration(cut)) · \(at(cut))"
         }
     }
 

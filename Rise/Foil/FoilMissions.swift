@@ -138,6 +138,15 @@ struct FoilRuling: Equatable {
 
 extension EnvironmentValues {
     @Entry var foilRuling = FoilRuling()
+    /// Persists the current layer's release at once (the morning's progress moves on), before
+    /// its visual release plays: a kill during that animation resumes past this layer.
+    @Entry var foilCommitLayer = FoilLayerCommit()
+}
+
+/// The commit a layer makes the moment its target is met.
+struct FoilLayerCommit {
+    var commit: @MainActor () -> Void = {}
+    @MainActor func callAsFunction() { commit() }
 }
 
 /// The continuous ridged surface every mission is made of: the sheet's own graduations, in the
@@ -185,6 +194,21 @@ struct FoilField: View {
     }
 
     /// How far the material moves a graduation passing (x, y) across itself, and its light.
+    /// Grazing light on the near (lower) lip of a broad rimless hollow: the graduations crossing that
+    /// lip catch it, so the hollow's extent reads in a dark room without a drawn outline. 0…1.
+    static func lipLight(_ x: CGFloat, _ y: CGFloat, bumps: [FoilBump]) -> CGFloat {
+        var out: CGFloat = 0
+        for b in bumps where !b.rim && b.radius > 60 && b.height < 0 && b.skid == .zero {
+            let (r2, _, dy) = b.r2(x, y)
+            let r = sqrt(r2)
+            // A band around the lip (r ≈ 0.9…1.05), strongest facing the light (the near side).
+            let band = exp(-pow((r - 0.96) / 0.09, 2))
+            let facing = max(dy / max(r, 0.001), 0)
+            out = max(out, band * facing * min(-b.height * 1.3, 1))
+        }
+        return min(out, 1)
+    }
+
     static func displacement(_ x: CGFloat, _ y: CGFloat, bumps: [FoilBump]) -> (d: CGFloat, shade: CGFloat) {
         var d: CGFloat = 0, shade: CGFloat = 0
         for b in bumps where b.height != 0 {
@@ -242,8 +266,9 @@ struct FoilField: View {
                     var seg = Path()
                     seg.move(to: from)
                     seg.addLine(to: q)
-                    let o = 0.13 + max(min(f.shade, 1), -1) * 0.16
-                    g.stroke(seg, with: .color(tint.opacity(max(o, 0.03))), lineWidth: 0.9)
+                    let lip = lipLight(p.x, p.y, bumps: bumps)
+                    let o = 0.13 + max(min(f.shade, 1), -1) * 0.16 + lip * 0.55
+                    g.stroke(seg, with: .color(tint.opacity(max(o, 0.03))), lineWidth: 0.9 + lip * 0.7)
                 }
                 prev = q
             }
@@ -261,7 +286,9 @@ struct FoilField: View {
                     startPoint: CGPoint(x: rect.minX, y: rect.minY), endPoint: CGPoint(x: rect.maxX, y: rect.maxY)),
                     lineWidth: 1.6)
             }
-            if !lit {
+            // A broad rimless hollow (Hold's) has no dark bore: its lip is read from the light on
+            // its graduations alone.
+            if !lit, b.rim || b.radius <= 60 {
                 g.fill(shape, with: .radialGradient(Gradient(colors: [.black.opacity(Double(min(-b.height, 1.2)) * 0.4), .clear]),
                                                     center: b.center, startRadius: 0, endRadius: b.radius * 1.1))
             }
@@ -305,6 +332,7 @@ struct FoilMath: View {
     let step: MissionStep
     let memory: FoilLayerMemory
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var eq = FoilEquation(text: "", spoken: "", answer: 0)
     @State private var input = ""
     @State private var meet = false
@@ -418,6 +446,7 @@ struct FoilMath: View {
         // With the correct answer the two bars meet and the equation lifts cleanly out.
         withAnimation(.easeIn(duration: 0.22)) { meet = true }
         withAnimation(.easeIn(duration: 0.35).delay(0.25)) { lift = true }
+        commitLayer()
         Task { try? await Task.sleep(for: .milliseconds(620)); onSolved() }
     }
 }
@@ -469,6 +498,7 @@ struct FoilShake: View {
     let step: MissionStep
     let memory: FoilLayerMemory
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var count = 0
     @State private var motion = CMMotionManager()
     @State private var detector = FoilShakeDetector()
@@ -543,6 +573,7 @@ struct FoilShake: View {
         FoilHaptics.tooth()
         if count >= target {
             motion.stopDeviceMotionUpdates()
+            commitLayer()
             Task { try? await Task.sleep(for: .milliseconds(350)); onSolved() }
         }
     }
@@ -554,6 +585,7 @@ struct FoilMemory: View {
     let step: MissionStep
     let memory: FoilLayerMemory
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var sequence: [Int] = []
     @State private var lit: Int?
     @State private var playing = true
@@ -658,6 +690,7 @@ struct FoilMemory: View {
             Task { try? await Task.sleep(for: .milliseconds(160)); if lit == i { withAnimation { lit = nil } } }
             if entered == sequence.count {
                 withAnimation(.easeInOut(duration: 0.55)) { transfer = true }
+                commitLayer()
                 Task { try? await Task.sleep(for: .milliseconds(900)); onSolved() }
             }
         } else {
@@ -675,6 +708,7 @@ struct FoilTypingLayer: View {
     let step: MissionStep
     let memory: FoilLayerMemory
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var input = ""
     @State private var sealed = false
     @FocusState private var focused: Bool
@@ -718,6 +752,7 @@ struct FoilTypingLayer: View {
             if FoilTyping.isComplete(new, target: phrase, difficulty: step.difficulty), !sealed {
                 withAnimation(.easeInOut(duration: 0.45)) { sealed = true }
                 focused = false
+                commitLayer()
                 Task { try? await Task.sleep(for: .milliseconds(600)); onSolved() }
             }
         }
@@ -754,6 +789,7 @@ struct FoilWalk: View {
     let step: MissionStep
     let memory: FoilLayerMemory
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var pedometer = CMPedometer()
     @State private var steps = 0
     @State private var counted = 0     // steps counted since this foreground stretch began
@@ -834,6 +870,9 @@ struct FoilWalk: View {
         FoilHaptics.detent()
         if steps >= target {
             pedometer.stopUpdates()
+            // The last step is the release: committed now, so killing Rise during the 400 ms that
+            // follow resumes on the next layer (or finishes), never on a Walk with nothing left.
+            commitLayer()
             Task { try? await Task.sleep(for: .milliseconds(400)); onSolved() }
         }
     }
@@ -845,6 +884,7 @@ struct FoilOrder: View {
     let step: MissionStep
     let memory: FoilLayerMemory
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var spots: [CGPoint] = []
     @State private var next = 1
     @State private var relaxed = false
@@ -917,6 +957,7 @@ struct FoilOrder: View {
         FoilHaptics.tooth()
         if next > count {
             withAnimation(.spring(response: 0.45, dampingFraction: 0.7).delay(0.15)) { relaxed = true }
+            commitLayer()
             Task { try? await Task.sleep(for: .milliseconds(700)); onSolved() }
         }
     }
@@ -956,10 +997,11 @@ struct FoilHold: View {
                 ZStack {
                     FoilHoldSurface(closing: f, hollow: c, thumb: thumb ?? c, skid: restingSkid)
                     if held, let thumb {
-                        // The countdown rides just above the thumb, wherever it is in the hollow.
+                        // The countdown sits on the flat sheet above the hollow's far rim, over the
+                        // thumb's column: never over the deforming surface.
                         Text("\(String(format: "%.1f", max(duration - elapsed, 0))) s")
                             .font(.foilMono(26, .light)).engraved()
-                            .position(x: thumb.x, y: thumb.y - 84)
+                            .position(x: min(max(thumb.x, c.x - 90), c.x + 90), y: c.y - Self.hollowRadius - 30)
                     }
                 }
                 .onChange(of: elapsed) { _, e in
@@ -1088,15 +1130,22 @@ struct FoilHoldSurface: View, Animatable {
         return skid.map { Point(at: CGPoint(x: $0.at.x + d.dx, y: $0.at.y + d.dy), radius: $0.radius) }
     }
 
+    /// Where the one hollow's floor sits: pulled toward the thumb as the surfaces close (the same
+    /// surface deforms; there is no second ripple under the thumb).
+    static func floor(closing: Double, hollow: CGPoint, thumb: CGPoint) -> CGPoint {
+        let f = CGFloat(min(max(closing, 0), 1)) * 0.45
+        return CGPoint(x: hollow.x + (thumb.x - hollow.x) * f, y: hollow.y + (thumb.y - hollow.y) * f)
+    }
+
     static func bumps(closing: Double, hollow: CGPoint, thumb: CGPoint, skid: [Point]) -> [FoilBump] {
         let f = CGFloat(min(max(closing, 0), 1))
-        var out = [FoilBump(center: hollow, radius: FoilHold.hollowRadius, height: -(0.5 + 0.3 * f), rim: false)]
+        var out = [FoilBump(center: floor(closing: closing, hollow: hollow, thumb: thumb), radius: FoilHold.hollowRadius,
+                            height: -(0.55 + 0.35 * f), rim: false)]
         let pts = skidPoints(closing: closing, thumb: thumb, skid: skid)
         for (a, b) in zip(pts, pts.dropFirst()) {
             out.append(FoilBump(center: a.at, radius: max(a.radius * 0.7, 9), height: -(0.7 + 0.7 * f),
                                 skid: CGVector(dx: b.at.x - a.at.x, dy: b.at.y - a.at.y), rim: false))
         }
-        if f > 0 { out.append(FoilBump(center: thumb, radius: 28, height: -(0.3 + 0.6 * f), rim: false)) }
         return out
     }
 }
@@ -1127,6 +1176,7 @@ struct FoilPhoto: View {
     let step: MissionStep
     let photoID: String
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var camera = CameraModel()
     @State private var checking = false
     /// The contour has slid onto the frozen frame.
@@ -1134,6 +1184,8 @@ struct FoilPhoto: View {
     /// Said only once the contour sits in register.
     @State private var registered = false
     @State private var miss: Double?
+    /// The last accepted frame could not be registered against the reference.
+    @State private var unmeasured = false
     /// The reference, upright and cropped exactly as the opening shows it, and its edges.
     @State private var referenceCrop: CGImage?
     @State private var contour: UIImage?
@@ -1146,7 +1198,8 @@ struct FoilPhoto: View {
     var body: some View {
         VStack(spacing: 16) {
             FoilInstruction(text: registered ? "Registered" : "Frame the same place",
-                            detail: registered ? nil : (miss.map { "Not yet · \(Int($0 * 100))% alike" } ?? "Press the opening to sample it"))
+                            detail: registered ? nil : (unmeasured ? "Couldn't line it up · frame it again"
+                                : (miss.map { "Not yet · \(Int($0 * 100))% alike" } ?? "Press the opening to sample it")))
                 .padding(.top, 20)
             ZStack {
                 if let frozen {
@@ -1226,14 +1279,31 @@ struct FoilPhoto: View {
         camera.stop()
         guard let up = FoilPhotoFrame.upright(image), let crop = FoilPhotoFrame.crop(up, toAspect: box.width / box.height) else { return }
         frozen = UIImage(cgImage: crop)
-        // Only a measured displacement moves the contour; an unmeasurable one leaves it where it is.
-        if let ref = referenceCrop { shift = await FoilPhotoFrame.offset(reference: ref, frame: crop) ?? .zero }
+        // "Registered" is said only for a measured registration: a frame Vision cannot register
+        // against the reference (or one off by more than the opening can show) is a miss, and the
+        // opening looks out again.
+        let measured: CGSize? = await {
+            guard let ref = referenceCrop else { return nil }
+            return await FoilPhotoFrame.offset(reference: ref, frame: crop)
+        }()
+        guard case .registered(let offset) = FoilPhotoFrame.registration(measured) else {
+            frozen = nil
+            aligned = false
+            miss = nil
+            unmeasured = true
+            FoilHaptics.slip()
+            camera.start()
+            return
+        }
+        unmeasured = false
+        shift = offset
         try? await Task.sleep(for: .milliseconds(250))
         withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { aligned = true }
         try? await Task.sleep(for: .milliseconds(600))
         withAnimation(.easeOut(duration: 0.2)) { registered = true }
         FoilHaptics.knock()
         guard !DebugScene.held else { return }
+        commitLayer()
         try? await Task.sleep(for: .milliseconds(900))
         onSolved()
     }
@@ -1284,9 +1354,19 @@ enum FoilPhotoFrame {
             // Vision gives the translation in pixels with y up; flipped to y down, as a fraction of the crop,
             // it is where the reference's features land on the frame.
             let w = CGFloat(frame.width), h = CGFloat(frame.height)
-            return CGSize(width: max(min(FoilPhotoFrame.sign.x * t.tx / w, 0.25), -0.25),
-                          height: max(min(FoilPhotoFrame.sign.y * t.ty / h, 0.25), -0.25))
+            return CGSize(width: FoilPhotoFrame.sign.x * t.tx / w, height: FoilPhotoFrame.sign.y * t.ty / h)
         }.value
+    }
+
+    enum Registration: Equatable { case registered(CGSize), unmeasured }
+    /// The largest displacement the opening can show and still be the same place.
+    nonisolated static let maxShift: CGFloat = 0.25
+
+    /// Only a measured, plausible displacement registers. No measurement is never "no displacement".
+    nonisolated static func registration(_ measured: CGSize?) -> Registration {
+        guard let m = measured, m.width.isFinite, m.height.isFinite,
+              abs(m.width) <= maxShift, abs(m.height) <= maxShift else { return .unmeasured }
+        return .registered(m)
     }
     /// Vision's alignment convention, pinned by the stand-in fixture test.
     nonisolated static let sign = CGPoint(x: 1, y: -1)
@@ -1302,7 +1382,16 @@ enum FoilPhotoFrame {
             let thick = CIFilter.morphologyMaximum()
             thick.inputImage = edges.outputImage
             thick.radius = Float(max(ci.extent.width / 300, 1.5))
-            guard let thickOut = thick.outputImage?.cropped(to: ci.extent) else { return nil }
+            // The crop's own border is not an edge of the place: a margin around it is dropped (so
+            // it neither shows a frame nor dominates the gain), and the rest fades in from it.
+            let margin = max(ci.extent.width, ci.extent.height) * 0.035 + CGFloat(thick.radius) * 2
+            guard let raw = thick.outputImage?.cropped(to: ci.extent.insetBy(dx: margin, dy: margin)) else { return nil }
+            // Compressed (square root) before it is normalised to the strongest edge, so a
+            // low-contrast shape (a dark square on a dark wall) keeps a visible edge beside a bright one.
+            let compress = CIFilter.gammaAdjust()
+            compress.inputImage = raw
+            compress.power = 0.5
+            guard let thickOut = compress.outputImage?.cropped(to: raw.extent) else { return nil }
             let peak = CIFilter.areaMaximum()
             peak.inputImage = thickOut
             peak.extent = ci.extent
@@ -1388,6 +1477,28 @@ struct FoilCode: Equatable {
         // No detector in this runtime: the drawn symbol itself is what is in view.
         return FoilCode(payload: payload, symbology: .qr, observed: FoilSymbol.grid(cg, moduleSize: 12))
     }
+
+    /// A linear stand-in (a Code 128 label), its bars sampled from the rendered image the way a
+    /// still from the camera is read: observed, not regenerated.
+    static func linearStandIn(_ payload: String = "RISE-0643") -> FoilCode? {
+        let f = CIFilter.code128BarcodeGenerator()
+        f.message = Data(payload.utf8)
+        f.quietSpace = 10
+        guard let out = f.outputImage?.transformed(by: CGAffineTransform(scaleX: 4, y: 60)),
+              let cg = CIContext().createCGImage(out, from: out.extent) else { return nil }
+        let request = VNDetectBarcodesRequest()
+        try? VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
+        if let o = request.results?.first, let p = o.payloadStringValue, let m = FoilSymbol.observed(o, in: cg) {
+            return FoilCode(payload: p, symbology: o.symbology, observed: m)
+        }
+        // No detector: sample straight across the drawn bars.
+        let y = CGFloat(cg.height) / 2
+        return FoilSymbol.sampleBars(cg, from: CGPoint(x: 0, y: y), to: CGPoint(x: CGFloat(cg.width - 1), y: y))
+            .map { FoilCode(payload: payload, symbology: .code128, observed: .bars($0)) }
+    }
+
+    /// The stand-in for a capture: "bars" a linear code, anything else the QR.
+    static func standIn(kind: String) -> FoilCode? { kind == "bars" ? linearStandIn() : standIn() }
     #endif
 }
 
@@ -1412,6 +1523,8 @@ extension AlarmConfig {
 /// error correction as observed), a linear symbol's bars sampled from a still of it.
 struct FoilScanner: UIViewControllerRepresentable {
     let onValue: (FoilCode?) -> Void
+    /// A late reading of a code (its bars read from a still): only refines a code still in view.
+    var onLate: ((FoilCode) -> Void)? = nil
     static var isAvailable: Bool { DataScannerViewController.isSupported && DataScannerViewController.isAvailable }
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
@@ -1424,15 +1537,20 @@ struct FoilScanner: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ c: DataScannerViewController, context: Context) {}
     static func dismantleUIViewController(_ c: DataScannerViewController, coordinator: Coordinator) { c.stopScanning() }
-    func makeCoordinator() -> Coordinator { Coordinator(onValue: onValue) }
+    func makeCoordinator() -> Coordinator { Coordinator(onValue: onValue, onLate: onLate) }
 
     @MainActor
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onValue: (FoilCode?) -> Void
+        let onLate: ((FoilCode) -> Void)?
         /// Bars read from a still, per payload (a still is taken once per code).
         private var bars: [String: FoilSymbol.Modules] = [:]
         private var reading: Set<String> = []
-        init(onValue: @escaping (FoilCode?) -> Void) { self.onValue = onValue }
+        /// The code in view now, and how many times the view has changed: a still's result is
+        /// delivered only if the same code has stayed in view since the still was taken.
+        private var inView: String?
+        private var generation = 0
+        init(onValue: @escaping (FoilCode?) -> Void, onLate: ((FoilCode) -> Void)?) { self.onValue = onValue; self.onLate = onLate }
 
         private func report(_ all: [RecognizedItem], in s: DataScannerViewController) {
             let seen = all.compactMap { item -> (FoilCode, VNBarcodeObservation)? in
@@ -1441,12 +1559,19 @@ struct FoilScanner: UIViewControllerRepresentable {
                 }
                 return nil
             }.first
-            guard var (code, observation) = seen else { onValue(nil); return }
+            guard var (code, observation) = seen else {
+                if inView != nil { generation += 1 }
+                inView = nil
+                onValue(nil)
+                return
+            }
+            if inView != code.payload { generation += 1; inView = code.payload }
             code.observed = FoilSymbol.observed(observation, in: nil) ?? bars[code.payload]
             onValue(code)
             // A linear code's bars are read from a still of the code in view, once.
             guard code.observed == nil, !reading.contains(code.payload) else { return }
             reading.insert(code.payload)
+            let asked = generation
             Task { @MainActor in
                 defer { reading.remove(code.payload) }
                 guard let still = try? await s.capturePhoto(), let cg = FoilPhotoFrame.upright(still, maxSide: 2048) else { return }
@@ -1455,9 +1580,11 @@ struct FoilScanner: UIViewControllerRepresentable {
                 guard let o = request.results?.first(where: { $0.payloadStringValue == code.payload }),
                       let m = FoilSymbol.observed(o, in: cg) else { return }
                 bars[code.payload] = m
+                // Late: delivered only while that same code has stayed in view since the still.
+                guard FoilScanDwell.stillCurrent(asked: asked, now: generation, inView: inView, payload: code.payload) else { return }
                 var updated = code
                 updated.observed = m
-                onValue(updated)
+                if let onLate { onLate(updated) } else { onValue(updated) }
             }
         }
         func dataScanner(_ s: DataScannerViewController, didAdd a: [RecognizedItem], allItems: [RecognizedItem]) { report(allItems, in: s) }
@@ -1634,10 +1761,13 @@ struct FoilScanDwell {
     private(set) var since: Date?
     private(set) var current: FoilCode?
     private(set) var wrong = false
+    /// Rise is not in the foreground: nothing the camera reports counts until it is again.
+    private(set) var suspended = false
 
     init(hold: Double, expected: String?) { self.hold = hold; self.expected = expected }
 
     mutating func see(_ code: FoilCode?, at t: Date) {
+        guard !suspended else { return }
         guard let code else { since = nil; current = nil; return }
         if let expected, code.payload != expected {
             wrong = true; since = nil; current = nil
@@ -1649,10 +1779,35 @@ struct FoilScanDwell {
         current = code
     }
 
-    /// Rise left the foreground: whatever was held must be held again from the start.
-    mutating func interrupt() { since = nil; current = nil }
+    /// A late reading (a still's bars, decoded after the live frame) only adds geometry to the code
+    /// still being held. It never starts a dwell, and is discarded once that code has left view,
+    /// been replaced, or Rise has left the foreground.
+    @discardableResult
+    mutating func refine(_ code: FoilCode) -> Bool {
+        guard !suspended, since != nil, let c = current, c.sameCode(as: code) else { return false }
+        current = code
+        return true
+    }
 
-    func progress(at t: Date) -> Double { since.map { min(max(t.timeIntervalSince($0) / hold, 0), 1) } ?? 0 }
+    /// Rise left the foreground: whatever was held must be held again from the start, and nothing
+    /// reported meanwhile counts.
+    mutating func interrupt() { since = nil; current = nil; suspended = true }
+
+    /// Back in the foreground: a fresh, continuous dwell may begin.
+    mutating func resume() { suspended = false }
+
+    /// Whether a still taken at view-generation `asked` still describes what is in view.
+    static func stillCurrent(asked: Int, now: Int, inView: String?, payload: String) -> Bool {
+        asked == now && inView == payload
+    }
+
+    func progress(at t: Date) -> Double {
+        guard !suspended else { return 0 }
+        return since.map { min(max(t.timeIntervalSince($0) / hold, 0), 1) } ?? 0
+    }
+
+    /// Release only on a dwell that is complete now (not one that was complete before an interruption).
+    func complete(at t: Date) -> Bool { !suspended && since != nil && progress(at: t) >= 1 }
 }
 
 struct FoilScan: View {
@@ -1660,10 +1815,13 @@ struct FoilScan: View {
     /// The required code (nil: any readable code), with its modules as observed at setup.
     let expected: FoilCode?
     let onSolved: () -> Void
+    @Environment(\.foilCommitLayer) private var commitLayer
     @State private var dwell: FoilScanDwell
     @State private var modules: FoilSymbol.Modules?
     @State private var shown: Double?
     @State private var done = false
+    /// A capture frozen at the raised instant: never released.
+    @State private var frozenInstant = false
     @Environment(\.scenePhase) private var phase
 
     init(step: MissionStep, expected: FoilCode?, onSolved: @escaping () -> Void) {
@@ -1679,14 +1837,19 @@ struct FoilScan: View {
         content
             .onAppear {
                 #if DEBUG
-                if DebugScene.held, let code = expected ?? FoilCode.standIn() {
-                    see(code)
-                    shown = 0.7   // the modules part-way risen, held still for the capture
+                if DebugScene.held, let code = DebugScene.scanSymbol.map(FoilCode.standIn(kind:)) ?? expected ?? FoilCode.standIn() {
+                    // The raised instant, held still for the capture: the code in view, its
+                    // observed modules part-way risen from the cut's rim, nothing released.
+                    frozenInstant = true
+                    dwell.see(code, at: Date())
+                    modules = code.observed ?? FoilSymbol.modules(code)
+                    shown = 0.7
                 }
                 #endif
             }
-            // Leaving the foreground breaks the dwell: the code must be held again in full.
-            .onChange(of: phase) { _, p in if p != .active { dwell.interrupt() } }
+            // Leaving the foreground breaks the dwell, and nothing the camera reports meanwhile
+            // counts: back in front, the code must be held again in full.
+            .onChange(of: phase) { _, p in if p != .active { dwell.interrupt() } else { dwell.resume() } }
     }
 
     private var content: some View {
@@ -1700,7 +1863,7 @@ struct FoilScan: View {
                     // The cut, looking out at the code.
                     ZStack {
                         if FoilScanner.isAvailable {
-                            FoilScanner { see($0) }
+                            FoilScanner(onValue: { see($0) }, onLate: { refine($0) })
                         } else {
                             // Simulator: press and hold the cut to present the stand-in code.
                             Color(white: 0.08)
@@ -1718,25 +1881,33 @@ struct FoilScan: View {
                     .clipShape(.rect(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.35)], startPoint: .top, endPoint: .bottom), lineWidth: 1.4))
                     .zIndex(1)
-                    // The cut's lower lip, lifting: the observed modules rise out of it as the
-                    // code is held, in the code's own geometry.
+                    // The cut's own lower rim: the observed modules rise straight out of it as the
+                    // code is held, in the code's own geometry, rows nearest the rim first.
                     Emboss(modules: modules, progress: shown ?? (done ? 1 : f))
                         .frame(height: modules.map { if case .grid = $0 { return 150 } else { return 70 } } ?? 70)
                         .padding(.horizontal, 26)
-                        .padding(.vertical, 12)
+                        .padding(.top, 2)
+                        .padding(.bottom, 12)
                         .background(FoilLipPlate())
                         .padding(.horizontal, 10)
+                        .padding(.top, -1)
                         .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 32)
-                .onChange(of: f >= 1) { _, full in if full { finish() } }
+                .onChange(of: f >= 1) { _, full in if full, dwell.complete(at: Date()) { finish() } }
             }
             Spacer()
         }
     }
 
+    /// A late reading of the code in view: more of its geometry, never a new dwell.
+    private func refine(_ v: FoilCode) {
+        guard !done, !frozenInstant, dwell.refine(v), let c = dwell.current else { return }
+        modules = c.observed ?? modules
+    }
+
     private func see(_ v: FoilCode?) {
-        guard !done else { return }
+        guard !done, !frozenInstant else { return }
         let before = dwell.current
         dwell.see(v, at: Date())
         guard let c = dwell.current else { modules = nil; return }
@@ -1746,9 +1917,10 @@ struct FoilScan: View {
     }
 
     private func finish() {
-        guard !done else { return }
+        guard !done, !frozenInstant else { return }
         done = true
         FoilHaptics.knock()
+        commitLayer()
         Task { try? await Task.sleep(for: .milliseconds(650)); onSolved() }
     }
 
@@ -1770,8 +1942,14 @@ struct FoilScan: View {
         let progress: Double
         var body: some View {
             Canvas { g, size in
+                // The cut's own lower rim, lit along its edge: everything rises out of it.
+                var rim = Path()
+                rim.move(to: CGPoint(x: -26, y: 0.5)); rim.addLine(to: CGPoint(x: size.width + 26, y: 0.5))
+                g.stroke(rim, with: .color(FoilInk.bone.opacity(0.5)), lineWidth: 1)
                 guard let modules else { return }
                 func raise(_ r: CGRect, _ h: Double) {
+                    // Pressed blind before it rises: the code's geometry is already there.
+                    g.stroke(Path(r.insetBy(dx: 0.3, dy: 0.3)), with: .color(Color.black.opacity(0.35)), lineWidth: 0.4)
                     let o = CGFloat(h) * 1.2
                     g.fill(Path(r.offsetBy(dx: o, dy: o)), with: .color(.black.opacity(0.7 * h)))
                     g.fill(Path(r.offsetBy(dx: -o * 0.5, dy: -o * 0.5)), with: .color(FoilInk.bone.opacity(0.45 * h)))

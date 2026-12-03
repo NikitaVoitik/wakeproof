@@ -21,6 +21,27 @@ enum FoilDebug {
                 // The thumb planted on the featured contact itself, the second finger halfway.
                 let c = sheet.stage.screen(sheet.rollContact)
                 sheet.freezePlantedRoll(thumb: c, DebugScene.double("RiseRoll") ?? 0.5)
+            case "foil-roll-gesture":
+                // The production path, not a set pose: a thumb lands on the saved 06:43 ridge (its
+                // pick lands on that ridge), then a second finger on the dated edge claims the roll
+                // and drags it part-way. Both fingers stay down.
+                guard let c = first else { break }
+                sheet.pressIdents()
+                let thumbAt = sheet.stage.screen(sheet.dentPoint(c))
+                let edgeAt = CGPoint(x: size.width - 18, y: size.height * 0.55)
+                let thumb = ObjectIdentifier(Fingers.thumb), roller = ObjectIdentifier(Fingers.roller)
+                func t(_ id: ObjectIdentifier, _ phase: FoilTouch.Phase, _ p: CGPoint, _ time: TimeInterval) -> FoilTouch {
+                    FoilTouch(id: id, phase: phase, location: p, radius: 21, timestamp: time, coalesced: [])
+                }
+                sheet.handle(t(thumb, .began, thumbAt, 0))
+                if let ident = sheet.pickIdent(of: c.id) { sheet.resolvePick(ident, track: thumb) }
+                try? await Task.sleep(for: .milliseconds(200))
+                sheet.handle(t(roller, .began, edgeAt, 0.2))
+                let drag = (DebugScene.double("RiseRoll") ?? 0.6) * 240
+                for k in 1...12 {
+                    sheet.handle(t(roller, .moved, CGPoint(x: edgeAt.x - drag * Double(k) / 12, y: edgeAt.y), 0.2 + Double(k) * 0.03))
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
             case "foil-seal-coverage":
                 // Just sealed, AlarmKit having accepted the main alarm and two of its three backups.
                 if let c = store.configs.first, var s = WakePlanner.freshSession(for: c, after: Date()) {
@@ -51,6 +72,15 @@ enum FoilDebug {
             case "foil-scrub":
                 sheet.scrubDay = 2
                 sheet.stage.redraw()
+            case "foil-label-high", "foil-label-low":
+                // Typing the label from a hold high on the glass, and from one low enough that the
+                // keyboard covers the held point: the face reaches the keys either way.
+                let high = scene == "foil-label-high"
+                sheet.startMaking(at: CGPoint(x: size.width * 0.42, y: size.height * (high ? 0.3 : 0.74)), isNew: true)
+                sheet.updateDraft { d in
+                    d.config.label = "First train"
+                    d.config.weekdays = [.monday, .tuesday, .wednesday, .thursday, .friday]
+                }
             case "foil-make", "foil-make-minutes", "foil-leaves":
                 sheet.startMaking(at: CGPoint(x: size.width * 0.42, y: size.height * 0.5), isNew: true)
                 if scene == "foil-make-minutes" { sheet.minutesOpen = true; sheet.followDraft(animated: true) }
@@ -119,6 +149,16 @@ enum FoilDebug {
             }
         case "check":
             if let live { store.pendingMission = PendingMission(configID: live.id, steps: [], isCheck: true) }
+        case "foil-two-mornings":
+            // Two open mornings: open the second (Swimming, silent and unfinished) the real way,
+            // then turn to Week. Its crease and the reserved strip stay bound to it.
+            store.settle(now: Date())
+            let open = store.state.openMornings(at: Date())
+            if open.count > 1 {
+                let second = open[1]
+                AlarmScheduler.beginMission(configID: second.id, morning: second.session.key(second.id))
+                store.pendingMission = nil
+            }
         case "foil-cold-open", "foil-morning-partial":
             // The real launch path: settled synchronously, then routed to the open morning.
             store.settle(now: Date())
@@ -128,3 +168,12 @@ enum FoilDebug {
         #endif
     }
 }
+
+#if DEBUG
+/// Stand-in touch identities for scenes that drive the real touch path.
+@MainActor
+private enum Fingers {
+    static let thumb = NSObject()
+    static let roller = NSObject()
+}
+#endif

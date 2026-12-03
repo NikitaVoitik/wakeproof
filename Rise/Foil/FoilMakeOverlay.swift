@@ -19,6 +19,8 @@ struct FoilMakeOverlay: View {
     /// The backup summary's measured size: its room is reserved inside the strip.
     @State private var summarySize = CGSize(width: 150, height: 30)
     @State private var keyboardTop: CGFloat?
+    /// Capture only: the keyboard stood in at its real height (a simulator with a hardware keyboard).
+    @State private var debugKeyboard = false
     /// A leaf being carried: its tip follows the finger.
     @State private var leafDrag: (day: Weekday, offset: CGSize)?
 
@@ -29,13 +31,24 @@ struct FoilMakeOverlay: View {
                     // Capture scenes: the backup section open, a peel half way, the label being typed.
                     if DebugScene.is("foil-edit") { backupsOpen = true }
                     if DebugScene.is("foil-peel") { eraseDrag = 150 }
-                    if DebugScene.is("foil-label") { Task { try? await Task.sleep(for: .milliseconds(600)); labelFocused = true } }
+                    if DebugScene.is("foil-label") || DebugScene.is("foil-label-high") || DebugScene.is("foil-label-low") {
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(600))
+                            labelFocused = true
+                            // A simulator with a hardware keyboard raises no keys: stand the keyboard
+                            // in at its real height so the capture shows the face reaching it.
+                            try? await Task.sleep(for: .milliseconds(900))
+                            if keyboardTop == nil { debugKeyboard = true; keyboardTop = size.height - FoilKeyboardFaceLayout.debugKeyboardHeight }
+                        }
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
-                    guard let r = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                    guard !debugKeyboard, let r = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
                     keyboardTop = r.minY < UIScreen.main.bounds.height - 1 ? r.minY : nil
                 }
-                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardTop = nil }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    if !debugKeyboard { keyboardTop = nil }
+                }
         }
     }
 
@@ -74,9 +87,19 @@ struct FoilMakeOverlay: View {
             if keyboardTop == nil { lips(draft, a) }
             if backupsOpen { accordion(draft, a) }
             if !draft.isNew { erase(draft, a) }
+            if debugKeyboard, let kb = keyboardTop {
+                // Capture stand-in for the system keyboard (dark, at its real height).
+                Rectangle().fill(Color(white: 0.11)).frame(width: size.width, height: size.height - kb)
+                    .overlay(alignment: .top) { Text("keyboard").font(.foil(10)).foregroundStyle(.white.opacity(0.25)).padding(.top, 10) }
+                    .position(x: size.width / 2, y: kb + (size.height - kb) / 2)
+                    .allowsHitTesting(false)
+            }
         }
+        .coordinateSpace(.named(Self.space))
         .sensoryFeedback(.selection, trigger: dateDetent)
     }
+
+    static let space = "foilMake"
 
     // MARK: The wedge
 
@@ -196,9 +219,11 @@ struct FoilMakeOverlay: View {
         // date, the complete recurrence and the label wrap without reaching the lips.
         var edge = up ? a.y - 50 : a.y + 50
         var growsUp = up
-        // With the keyboard open the working text rides just above it.
-        if let kb = keyboardTop, !up || edge > kb - 8 { edge = kb - 8; growsUp = true }
-        let room: CGFloat = 220
+        let room = FoilKeyboardFaceLayout.room
+        // With the keyboard open the face carries its three lines down onto the keyboard-facing
+        // section: the working text rides just above the keys, from a high or a low hold alike.
+        let kbFace = keyboardTop.map { FoilKeyboardFaceLayout(anchorY: a.y, keyboardTop: $0, safeTop: sheet.safeTop) }
+        if let kbFace { edge = kbFace.textBottom; growsUp = true }
         return VStack(alignment: .leading, spacing: 3) {
             Text("\(dateText) · \(FoilText.time(draft.config.hour, draft.config.minute))")
                 .font(.foilMono(26, .light))
@@ -230,14 +255,17 @@ struct FoilMakeOverlay: View {
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .frame(width: sheet.datedEdge.minX - 24, alignment: .leading)
+        // Measured where it actually stands: Erase cuts exactly this block out with the impression.
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { sheet.faceTextFrame = $0 }
         .frame(height: room, alignment: growsUp ? .bottom : .top)
         .background(alignment: .bottom) {
-            if let kb = keyboardTop {
+            if let kbFace {
                 // The opened face itself carried down to the keyboard: the same foil, ruled in its
                 // own graduations, edge to edge, with the three lines engraved straight onto it.
-                FoilKeyboardFace(top: a.y + 34, bottom: kb)
-                    .frame(width: size.width, height: max(kb - (a.y + 34), 0))
-                    .offset(x: (size.width - (sheet.datedEdge.minX - 24)) / 2 - 12, y: kb - edge)
+                // Never shorter than the lines it carries, however low the hold.
+                FoilKeyboardFace(top: kbFace.top, bottom: kbFace.bottom)
+                    .frame(width: size.width, height: kbFace.height)
+                    .offset(x: (size.width - (sheet.datedEdge.minX - 24)) / 2 - 12, y: kbFace.bottom - edge)
                     .allowsHitTesting(false)
             }
         }
@@ -700,32 +728,33 @@ struct FoilMakeOverlay: View {
         let lineY = size.height - sheet.safeBottom - 46
         let travel = max(lineY - a.y, 1)
         let f = min(eraseDrag / travel, 1)
-        let g = FoilPatchGeometry.of(draft.config, layout: sheet.layout)
-        // The patch is placed so its contact sits on the impression it was cut from.
-        let home = CGPoint(x: a.x + g.size.width / 2 - g.contact.x, y: a.y)
-        let chip = CGPoint(x: home.x + (size.width / 2 - home.x) * f, y: a.y + eraseDrag)
-        // Still attached above the perforation (it only peels); past it, it comes away loose.
-        let detached = chip.y + g.size.height / 2 > lineY
+        // Cut from what is there: the impression at the held point and the face's engraving where it stands.
+        let g = FoilPatchGeometry.of(draft.config, layout: sheet.layout, now: sheet.now,
+                                     text: sheet.faceTextFrame.map { $0.offsetBy(dx: -a.x, dy: -a.y) })
+        // The impression travels with the finger (its contact is what crosses the perforation).
+        let contact = CGPoint(x: a.x + (size.width / 2 - a.x) * f * 0.5, y: a.y + eraseDrag)
+        let detached = FoilPerforation.crossed(contactY: contact.y, lineY: lineY)
         return ZStack(alignment: .topLeading) {
             Path { p in p.move(to: CGPoint(x: 24, y: lineY)); p.addLine(to: CGPoint(x: size.width - 24, y: lineY)) }
-                .stroke(FoilInk.boneFaint, style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
-            Text("Perforation · peel \(draft.config.displayLabel) down through it to erase")
+                .stroke(detached ? FoilInk.cut : FoilInk.boneFaint, style: StrokeStyle(lineWidth: 1, dash: [3, 4]))
+            Text(detached ? "Release to erase \(draft.config.displayLabel)" : "Perforation · peel \(draft.config.displayLabel) down through it to erase")
                 .font(.foil(10.5, .medium)).tracking(0.4)
-                .engraved(eraseDrag > travel * 0.6 ? FoilInk.cut : FoilInk.boneFaint)
+                .engraved(detached ? FoilInk.cut : FoilInk.boneFaint)
                 .fixedSize()
                 .position(x: size.width / 2, y: lineY + 14)
             if eraseDrag > 2 {
-                // The void left where the ridge was.
+                // The vacancy where it was: the next pleat through the cut.
                 FoilPatch(geometry: g, negative: true)
-                    .position(home)
+                    .position(g.center(contactAt: a))
                     .allowsHitTesting(false)
             }
-            // The patch itself, cut from what is there: peeling from its own place, curling more once
-            // it has crossed the perforation and come away.
+            // The patch itself: peeling from its own place while attached, curling and coming away once
+            // its impression has crossed the perforation.
             FoilPatch(geometry: g, slip: detached ? 1 : f * 0.4)
-                .rotation3DEffect(.degrees(Double(f) * (detached ? 34 : 18)), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.6)
+                .rotation3DEffect(.degrees(Double(f) * (detached ? 30 : 14)), axis: (x: 1, y: 0, z: 0),
+                                  anchor: UnitPoint(x: g.contact.x / g.size.width, y: g.contact.y / g.size.height), perspective: 0.6)
                 .shadow(color: .black.opacity(0.7), radius: detached ? 9 : 3 + f * 4, x: 0, y: detached ? 8 : 2 + f * 4)
-                .position(chip)
+                .position(g.center(contactAt: contact))
                 .opacity(eraseDrag > 2 ? 1 : 0.001)
                 .allowsHitTesting(false)
             // Grip: the impression's trailing edge, just below the held point.
@@ -734,10 +763,13 @@ struct FoilMakeOverlay: View {
                 .gesture(DragGesture(minimumDistance: 8)
                     .onChanged { v in
                         guard !sheet.holdingAnchor else { return }
+                        let was = FoilPerforation.crossed(contactY: a.y + eraseDrag, lineY: lineY)
                         eraseDrag = max(v.translation.height, 0)
+                        if FoilPerforation.crossed(contactY: a.y + eraseDrag, lineY: lineY) != was { FoilHaptics.detent() }
                     }
                     .onEnded { _ in
-                        if eraseDrag > travel * 0.85 { sheet.erase(at: a) }
+                        // The same crossing that drew it coming away.
+                        if FoilPerforation.crossed(contactY: a.y + eraseDrag, lineY: lineY) { sheet.erase(at: a) }
                         withAnimation(.snappy) { eraseDrag = 0 }
                     })
                 .accessibilityLabel("Erase \(draft.config.displayLabel)")
@@ -845,6 +877,28 @@ struct FoilAnnulus: Shape {
 
 /// The working face continued down to the keyboard: foil violet with its minute graduations and a
 /// lit fold lip where it leaves the opened section (no detached panel).
+/// The face opened toward the keyboard: from the lip under the held point (or, when the hold is
+/// low, from as high as its three lines need) straight down to the keyboard's top edge. Its lines
+/// sit just above the keys.
+struct FoilKeyboardFaceLayout: Equatable {
+    /// The system keyboard's height on a 6.3-inch iPhone with suggestions (capture stand-in only).
+    static let debugKeyboardHeight: CGFloat = 336
+    /// The height the date, the label and the full recurrence take, with their margins.
+    static let room: CGFloat = 220
+    var anchorY: CGFloat
+    var keyboardTop: CGFloat
+    var safeTop: CGFloat
+
+    var bottom: CGFloat { keyboardTop }
+    /// Where the face starts: the lip just under the held point, raised (never lowered) so the
+    /// lines always fit; never above the clock's header.
+    var top: CGFloat { max(min(anchorY + 34, keyboardTop - Self.room - 8), safeTop + 8) }
+    var height: CGFloat { max(bottom - top, 0) }
+    /// The last line's baseline area ends just above the keys.
+    var textBottom: CGFloat { keyboardTop - 8 }
+    var textTop: CGFloat { textBottom - Self.room }
+}
+
 struct FoilKeyboardFace: View {
     var top: CGFloat
     var bottom: CGFloat

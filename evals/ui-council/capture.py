@@ -231,6 +231,20 @@ def foil_morning_partial():
                            armed={"0": n - 120, "1": n + 60}, observed={"0": n - 110}, evidence={"0": "alerting"}))
 
 
+def foil_two_mornings():
+    """First train ringing now (backup 1 seen); Swimming's earlier chain spent and unfinished (one of two done)."""
+    n = now()
+    st = foil_state(dict(occurrence=n - 300, backupsStart=n - 120, interval=180, count=3, completed=False,
+                         armed={"0": n - 120, "1": n + 60, "2": n + 240}, observed={"0": n - 110}, evidence={"0": "alerting"}))
+    swim = next(c for c in st["configs"] if c["label"] == "Swimming")
+    swim["missions"] = [dict(kind="shake", difficulty="easy"), dict(kind="order", difficulty="easy")]
+    spent = dict(occurrence=n - 5400, backupsStart=n - 5280, interval=120, count=2, completed=False,
+                 armed={"0": n - 5280, "1": n - 5160}, progress=dict(solved=1), origin=n - 5400)
+    spent["held"] = dict(swim)
+    st["unfinished"] = [swim["id"], [spent]]
+    return st
+
+
 def foil_ridge_coverage():
     """First train's next morning planned; the system accepted two of its three backups."""
     n = now()
@@ -271,6 +285,8 @@ FOIL_SCENES = [
     ("foil-edge-nolabels", "Edge-on week with every name hidden: the commute's five lips and Swimming's diagonal", lambda: foil_state(), {"RiseScene": "foil-edge", "RiseHideLabels": True}, [], 2.2, "dark"),
     ("foil-roll-nolabels", "Mid-roll with every name hidden", lambda: foil_state(), {"RiseScene": "foil-roll", "RiseHideLabels": True}, [], 1.8, "dark"),
     ("foil-seal-coverage", "Just sealed: what AlarmKit accepted (the main alarm and 2 of 3 backups), engraved under the sheet", lambda: foil_state(), {"RiseScene": "foil-seal-coverage"}, [], 1.6, "dark"),
+    ("foil-roll-gesture", "The real gesture path: thumb held on the saved 06:43 ridge, second finger rolling from the dated edge (60%)", lambda: foil_state(), {"RiseScene": "foil-roll-gesture", "RiseRoll": 0.6}, [], 2.4, "dark"),
+    ("foil-roll-gesture-nolabels", "The same real gesture, names hidden", lambda: foil_state(), {"RiseScene": "foil-roll-gesture", "RiseRoll": 0.6, "RiseHideLabels": True}, [], 2.4, "dark"),
     ("foil-roll-back", "Rolled to the edge and laid flat again: the intact clock", lambda: foil_state(), {"RiseScene": "foil-roll-back"}, [], 2.6, "dark"),
     ("foil-pin-minutes", "Mid-gesture: off-centre thumb, hour open, three minute detents; the contact stays under the thumb", lambda: foil_state(), {"RiseScene": "foil-pin-minutes"}, [], 1.8, "dark"),
     ("foil-splay", "Coincident folds fanned apart", lambda: foil_state(), {"RiseScene": "foil-splay"}, [], 2.2, "dark"),
@@ -286,6 +302,8 @@ FOIL_SCENES = [
     ("foil-undo-seat", "Undo: the cut patch seating back into its void (60% of the way)", lambda: foil_state(), {"RiseScene": "foil-loose", "RiseSeat": 0.6}, [], 1.8, "dark"),
     ("foil-peel", "Erase: the ridge peeling from its place, its void showing", lambda: foil_state(), {"RiseScene": "foil-peel"}, [], 1.8, "dark"),
     ("foil-label", "Making: typing the label with the keyboard open", lambda: foil_state(), {"RiseScene": "foil-label"}, [], 2.6, "dark"),
+    ("foil-label-high", "Making: typing the label from a high hold, the face carried down to the keyboard", lambda: foil_state(), {"RiseScene": "foil-label-high"}, [], 2.6, "dark"),
+    ("foil-label-low", "Making: typing the label from a low hold the keyboard covers, the face still full height", lambda: foil_state(), {"RiseScene": "foil-label-low"}, [], 2.6, "dark"),
     ("foil-chain", "Inside the contact: mission chain", lambda: foil_state(), {"RiseScene": "foil-chain"}, [], 2.2, "dark"),
     ("foil-sample", "Plate sample demonstrating", lambda: foil_state(), {"RiseScene": "foil-sample"}, [], 2.2, "dark"),
     ("foil-insert", "Inside the contact: an impression carried to its insertion point", lambda: foil_state(), {"RiseScene": "foil-insert"}, [], 2.4, "dark"),
@@ -306,6 +324,8 @@ FOIL_SCENES = [
     ("foil-emergency", "Emergency stop held", foil_ringing, {"RiseScene": "foil-emergency"}, [], 3.5, "dark"),
     ("foil-cold-open", "Cold open at 06:54 after the 06:52 final backup: settled, then straight back to the partly done Photo", foil_cold_open,
      {"RiseScene": "foil-cold-open", "RiseFakeCamera": True}, [], 2.4, "dark"),
+    ("foil-two-mornings", "Two open mornings: Swimming (the second, spent and unfinished) opened, then Week; its crease and the stop strip stay bound to it",
+     foil_two_mornings, {"RiseScene": "foil-two-mornings"}, [], 1.8, "dark"),
     ("foil-morning-partial", "Ringing: backup 1 seen; the system holds one of the two still to come (said in the header)", foil_morning_partial,
      {"RiseScene": "foil-morning-partial"}, [], 1.8, "dark"),
     ("foil-ridge-coverage", "Touched ridge: what the system holds for its next morning (2 of 3 armed)", foil_ridge_coverage,
@@ -326,11 +346,16 @@ FOIL_SCENES = [
                          ("order", "hard", None, None), ("photo", "normal", None, "debug"), ("scan", "normal", None, None),
                          ("none", "normal", None, None)]
 ] + [
+    ("foil-m-scan-qr-raised", "Scan, the raised instant: a QR held in the cut, its observed modules rising from the cut's rim",
+     lambda: foil_mission("scan"), {"RiseScene": "mission", "RiseFakeCamera": True, "RiseHeld": True, "RiseScanSymbol": "qr"}, [], 2.4, "dark"),
+    ("foil-m-scan-bars-raised", "Scan, the raised instant: a linear code held in the cut, its observed bars rising from the cut's rim",
+     lambda: foil_mission("scan"), {"RiseScene": "mission", "RiseFakeCamera": True, "RiseHeld": True, "RiseScanSymbol": "bars"}, [], 2.4, "dark"),
     ("foil-meet", "Finishing: the two surfaces meet (lips touching, the beat)", foil_ringing, {"RiseScene": "finale", "RiseHeld": True}, [], 2.0, "dark"),
     ("foil-meet-closing", "Finishing: the last release, the gap closing (0.15 s after it)", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.15}, [], 2.0, "dark"),
     ("foil-meet-gap", "Mid-morning: one of three layers solved, the opposing faces and the gap still open", lambda: foil_ringing_chain(1), {"RiseScene": "mission", "RiseChainStep": 1}, [], 2.2, "dark"),
     ("foil-meet-contact", "Finishing: the faces in contact (0.9 s after the last release), the centre clear of text", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.9}, [], 2.0, "dark"),
     ("foil-meet-due-soon", "After the beat with another alarm due inside the next minute: that impression framed, with its own radius and skid", foil_ringing_due_soon, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6}, [], 2.0, "dark"),
+    ("foil-meet-handsfree", "A hands-free finish at the instant of contact: the withdrawing layer closes the gap, last night's slip on the lit lip", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.9, "RiseHandsFree": 1}, [], 2.0, "dark"),
     ("foil-meet-after", "After the beat: today's deformation removed, the next impression held", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6}, [], 2.0, "dark"),
 ]
 
@@ -382,7 +407,7 @@ class Device:
 
 
 def base_values(scene_state, extra):
-    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False, "RiseHideLabels": False, "RiseSeat": -1.0, "RiseBeat": -1.0, "RiseRoll": -1.0,
+    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False, "RiseHideLabels": False, "RiseScanSymbol": "", "RiseSeat": -1.0, "RiseHandsFree": -1.0, "RiseBeat": -1.0, "RiseRoll": -1.0,
               **HEALTHY, "rise.state.v1": json.dumps(scene_state).encode()}
     values.update(extra)
     return values

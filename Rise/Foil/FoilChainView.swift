@@ -62,7 +62,25 @@ struct FoilChainView: View {
     static let foldReserve: CGFloat = FoilReturnFold.reserve
     private var plateTop: CGFloat { size.height - sheet.safeBottom - sheet.reservedBottom - 214 }
     private var top: CGFloat { contact.y + (gapTop - contact.y) * opened }
-    private var bottom: CGFloat { contact.y + (gapBottom - contact.y) * opened }
+    private var bottom: CGFloat { contact.y + (restBottom - contact.y) * opened }
+    /// Tonight's face at rest: right under the layers (and the return fold's room). The space the
+    /// layers do not need is shown as the measured distance between the two faces, not a form.
+    private var restBottom: CGFloat {
+        let rest = FoilChainLayout.slabs(count: steps.count, active: activeIndex, top: gapTop, bottom: gapBottom - Self.foldReserve,
+                                         insertion: insertion, looking: looking != nil, activeHeight: activeHeight)
+        return FoilChainLayout.eveningEdge(stackBottom: rest.last?.bottom ?? gapTop + 40, reserve: Self.foldReserve, limit: gapBottom)
+    }
+    /// The stop the turned layer shows (the one under the finger while it is dragged sideways).
+    private var activeStop: Int {
+        guard steps.indices.contains(activeIndex) else { return 1 }
+        let step = steps[activeIndex]
+        if let d = layerDrag, d.index == activeIndex, d.axis == .horizontal { return FoilStop.index(liveStep(step, dx: d.offset.width).difficulty) }
+        return FoilStop.index(step.difficulty)
+    }
+    private var activeHeight: CGFloat? {
+        guard steps.indices.contains(activeIndex) else { return nil }
+        return FoilChainLayout.turnedHeight(steps[activeIndex].kind, stop: activeStop)
+    }
     /// The layer whose opening is looking out (camera or scanner): it takes the room it needs.
     private var looking: Int? { capturing ?? scanning }
     private var activeIndex: Int { min(max(looking ?? active, 0), max(steps.count - 1, 0)) }
@@ -70,7 +88,7 @@ struct FoilChainView: View {
     /// Every layer's frame at rest (fully open), then carried with the opening.
     private var slabs: [FoilChainLayout.Slab] {
         FoilChainLayout.slabs(count: steps.count, active: activeIndex, top: gapTop, bottom: gapBottom - Self.foldReserve,
-                              insertion: insertion, looking: looking != nil)
+                              insertion: insertion, looking: looking != nil, activeHeight: activeHeight)
             .map { FoilChainLayout.opened($0, about: contact.y, by: opened) }
     }
 
@@ -165,6 +183,10 @@ struct FoilChainView: View {
                 .frame(width: size.width - 48, alignment: eveningLeft ? .leading : .trailing)
                 .position(x: size.width / 2, y: bottom + 26)
                 .opacity(textIn ? 1 : 0)
+            // The distance between the two faces: the gap the layers keep, measured on the margin,
+            // with a tick where each layer's edge meets it.
+            FoilGapMeasure(top: top, bottom: bottom, edges: slabs.map(\.bottom), layers: steps.count)
+                .opacity(textIn ? 1 : 0)
             // The contact's whorl, passed through on the way in.
             FoilOldPrint(radius: 18, closing: 0)
                 .frame(width: 60, height: 60)
@@ -180,13 +202,24 @@ struct FoilChainView: View {
         }
     }
 
+    /// The faces' inscriptions, where the crease must not cross them.
+    private var inscriptionRects: [CGRect] {
+        let wakingLeft = creaseX(top) > size.width / 2
+        let eveningLeft = creaseX(bottom) > size.width / 2
+        let w: CGFloat = 250
+        return [CGRect(x: wakingLeft ? 24 : size.width - 24 - w, y: top - 70, width: w, height: 40),
+                CGRect(x: eveningLeft ? 24 : size.width - 24 - w, y: bottom + 16, width: w, height: 22)]
+    }
+
     /// The one crease: from the contact, off-axis, through the waking face, every layer and the
     /// evening face. Drawn as a fold: a lit flank and a shadowed flank.
     private var crease: some View {
         // Just into each face (clear of their inscriptions), and broken where the return fold's
         // caption crosses it so no stroke runs through words.
-        let y0 = top - 18, y1 = bottom + 14
-        let runs = FoilChainLayout.creaseRuns(from: y0, to: y1, avoiding: foldGeometry.caption.insetBy(dx: -8, dy: -6)) { creaseX($0) }
+        // Deep into both faces (the waking face up past its inscription's band, tonight's face down
+        // through its own), broken only where it would cross words.
+        let y0 = top - 84, y1 = bottom + 60
+        let runs = FoilChainLayout.creaseRuns(from: y0, to: y1, avoidingAll: [foldGeometry.caption.insetBy(dx: -8, dy: -6)] + inscriptionRects) { creaseX($0) }
         return ZStack {
             Path { p in
                 for r in runs {
@@ -194,14 +227,14 @@ struct FoilChainView: View {
                     p.addLine(to: CGPoint(x: creaseX(r.upperBound) + 1.2, y: r.upperBound + 1))
                 }
             }
-            .stroke(Color.black.opacity(0.75), style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+            .stroke(Color.black.opacity(0.85), style: StrokeStyle(lineWidth: 3, lineCap: .round))
             Path { p in
                 for r in runs {
                     p.move(to: CGPoint(x: creaseX(r.lowerBound), y: r.lowerBound))
                     p.addLine(to: CGPoint(x: creaseX(r.upperBound), y: r.upperBound))
                 }
             }
-            .stroke(FoilInk.bone.opacity(0.42), style: StrokeStyle(lineWidth: 0.9, lineCap: .round))
+            .stroke(FoilInk.bone.opacity(0.55), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
         }
         .opacity(Double(min(opened * 1.6, 1)))
         .allowsHitTesting(false)
@@ -213,7 +246,8 @@ struct FoilChainView: View {
     /// Where a carried tool would go, and how far later layers make way for it.
     private var insertion: Int? {
         guard dragKind != nil, dragPoint.y < plateTop - 4, steps.count < AlarmConfig.maxMissions else { return nil }
-        let rest = FoilChainLayout.slabs(count: steps.count, active: activeIndex, top: gapTop, bottom: gapBottom - Self.foldReserve)
+        let rest = FoilChainLayout.slabs(count: steps.count, active: activeIndex, top: gapTop, bottom: gapBottom - Self.foldReserve,
+                                         activeHeight: activeHeight)
         return FoilChainLayout.insertion(at: dragPoint.y, slabs: rest, top: gapTop)
     }
 
@@ -249,6 +283,8 @@ struct FoilChainView: View {
                     .gesture(layerGesture(i))
                     .animation(.spring(response: 0.35, dampingFraction: 0.82), value: insertion)
                     .animation(.spring(response: 0.42, dampingFraction: 0.84), value: activeIndex)
+                    // Each stop pushes the turned layer's lower edge deeper, with a click of travel.
+                    .animation(.spring(response: 0.28, dampingFraction: 0.62), value: activeStop)
                 }
             }
         }
@@ -286,9 +322,14 @@ struct FoilChainView: View {
                 FoilRecess(kind: step.kind)
                     .stroke(FoilInk.bone.opacity(0.55), lineWidth: 1)
                     .frame(width: 26, height: 14)
+                // The closed lip is engraved with its mission and stop.
+                Text(FoilSpec.name(step.kind)).font(.foil(13, .medium)).engraved(FoilInk.bone)
+                Text(FoilStop.title(step.difficulty)).font(.foil(10.5)).engraved(FoilInk.boneDim)
             }
+            .lineLimit(1)
+            .frame(width: size.width - 70 - inset * 2, alignment: .leading)
             .opacity(textIn ? 1 : 0)
-            .position(x: 54 + inset, y: mid)
+            .position(x: size.width / 2 + 8, y: mid)
         }
         .frame(width: size.width, height: h, alignment: .topLeading)
         .contentShape(.rect)
@@ -444,7 +485,7 @@ struct FoilChainView: View {
                         .onChange(of: phraseFocused) { _, f in if !f { commitPhrase(index) } }
                 } else {
                     VStack(spacing: 1) {
-                        FoilSample(step: step, live: false).frame(height: 22)
+                        FoilSample(step: step, live: false).frame(maxHeight: .infinity)
                         Text("touch to rewrite").font(.foil(8.5)).engraved(FoilInk.boneFaint)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -458,7 +499,8 @@ struct FoilChainView: View {
             case .walk:
                 // Stretch the step count to set an exact target; the opening shows every step.
                 VStack(spacing: 1) {
-                    FoilSample(step: step, live: false).frame(height: 24)
+                    // The treads span the whole opening.
+                    FoilSample(step: step, live: false).frame(maxHeight: .infinity)
                     Text("⟷ stretch · 4 pt a step").font(.foil(8.5)).engraved(FoilInk.boneFaint)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -599,7 +641,7 @@ struct FoilChainView: View {
                     guard f.indices.contains(i) else { return }
                     let y = f[i].top + f[i].height / 2 + v.translation.height
                     // Lifted clear of the gap (through either face): removed.
-                    if y > gapBottom + 10 || y < gapTop - 10 { remove(i); return }
+                    if y > restBottom + 10 || y < gapTop - 10 { remove(i); return }
                     move(i, to: FoilChainLayout.index(at: y, slabs: f))
                 }
             }
@@ -750,7 +792,8 @@ struct FoilChainView: View {
                 .accessibilityAction { insert(kind, at: steps.count) }
             }
         }
-        .contentShape(Rectangle())
+        // Only the plate itself takes the sweep; the gap above keeps its own touches.
+        .contentShape(FoilPlateArea(plateTop: plateTop))
         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named("contact"))
             .onChanged { v in
                 guard v.startLocation.y > plateTop else { return }
@@ -816,12 +859,53 @@ enum FoilChainLayout {
         var bottom: CGFloat { top + height }
     }
 
-    static func slabs(count n: Int, active: Int, top: CGFloat, bottom: CGFloat, insertion: Int? = nil, looking: Bool = false) -> [Slab] {
+    /// The working content each turned layer actually needs in its opening: the equation, the
+    /// phrase, the treads, the tiles… at a size that spans the opening, and no more.
+    static func openingHeight(_ kind: MissionKind) -> CGFloat {
+        switch kind {
+        case .math: return 50
+        case .typing: return 46
+        case .walk: return 58
+        case .shake, .none: return 42
+        case .memory, .order: return 54
+        case .photo: return 112
+        case .scan: return 92
+        }
+    }
+
+    /// How much deeper each stop pushes the turned layer's lower edge into the gap.
+    static let stopStep: CGFloat = 12
+    static func stopDepth(_ stop: Int) -> CGFloat { CGFloat(min(max(stop, 0), 2)) * stopStep }
+
+    /// The turned layer sized to its working content: its heading, the opening, its stops, and
+    /// the depth its chosen stop pushes it.
+    static func turnedHeight(_ kind: MissionKind, stop: Int) -> CGFloat {
+        22 + 6 + openingHeight(kind) + 6 + 30 + 18 + stopDepth(stop)
+    }
+
+    /// Where tonight's face comes to rest: right under the stack and the return fold's reserve,
+    /// never past the room there is.
+    static func eveningEdge(stackBottom: CGFloat, reserve: CGFloat, limit: CGFloat) -> CGFloat {
+        min(stackBottom + reserve + 10, limit)
+    }
+
+    /// The tooling plate takes touches only on itself (everything above it stays the gap's).
+    static func plateHit(_ p: CGPoint, plateTop: CGFloat, size: CGSize) -> Bool {
+        p.y >= plateTop && p.y <= size.height && p.x >= 0 && p.x <= size.width
+    }
+
+    static func slabs(count n: Int, active: Int, top: CGFloat, bottom: CGFloat, insertion: Int? = nil, looking: Bool = false,
+                      activeHeight: CGFloat? = nil) -> [Slab] {
         guard n > 0 else { return [] }
         let a = min(max(active, 0), n - 1)
         let avail = bottom - top - (insertion != nil ? room : 0)
         let rest = avail - CGFloat(n - 1) * (lip - overlap)
-        let h = looking ? max(rest, minLooking) : min(max(rest, minActive), maxActive)
+        let h: CGFloat = {
+            if looking { return max(rest, minLooking) }
+            // Sized to its content when that is known; it never takes more than the room there is.
+            if let activeHeight { return min(activeHeight, max(rest, lip)) }
+            return min(max(rest, minActive), maxActive)
+        }()
         var out: [Slab] = []
         var y = top + (insertion == 0 ? room : 0)
         for i in 0..<n {
@@ -851,6 +935,14 @@ enum FoilChainLayout {
     }
 
     /// The crease's visible stretches from `y0` to `y1`, broken where it would cross `avoid`.
+    static func creaseRuns(from y0: CGFloat, to y1: CGFloat, avoidingAll avoid: [CGRect], x: (CGFloat) -> CGFloat) -> [ClosedRange<CGFloat>] {
+        var runs = [y0...y1]
+        for r in avoid {
+            runs = runs.flatMap { creaseRuns(from: $0.lowerBound, to: $0.upperBound, avoiding: r, x: x) }
+        }
+        return runs
+    }
+
     static func creaseRuns(from y0: CGFloat, to y1: CGFloat, avoiding avoid: CGRect, x: (CGFloat) -> CGFloat) -> [ClosedRange<CGFloat>] {
         let lo = max(avoid.minY, y0), hi = min(avoid.maxY, y1)
         guard lo < hi else { return [y0...y1] }
@@ -1179,7 +1271,9 @@ struct FoilSample: View {
             let q = ["3 + 4 =", "18 + 7 =", "6 × 4 − 9 ="][FoilStop.index(d)]
             let a = ["7", "25", "15"][FoilStop.index(d)]
             let n = Int(t * 2) % 3
-            g.draw(Text(n == 0 ? q : "\(q) \(a.prefix(n))").font(.foilMono(12)).foregroundStyle(c), at: CGPoint(x: s.width / 2, y: s.height / 2))
+            // The equation spans the opening.
+            let size = min(max(s.height * 0.5, 12), 26)
+            g.draw(Text(n == 0 ? q : "\(q) \(a.prefix(n))").font(.foilMono(size)).foregroundStyle(c), at: CGPoint(x: s.width / 2, y: s.height / 2))
         case .shake:
             // One tooth per cycle: as many teeth as cycles asked for.
             let n = FoilSpec.shakeCycles(d)
@@ -1206,15 +1300,17 @@ struct FoilSample: View {
             let phrase = FoilSpec.phrase(step)
             let n = Int(t * 6) % (phrase.count + 4)
             let shown = String(phrase.prefix(n))
-            g.draw(Text(shown.isEmpty ? "“\(phrase)”" : shown).font(.foil(10.5)).foregroundStyle(c), at: CGPoint(x: s.width / 2, y: s.height / 2))
+            g.draw(Text(shown.isEmpty ? "“\(phrase)”" : shown).font(.foil(min(max(s.height * 0.42, 10.5), 17))).foregroundStyle(c), at: CGPoint(x: s.width / 2, y: s.height / 2))
         case .walk:
             // Every step as a tread; flattened ones are walked.
             let n = FoilSpec.walkSteps(step)
-            let flat = Int(t * 8) % (n + 1)
+            // At rest a few are walked so the rest stand as treads; demonstrating, they flatten in turn.
+            let flat = t == 1.3 ? n / 4 : Int(t * 8) % (n + 1)
             let pitch = (s.width - 12) / CGFloat(n)
             for i in 0..<n {
                 let x = 6 + CGFloat(i) * pitch
-                let h: CGFloat = i < flat ? 3 : s.height * 0.5
+                // The treads span the opening's height.
+                let h: CGFloat = i < flat ? 3 : s.height * 0.62
                 g.fill(Path(CGRect(x: x, y: s.height * 0.75 - h, width: max(pitch * 0.55, 0.6), height: h)), with: .color(c.opacity(i < flat ? 0.3 : 0.8)))
             }
             g.draw(Text("\(n)").font(.foilMono(8)).foregroundStyle(c.opacity(0.8)), at: CGPoint(x: s.width - 10, y: s.height - 4))
@@ -1250,5 +1346,42 @@ enum FoilBackupStrip {
         let lo = min(a, b), hi = max(a, b)
         guard hi - lo > width else { return (lo + hi) / 2 }
         return min(max(end, lo + width / 2), hi - width / 2)
+    }
+}
+
+/// The tooling plate's touch area: the plate and nothing above it.
+struct FoilPlateArea: Shape {
+    let plateTop: CGFloat
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: max(plateTop, rect.minY), width: rect.width, height: max(rect.maxY - plateTop, 0)))
+    }
+}
+
+/// The measured distance between the waking face and tonight's face: a fine dimension line on the
+/// margin, closed at both faces, ticked where each layer's edge meets it.
+private struct FoilGapMeasure: View {
+    let top: CGFloat
+    let bottom: CGFloat
+    let edges: [CGFloat]
+    let layers: Int
+
+    var body: some View {
+        let x: CGFloat = 6
+        ZStack(alignment: .topLeading) {
+            Path { p in
+                p.move(to: CGPoint(x: x, y: top + 2)); p.addLine(to: CGPoint(x: x, y: bottom - 2))
+                for y in [top + 2, bottom - 2] { p.move(to: CGPoint(x: x - 4, y: y)); p.addLine(to: CGPoint(x: x + 4, y: y)) }
+                for y in edges.dropLast() where y > top && y < bottom { p.move(to: CGPoint(x: x, y: y)); p.addLine(to: CGPoint(x: x + 3, y: y)) }
+            }
+            .stroke(FoilInk.bone.opacity(0.4), lineWidth: 0.7)
+            Text(layers == 0 ? "the faces touch" : "\(layers) layer\(layers == 1 ? "" : "s") deep")
+                .font(.foil(9)).engraved(FoilInk.boneFaint)
+                .fixedSize()
+                .rotationEffect(.degrees(-90))
+                .position(x: x, y: bottom - 46)
+                .offset(x: 0)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

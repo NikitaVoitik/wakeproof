@@ -192,11 +192,12 @@ final class FoilModelTests: XCTestCase {
         state.recordCheck(configID: id, .missed, checkAt: check, at: check.addingTimeInterval(600))
         let marks = state.history.last!.marks!
         // The restart's end is recorded when the restarted chain actually finishes, never inferred.
-        XCTAssertEqual(marks.map(\.kind), [.backup, .checkRang, .checkMissed])
+        // An elapsed check proves the miss, not that its alarm was delivered (review round 4, #11).
+        XCTAssertEqual(marks.map(\.kind), [.backup, .checkMissed])
         XCTAssertEqual(state.history.last?.check, .missed)
         // The plain call (older callers) still only sets the result.
         state.recordCheck(configID: id, .passed)
-        XCTAssertEqual(state.history.last?.marks?.count, 3)
+        XCTAssertEqual(state.history.last?.marks?.count, 2)
         XCTAssertEqual(FoilText.history(state.history.last!).contains("2 backups") || FoilText.history(state.history.last!).contains("1 backup"), true)
     }
 

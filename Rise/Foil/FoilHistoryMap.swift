@@ -40,9 +40,18 @@ struct FoilHistoryMap: Equatable {
         var ordinal: Int
         /// The appointment.
         var at: TimeInterval
-        /// Rise saw it ring (otherwise: armed, delivery unknown).
+        /// Rise has evidence it rang (otherwise: armed, delivery unknown).
         var known: Bool
         var observedAt: Date?
+        var evidence: RingEvidence? = nil
+        /// Delivery at the appointment is known (seen alerting within a minute of it): a solid hole
+        /// at `at`. Otherwise a rung backup is an outline at its appointment with a solid mark where
+        /// the evidence was observed (`actionAt`).
+        var delivered: Bool = false
+        var actionAt: TimeInterval? = nil
+
+        /// How close to its appointment an alert must be seen for its delivery time to count as known.
+        static let deliveryWindow: TimeInterval = 60
     }
 
     struct Check: Equatable {
@@ -98,8 +107,20 @@ struct FoilHistoryMap: Equatable {
             }
             segments.append(Segment(attempt: a, from: from, to: max(to, from), finished: finished))
             for m in mine where m.kind == .backup || m.kind == .armed {
-                holes.append(Hole(attempt: a, ordinal: m.ordinal ?? (holes.filter { $0.attempt == a }.count + 1),
-                                  at: off(m.at), known: m.kind == .backup, observedAt: m.observedAt))
+                var h = Hole(attempt: a, ordinal: m.ordinal ?? (holes.filter { $0.attempt == a }.count + 1),
+                             at: off(m.at), known: m.kind == .backup, observedAt: m.observedAt, evidence: m.evidence)
+                if h.known {
+                    let seen = m.observedAt.map { $0.timeIntervalSince(m.at) }
+                    if let seen, m.evidence == .alerting, seen >= -1, seen <= Hole.deliveryWindow {
+                        h.delivered = true
+                    } else if let o = m.observedAt {
+                        h.actionAt = off(o)
+                    } else {
+                        // Older records kept no observation time: the ring is known, its time is not.
+                        h.actionAt = nil
+                    }
+                }
+                holes.append(h)
             }
             if let passed = mine.last(where: { $0.kind == .checkPassed }) {
                 checks.append(Check(attempt: a, rang: mine.last { $0.kind == .checkRang }.map { off($0.at) },

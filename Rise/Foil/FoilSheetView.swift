@@ -125,7 +125,6 @@ private struct FoilSheetBody: View {
 struct FoilFaceOverlay: View {
     @Bindable var sheet: FoilSheet
     @Environment(AlarmStore.self) private var store
-    @State private var remindersOn = SigningExpiry.remindersOn
     /// Undo: how far the loose patch has travelled back into its void (0 loose … 1 seated).
     @State private var seat: CGFloat = DebugScene.double("RiseSeat").map { CGFloat($0) } ?? 0
 
@@ -136,6 +135,7 @@ struct FoilFaceOverlay: View {
             dateLine
             accessLine
             signingLine
+                .onChange(of: sheet.header) { _, _ in sheet.stage.redraw() }
             if let featured = sheet.featured, !DebugScene.hideLabels {
                 Text(FoilText.dayAndLabel(featured.date, label: featured.config.label, now: sheet.now) + (featured.config.enabled ? "" : " · off"))
                     .font(.foil(19, .regular))
@@ -172,7 +172,7 @@ struct FoilFaceOverlay: View {
                 // edge's scrub jumps to the page holding its day, and this turns to the next one.
                 let shown = pages[sheet.currentPage]
                 Button { sheet.turnPage() } label: {
-                    Text("Pressed: \(dayRange(shown)) · page \(sheet.currentPage + 1) of \(pages.count) · next")
+                    Text("Pressed: \(dayRange(FoilSheet.days(shown))) · page \(sheet.currentPage + 1) of \(pages.count) · next")
                         .font(.foil(10.5, .semibold)).engraved(FoilInk.amber)
                         .fixedSize().frame(minHeight: 44)
                 }
@@ -226,7 +226,7 @@ struct FoilFaceOverlay: View {
             }
             .buttonStyle(.plain)
             .disabled(sheet.access != .denied)
-            .position(x: sheet.size.width / 2, y: sheet.safeTop + 28)
+            .position(x: sheet.size.width / 2, y: sheet.header.accessY ?? sheet.safeTop + 28)
         }
     }
 
@@ -235,9 +235,12 @@ struct FoilFaceOverlay: View {
     /// person taps to be reminded.
     @ViewBuilder
     private var signingLine: some View {
-        if let expiry = SigningExpiry.expirationDate, !remindersOn, !store.configs.isEmpty, sheet.mode == .face {
+        if let expiry = SigningExpiry.expirationDate, let y = sheet.header.signingY {
             Button {
-                Task { remindersOn = await SigningExpiry.enableReminders() }
+                Task {
+                    sheet.remindersOn = await SigningExpiry.enableReminders()
+                    sheet.stage.redraw()
+                }
             } label: {
                 Text("Ends \(expiry.formatted(.dateTime.weekday(.abbreviated).day())) · remind me")
                     .font(.foil(10, .semibold)).engraved(FoilInk.amber.opacity(0.85))
@@ -247,7 +250,7 @@ struct FoilFaceOverlay: View {
             // Its own measured line under the date line (and under the ringing notice when that is
             // shown), left-aligned with it: it never shares a line with "turn over for history".
             .frame(width: sheet.size.width - 32, alignment: .leading)
-            .position(x: sheet.size.width / 2, y: sheet.safeTop + (sheet.access == .denied || sheet.access == .unavailable ? 54 : 30))
+            .position(x: sheet.size.width / 2, y: y)
             .accessibilityHint("Asks to send a notification two days and one day before Rise needs reinstalling.")
         }
     }
@@ -264,7 +267,7 @@ struct FoilFaceOverlay: View {
         }
         .engraved(FoilInk.boneFaint)
         .fixedSize()
-        .position(x: 16 + 150, y: sheet.safeTop + 6)
+        .position(x: 16 + 150, y: sheet.header.dateY)
         .frame(width: 330, alignment: .leading)
         .allowsHitTesting(false)
         .accessibilityElement(children: .combine)
@@ -302,7 +305,7 @@ struct FoilFaceOverlay: View {
             let twins = sheet.coincident(c)
             let twinIndex = CGFloat(twins.firstIndex { $0.id == c.id } ?? 0)
             let root = sheet.dentPoint(c)
-            let off = splay[c.id] ?? 0
+            let off = sheet.focusDay.flatMap { splay[FoilOccurrence(id: c.id, day: $0)] } ?? 0
             let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
             let rootScreen = sheet.stage.screen(root, z: -14)
             let lip = sheet.lipScreen(c)
@@ -356,7 +359,7 @@ struct FoilFaceOverlay: View {
         let bounds = labelBounds
         var wanted: [(UUID, CGPoint)] = []
         for c in store.configs where showAll || !c.enabled {
-            let off = splay[c.id] ?? 0
+            let off = sheet.focusDay.flatMap { splay[FoilOccurrence(id: c.id, day: $0)] } ?? 0
             let root = sheet.dentPoint(c)
             let apex = sheet.stage.screen(CGPoint(x: root.x + off, y: root.y), z: sheet.labelDepth(c))
             let twins = sheet.coincident(c)
@@ -396,7 +399,8 @@ struct FoilFaceOverlay: View {
     }
 
     private func readout(_ c: AlarmConfig) -> some View {
-        let p = sheet.stage.screen(sheet.dentPoint(c))
+        // Led to the deformed tip actually touched (its own date, splayed), not the alarm in general.
+        let p = sheet.touchedTip(c)
         // On the clear face beside the impression (the side away from the nearer screen edge),
         // level with it, and inside the free band between the big time and the near edge.
         let half: CGFloat = 112, tall: CGFloat = 44
@@ -616,11 +620,12 @@ struct FoilFaceOverlay: View {
     /// they register with the sheet's) and only then is the alarm restored; a neighbour sharing the
     /// root was never cut and stays as it is.
     private func looseImpression(_ c: AlarmConfig) -> some View {
-        let g = FoilPatchGeometry.of(c, layout: sheet.layout)
+        let g = FoilPatchGeometry.of(c, layout: sheet.layout, now: sheet.now, text: sheet.looseText)
         let at = sheet.looseAt ?? CGPoint(x: sheet.size.width / 2, y: sheet.nearEdge.minY - 120)
-        let void = CGPoint(x: at.x + g.size.width / 2 - g.contact.x, y: at.y)
-        let loosePos = CGPoint(x: min(max(void.x + 18, g.size.width / 2 + 8), sheet.size.width - g.size.width / 2 - 8),
-                               y: min(void.y + 64, sheet.nearEdge.minY - 30))
+        let void = g.center(contactAt: at)
+        // Loose: slid a little down and aside, kept on the glass.
+        let loosePos = CGPoint(x: min(max(void.x + 18, g.size.width / 2 + 4), max(sheet.size.width - g.size.width / 2 - 4, g.size.width / 2 + 4)),
+                               y: min(void.y + 64, sheet.nearEdge.minY - g.size.height / 2 - 20))
         let k = seat
         let piece = CGPoint(x: loosePos.x + (void.x - loosePos.x) * k, y: loosePos.y + (void.y - loosePos.y) * k)
         return ZStack(alignment: .topLeading) {
@@ -645,6 +650,9 @@ struct FoilFaceOverlay: View {
                         .shadow(color: .black.opacity(0.7 * (1 - k)), radius: 6, x: 0, y: 5)
                     Text("loose · press it back").font(.foil(10)).engraved(FoilInk.boneDim).opacity(1 - k)
                 }
+                // Only the impression itself is the grip: whatever shares its minute stays selectable
+                // around and under the lettering.
+                .contentShape(Path(ellipseIn: CGRect(x: g.contact.x - 40, y: g.contact.y - 40, width: 80, height: 80)))
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(-5 * (1 - k)))

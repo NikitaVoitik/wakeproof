@@ -25,6 +25,8 @@ enum DebugScene {
     static let held = defaults.bool(forKey: "RiseHeld")
     /// Hide every alarm name and time inscription (the roll must read without them).
     static let hideLabels = defaults.bool(forKey: "RiseHideLabels")
+    /// Which stand-in code a held Scan shows: "qr" or "bars".
+    static let scanSymbol: String? = defaults.string(forKey: "RiseScanSymbol").flatMap { $0.isEmpty ? nil : $0 }
     #else
     static let name: String? = nil
     static let fakeAuthorized = false
@@ -36,6 +38,7 @@ enum DebugScene {
     static let chainStep = 0
     static let held = false
     static let hideLabels = false
+    static let scanSymbol: String? = nil
     #endif
 
     static var active: Bool { name != nil }

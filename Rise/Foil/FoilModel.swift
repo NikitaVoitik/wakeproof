@@ -400,7 +400,7 @@ enum FoilText {
     /// Rise knows: "rang" names the latest backup Rise actually saw ring (by its ordinal in the
     /// chain as placed), "next" is the next appointment the system actually holds, and a chain
     /// the system holds none or only part of says so.
-    static func morning(label: String, session: WakeSession?, now: Date) -> String {
+    static func morning(label: String, session: WakeSession?, now: Date, withLimit: Bool = true) -> String {
         guard let session else { return label }
         var parts = [label]
         if session.phase == .check {
@@ -413,7 +413,7 @@ enum FoilText {
             }
         }
         if let next = session.nextArmed(after: now) { parts.append("next \(time(next))") }
-        if let warning = armedLimit(session, now: now) { parts.append(warning) }
+        if withLimit, let warning = armedLimit(session, now: now) { parts.append(warning) }
         return parts.joined(separator: " · ")
     }
 
@@ -426,7 +426,7 @@ enum FoilText {
             if planned == 0 { return nil }
             return "no backups armed · open Rise to arm them"
         case .partial(let armed, let of):
-            return "\(armed) of \(of) still armed · open Rise to arm the rest"
+            return "\(armed) of \(of) backups still armed · open Rise to arm the rest"
         case .rolling(let through):
             return "armed through \(time(through)) · Rise arms more while open"
         }

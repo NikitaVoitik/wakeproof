@@ -65,10 +65,11 @@ constant int kMaxDents = 256;
 // Anisotropic distance (in radii) from a dent, stretched along its skid.
 // `xs` < 1 while the week is opened: each contact creases across the sheet, so the pleats it
 // gathers are pinched at its minute all along the hinge.
-static float dentR2(float2 xy, constant FoilDent &d, float xs) {
+static float dentR2(float2 xy, constant FoilDent &d, float xs, float ys) {
     float2 c = d.pos + float2(d.splay, 0);
     float2 v = xy - c;
     v.x *= xs;
+    v.y *= ys;
     float sk = length(d.skid);
     float2 dir = sk > 0.5 ? d.skid / sk : float2(1, 0);
     float along = dot(v, dir) - sk * 0.35;
@@ -86,17 +87,20 @@ static float faceDepth(float2 xy, float day, float z, float xs, constant FoilUni
     for (int i = 0; i < n; i++) {
         constant FoilDent &d = dents[i];
         bool applies = ((d.dayMask >> uint(di)) & 1u) != 0u;
-        // Today's face keeps each impression round (it is the face read face-on); the deeper days crease.
-        float r2 = dentR2(xy, d, di == 0 ? 1.0 : xs);
+        // Today's face keeps each impression round face-on; as the week opens it is compressed into
+        // a narrow shadow across the contact's minute (the deeper days crease along the hinge).
+        float e = (1.0 - xs) / 0.75;
+        float r2 = dentR2(xy, d, di == 0 ? 1.0 : xs, di == 0 ? 1.0 + 2.6 * e : 1.0);
         if (applies) {
             // Deeper pleats are gathered through a wider cone: a long diagonal toward the glass.
             float spread = 1.0 + day / 1.6;
             float w = exp(-r2 / (2.0 * spread * spread)) * d.pull;
-            float tip = -d.depth * (1.0 - 0.55 * d.shim) - float(di) * 0.6;
+            // Compressed, today's impression is a shallow crease rather than a bore.
+            float tip = -d.depth * (1.0 - 0.55 * d.shim) * (di == 0 ? 1.0 - 0.35 * e : 1.0) - float(di) * 0.6;
             out = mix(out, tip, w);
         } else if (di == 0) {
             // The front face carries every dent's impression, even for other days.
-            out += -d.depth * 0.45 * exp(-r2 * 0.5) * (1.0 - 0.55 * d.shim);
+            out += -d.depth * 0.45 * exp(-r2 * 0.5) * (1.0 - 0.55 * d.shim) * (1.0 - 0.35 * e);
         }
     }
     return out;
@@ -141,6 +145,20 @@ static Deformed deformSheet(float4 rest, float day, constant FoilUniforms &u, co
     float e = u.roll.z;
     float xs = squash(u);
     float zFace = faceDepth(xy, day, faceZ * F, xs, u, dents);
+    if (e > 0.0) {
+        // Opened, the days keep their order, like leaves of one stack: a gathered deeper day lifts the
+        // undented days in front of it rather than passing through them, and none passes today's
+        // face. So converging lips meet at the tip in order, and a diagonal rides over, not through.
+        int di = int(day + 0.5);
+        float sep = 0.3 + 0.02 * u.gap * F;
+        float zs[7];
+        for (int k = 0; k < 7; k++) {
+            zs[k] = k == di ? zFace : faceDepth(xy, float(k), -float(k) * u.gap * F, xs, u, dents);
+        }
+        for (int k = 5; k >= 1; k--) zs[k] = max(zs[k], zs[k + 1] + sep);
+        for (int k = 1; k < 7; k++) zs[k] = min(zs[k], zs[k - 1] - sep);
+        zFace = mix(zFace, zs[min(di, 6)], min(e * 4.0, 1.0));
+    }
     float zRest = e > 0.0 || u.fan != 1.0 ? faceDepth(xy, day, faceZ, 1.0, u, dents) : zFace;
     bool face = rest.w > 0.5;
     // The night return rides close behind its own day while the week is opened: one lip per day.
@@ -279,6 +297,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     float hi = 0;
     float shim = 0;
     float xs = in.day < 0.5 ? 1.0 : squash(u);
+    float ysF = in.day < 0.5 ? 1.0 + 2.6 * u.roll.z : 1.0;   // today's impression compressed as the week opens
     if (in.face > 0.5) {
         // Analytic normal from the height field: smooth at any magnification.
         float e = 0.75 / max(u.zoom, 0.2);
@@ -298,7 +317,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
             constant FoilDent &d = dents[i];
             bool applies = ((d.dayMask >> uint(di)) & 1u) != 0u || di == 0;
             if (!applies) continue;
-            float r2 = dentR2(in.sheet, d, xs);
+            float r2 = dentR2(in.sheet, d, xs, ysF);
             float w = exp(-r2 / 4.5);
             dentField = max(dentField, exp(-r2 * 0.5) * abs(d.depth) / 10.0);
             hi = max(hi, d.highlight * exp(-r2 / 3.0));
@@ -340,7 +359,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         for (int i = 0; i < nd; i++) {
             constant FoilDent &d = dents[i];
             if (((d.dayMask >> uint(di)) & 1u) == 0u || d.pull < 0.01) continue;
-            float r2 = dentR2(in.sheet, d, xs);
+            float r2 = dentR2(in.sheet, d, xs, ysF);
             float spread = 1.0 + float(di) * 0.65;
             float ring = exp(-r2 / (2.0 * spread * spread)) - exp(-r2 / (0.7 * spread * spread));
             contact = max(contact, max(ring, 0.0) * d.pull * (di > 0 || in.face < 0.5 ? 1.0 : 0.5));
@@ -438,7 +457,7 @@ fragment SheetPick foilSheetID(SheetOut in [[stage_in]],
         constant FoilDent &d = dents[i];
         bool applies = ((d.dayMask >> uint(di)) & 1u) != 0u || di == 0;
         if (!applies || d.ident == 0u) continue;
-        float w = exp(-dentR2(in.sheet, d, squash(u)) / 3.2);
+        float w = exp(-dentR2(in.sheet, d, in.day < 0.5 ? 1.0 : squash(u), in.day < 0.5 ? 1.0 + 2.6 * u.roll.z : 1.0) / 3.2);
         if (w > bestW) { bestW = w; best = d.ident; }
     }
     out.ident = best;

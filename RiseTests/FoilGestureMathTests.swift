@@ -79,8 +79,12 @@ final class FoilGestureMathTests: XCTestCase {
             XCTAssertEqual(p.x, thumb.x, accuracy: 0.01, "t \(t)")
             XCTAssertEqual(p.y, thumb.y, accuracy: 0.01, "t \(t)")
             // Its depth is the one drawn now, not a linear extrapolation of the first reading.
-            XCTAssertEqual(now.z, FoilDeform.faceDepth(SIMD2(140, 400), day: 2, z: -128 * FoilDeform.localFan(SIMD2(140, 400), pose: pose),
-                                                        xs: FoilDeform.squash(pose), dents: dents), accuracy: 1e-9)
+            XCTAssertEqual(now.z, FoilDeform.orderedFaceDepth(SIMD2(140, 400), day: 2, pose: pose, dents: dents), accuracy: 1e-9)
+            // Opened, the gathered face never passes through the day in front of it.
+            if pose.roll >= 0.25 {
+                let ahead = FoilDeform.orderedFaceDepth(SIMD2(140, 400), day: 1, pose: pose, dents: dents)
+                XCTAssertLessThan(now.z, ahead + 1e-9)
+            }
         }
     }
 
@@ -145,13 +149,22 @@ final class FoilGestureMathTests: XCTestCase {
         }
     }
 
-    func testSundaysSingleDiagonalCrossesTheCommuteFan() {
+    func testSundaysSingleDiagonalCrossesTheCommuteFanWithoutPassingThroughIt() {
         let w = week()
-        // At 06:43 Sunday lies behind Friday's lip (further from the reader); at 09:10 it has come forward past it.
-        let sunAt643 = lip(3, y: w.y643).x, friAt643 = lip(1, y: w.y643).x
-        let sunAt910 = lip(3, y: w.y910).x, friAt910 = lip(1, y: w.y910).x
-        XCTAssertLessThan(sunAt643, friAt643)
-        XCTAssertGreaterThan(sunAt910, friAt910)
+        // Sunday's own contact at 09:10 draws its leaf forward in one long diagonal toward the reader…
+        let sunAt910 = lip(3, y: w.y910).x, sunBelow = lip(3, y: w.y910 + 300).x
+        XCTAssertGreaterThan(sunAt910 - sunBelow, 20, "the diagonal comes toward the reader at 09:10")
+        // …and it is continuous: no jump anywhere along it.
+        var last = lip(3, y: w.y643 - 200).x
+        for k in 1...60 {
+            let x = lip(3, y: w.y643 - 200 + Double(k) * 10).x
+            XCTAssertLessThan(abs(x - last), 12, "uninterrupted at \(k)")
+            last = x
+        }
+        // The leaves keep their order: Friday (in front) never passes behind Sunday; it is lifted with it.
+        for y in stride(from: w.y643 - 200, through: w.y910 + 200, by: 20) {
+            XCTAssertGreaterThanOrEqual(lip(1, y: y).x + 0.01, lip(3, y: y).x, "y \(y)")
+        }
     }
 
     func testTheContactStaysUnderTheThumbThroughHourSweepAndMinuteDetents() {
