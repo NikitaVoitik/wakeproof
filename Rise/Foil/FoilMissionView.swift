@@ -557,6 +557,7 @@ struct FoilMissionView: View {
             r.deadlineArmed = r.deadlineAt == nil ? nil : debugArmed
         }
         if let debugProblem { r.armingProblem = debugProblem }
+        if DebugScene.demoArmed { r.armingProblem = nil }
         return r
     }
 

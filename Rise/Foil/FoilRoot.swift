@@ -23,6 +23,9 @@ struct FoilRoot: View {
         FoilSheetView()
             // Hidden tuning panel: three fingers held anywhere (FoilTuning).
             .background(FoilTuningTrigger().allowsHitTesting(false))
+            #if DEBUG
+            .background(FoilDemoTouches().allowsHitTesting(false))
+            #endif
             .fullScreenCover(item: $store.pendingMission) { pending in
                 FoilMissionView(pending: pending)
             }

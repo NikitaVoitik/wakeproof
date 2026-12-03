@@ -6,7 +6,8 @@ import UserNotifications
 /// so a lapsed signature never silently costs you an alarm.
 enum SigningExpiry {
     static let expirationDate: Date? = {
-        if let hours = DebugScene.fakeExpiryHours { return Date().addingTimeInterval(hours * 3600) }
+        // A negative debug value means no expiry at all (demo films; release builds never set one).
+        if let hours = DebugScene.fakeExpiryHours { return hours < 0 ? nil : Date().addingTimeInterval(hours * 3600) }
         guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
               let data = try? Data(contentsOf: url) else { return nil }
         // The profile is a CMS envelope around a plain XML plist; slice the plist out.

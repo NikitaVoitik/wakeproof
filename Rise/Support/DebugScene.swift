@@ -27,6 +27,9 @@ enum DebugScene {
     static let hideLabels = defaults.bool(forKey: "RiseHideLabels")
     /// Which stand-in code a held Scan shows: "qr" or "bars".
     static let scanSymbol: String? = defaults.string(forKey: "RiseScanSymbol").flatMap { $0.isEmpty ? nil : $0 }
+    /// Demo films: speak as a phone whose AlarmKit accepted everything (the simulator can't ring),
+    /// and draw every real touch on the glass.
+    static let demoArmed = defaults.bool(forKey: "RiseDemoArmed")
     #else
     static let name: String? = nil
     static let fakeAuthorized = false
@@ -39,6 +42,7 @@ enum DebugScene {
     static let held = false
     static let hideLabels = false
     static let scanSymbol: String? = nil
+    static let demoArmed = false
     #endif
 
     static var active: Bool { name != nil }

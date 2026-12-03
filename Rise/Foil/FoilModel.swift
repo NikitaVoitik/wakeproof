@@ -482,6 +482,7 @@ enum FoilText {
     /// refused ("not armed · touch to arm again") or unconfirmed ("not confirmed by the phone ·
     /// touch to check again"). nil when it is held, not wanted, or never asked for.
     static func mainLine(_ c: AlarmConfig, state: PersistedState, now: Date) -> String? {
+        if DebugScene.demoArmed { return nil }
         guard wantsMain(c, now: now), state.scheduledMain[c.id] != c.mainSignature,
               let outcome = state.mainArming[c.id] else { return nil }
         switch outcome {
@@ -493,6 +494,7 @@ enum FoilText {
     /// The real scheduling limit, when the system holds fewer rings than the chain promises
     /// (none at all included).
     static func armedLimit(_ session: WakeSession, now: Date) -> String? {
+        if DebugScene.demoArmed { return nil }
         switch ChainCoverage(session, now: now) {
         case .noBackups, .full: return nil
         case .none(let planned):
@@ -511,6 +513,8 @@ enum FoilText {
     /// armed while open". nil when the alarm has no backups or no planned morning.
     static func coverage(_ session: WakeSession?, now: Date) -> String? {
         guard let session else { return nil }
+        if DebugScene.demoArmed, case .none = ChainCoverage(session, now: now) { return nil }
+        if DebugScene.demoArmed, case .partial = ChainCoverage(session, now: now) { return nil }
         switch ChainCoverage(session, now: now) {
         case .noBackups: return nil
         case .none(let planned):

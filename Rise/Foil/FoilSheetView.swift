@@ -48,6 +48,19 @@ private struct FoilSheetBody: View {
                             .position(p)
                             .allowsHitTesting(false)
                     }
+                    // Debug demo films: the scripted fingertips, drawn plainly enough to follow on video.
+                    ForEach(sheet.demoFingers.keys.sorted(), id: \.self) { k in
+                        if let p = sheet.demoFingers[k] {
+                            Circle().fill(Color.white.opacity(0.2))
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.6))
+                                .frame(width: 46, height: 46)
+                                .shadow(color: .black.opacity(0.5), radius: 6)
+                                .position(p)
+                                .transition(.opacity.combined(with: .scale(scale: 1.4)))
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .animation(.easeOut(duration: 0.18), value: sheet.demoFingers.keys.sorted())
                 }
                 .ignoresSafeArea()
             // While a morning is outstanding (missions, spent backups, unfinished, the check) one

@@ -33,6 +33,8 @@ final class FoilSheet {
     var culledDents = 0
     /// Debug captures of mid-gesture states: where the (simulated) fingers are.
     var shownTouches: [CGPoint] = []
+    /// Debug demo films only (`foil-demo-*`): the scripted fingertips currently on the glass, by finger.
+    var demoFingers: [Int: CGPoint] = [:]
     var minutesOpen = false
     var leavesOpen = false
     var datePrompt = false
@@ -170,9 +172,9 @@ final class FoilSheet {
 
     static func sealLine(_ c: AlarmConfig, mainArmed: Bool, session: WakeSession?, now: Date) -> String {
         guard c.enabled else { return "\(c.timeText) sealed Off · nothing armed" }
-        guard mainArmed else { return "\(c.timeText) sealed · not armed · \(FoilText.armAgain)" }
+        guard mainArmed || DebugScene.demoArmed else { return "\(c.timeText) sealed · not armed · \(FoilText.armAgain)" }
         let backups = FoilText.coverage(session, now: now)
-        return "\(c.timeText) armed" + (backups.map { " · \($0)" } ?? " · no backups")
+        return "\(c.timeText) armed" + (backups.map { " · \($0)" } ?? (DebugScene.demoArmed ? "" : " · no backups"))
     }
 
     // MARK: Facts on the sheet

@@ -1,4 +1,6 @@
 import Foundation
+import QuartzCore
+import SwiftUI
 
 /// Opens a Foil scene for screenshots (`-RiseScene foil-…`), debug builds only.
 @MainActor
@@ -163,6 +165,8 @@ enum FoilDebug {
                 sheet.startTest()
             case "foil-history", "foil-history-trace", "foil-history-restart":
                 sheet.turnOver()
+            case _ where scene.hasPrefix("foil-demo-"):
+                await FoilDemo(sheet: sheet).run(scene)
             default: break
             }
         }
@@ -207,5 +211,291 @@ enum FoilDebug {
 private enum Fingers {
     static let thumb = NSObject()
     static let roller = NSObject()
+}
+#endif
+
+#if DEBUG
+/// Scripted demo films (`-RiseScene foil-demo-…`): timed touch streams fed through the sheet's own
+/// touch path (`sheet.handle`), slow enough to follow, with each fingertip drawn on the glass. Where a
+/// control is a SwiftUI gesture (the weekday leaves, Every week), the fingertip is drawn on it and the
+/// control's own action runs. Debug builds only; nothing here exists in a release build.
+@MainActor
+private final class FoilDemo {
+    let sheet: FoilSheet
+    private var down: [Int: (obj: NSObject, at: CGPoint)] = [:]
+    private let t0 = CACurrentMediaTime()
+
+    init(sheet: FoilSheet) { self.sheet = sheet }
+
+    private var clock: TimeInterval { CACurrentMediaTime() - t0 }
+    private var size: CGSize { sheet.size }
+
+    private func send(_ k: Int, _ phase: FoilTouch.Phase, _ p: CGPoint, radius: CGFloat = 21) {
+        guard let obj = down[k]?.obj else { return }
+        sheet.handle(FoilTouch(id: ObjectIdentifier(obj), phase: phase, location: p, radius: radius, timestamp: clock,
+                               coalesced: phase == .moved ? [(p, radius, clock)] : []))
+    }
+
+    private func show() { sheet.demoFingers = down.mapValues(\.at) }
+
+    func wait(_ s: Double) async { try? await Task.sleep(for: .milliseconds(Int(s * 1000))) }
+
+    /// A fingertip lands (through the touch path unless `drawnOnly`).
+    func land(_ k: Int, _ p: CGPoint, drawnOnly: Bool = false) {
+        down[k] = (NSObject(), p)
+        show()
+        if !drawnOnly { send(k, .began, p) }
+    }
+
+    /// Slides a fingertip to `to` over `seconds` (eased), 60 moves a second; stops early if `until` holds.
+    func slide(_ k: Int, to: CGPoint, over seconds: Double, drawnOnly: Bool = false, radius: CGFloat = 21,
+               until: (() -> Bool)? = nil) async {
+        guard let from = down[k]?.at else { return }
+        let steps = max(Int(seconds * 60), 1)
+        for i in 1...steps {
+            let f = Double(i) / Double(steps)
+            let e = f * f * (3 - 2 * f)
+            let p = CGPoint(x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e)
+            down[k]?.at = p
+            show()
+            if !drawnOnly { send(k, .moved, p, radius: radius) }
+            if until?() == true { return }
+            try? await Task.sleep(for: .milliseconds(16))
+        }
+    }
+
+    /// Steps a fingertip by `delta` per move (at `perSecond` moves a second) until `until` holds.
+    func creep(_ k: Int, by delta: CGVector, perSecond: Double = 30, limit: Int = 400, until: () -> Bool) async {
+        for _ in 0..<limit {
+            if until() { return }
+            guard let at = down[k]?.at else { return }
+            let p = CGPoint(x: at.x + delta.dx, y: at.y + delta.dy)
+            down[k]?.at = p
+            show()
+            send(k, .moved, p)
+            try? await Task.sleep(for: .milliseconds(Int(1000 / perSecond)))
+        }
+    }
+
+    func lift(_ k: Int, drawnOnly: Bool = false) {
+        guard let at = down[k]?.at else { return }
+        if !drawnOnly { send(k, .ended, at) }
+        down[k] = nil
+        show()
+    }
+
+    /// A drawn tap on a SwiftUI control: the fingertip comes down on it, its action runs, it lifts.
+    func tap(_ p: CGPoint, _ action: () -> Void) async {
+        land(9, p, drawnOnly: true)
+        await wait(0.3)
+        action()
+        await wait(0.3)
+        lift(9, drawnOnly: true)
+    }
+
+    func run(_ scene: String) async {
+        let lead = DebugScene.double("RiseDemoLead") ?? 2.5
+        await wait(lead)
+        switch scene {
+        case "foil-demo-roll": await roll()
+        case "foil-demo-make": await make()
+        case "foil-demo-splay": await splay()
+        case "foil-demo-edit": await edit()
+        default: break
+        }
+    }
+
+    // MARK: Scenes
+
+    /// A thumb on the 06:43 ridge; a second finger rolls the dated edge in, the week opens edge-on
+    /// around the thumb, holds, and rolls back to the clock.
+    func roll() async {
+        guard let c = sheet.store.configs.first else { return }
+        sheet.pressIdents()
+        let thumbAt = sheet.stage.screen(sheet.dentPoint(c))
+        land(0, thumbAt)
+        if let ident = sheet.pickIdent(of: c.id), let obj = down[0]?.obj { sheet.resolvePick(ident, track: ObjectIdentifier(obj)) }
+        await wait(1.1)
+        let edgeAt = CGPoint(x: size.width - 18, y: size.height * 0.6)
+        land(1, edgeAt)
+        await wait(0.35)
+        await slide(1, to: CGPoint(x: edgeAt.x - 200, y: edgeAt.y + 6), over: 3.4)
+        await wait(DebugScene.double("RiseDemoHold") ?? 4.0)
+        await slide(1, to: edgeAt, over: 2.8)
+        await wait(0.3)
+        lift(1)
+        await wait(1.0)
+        lift(0)
+    }
+
+    /// Hold a bare spot, sweep the hours back to 6, pull down into the minutes, step to :43, lift the
+    /// thumb, turn Every week, slip in Mon Wed Fri, then press Set with a small leftward skid and lift.
+    func make() async {
+        let layout = sheet.layout
+        // A point whose own minute (rounded to five) is 09:45: three hours' sweep from 06:45.
+        let anchor = CGPoint(x: size.width * 0.38, y: layout.y(minute: 9 * 60 + 45))
+        land(0, anchor)
+        await wait(1.3)   // the 420 ms hold opens the draft under the thumb
+        guard sheet.draft != nil else { lift(0); return }
+        let moverAt = CGPoint(x: size.width * 0.8, y: anchor.y + 120)
+        land(1, moverAt)
+        await wait(0.5)
+        // Sweep left at a deliberate pace until the hour reads 6.
+        await creep(1, by: CGVector(dx: -1.4, dy: 0), perSecond: 45) { (self.sheet.draft?.minuteOfDay ?? 0) / 60 <= 6 }
+        await wait(0.8)
+        // Pull down: the hour opens into its minutes.
+        await creep(1, by: CGVector(dx: 0, dy: 2.2), perSecond: 45) { self.sheet.minutesOpen }
+        await wait(1.0)
+        // One minute per 12 pt: down to :43.
+        await creep(1, by: CGVector(dx: 0, dy: 0.8), perSecond: 30) { (self.sheet.draft?.minuteOfDay ?? 0) % 60 <= 43 }
+        await wait(1.0)
+        lift(1)
+        await wait(0.6)
+        lift(0)   // the contact stays latched
+        await wait(1.2)
+        // Every week, then Monday, Wednesday and Friday's leaves.
+        let edgeTop = sheet.safeTop + 90, edgeBottom = size.height - sheet.safeBottom - 150
+        let step = (edgeBottom - edgeTop) / 14
+        await tap(CGPoint(x: size.width - 24, y: edgeBottom + 64)) {
+            withAnimation(.snappy) { sheet.leavesOpen = true }
+            FoilHaptics.knock()
+        }
+        await wait(1.0)
+        for day in [Weekday.monday, .wednesday, .friday] {
+            let cal = Calendar.current
+            let d = (0..<7).first { cal.component(.weekday, from: sheet.startOfDay($0)) == day.rawValue } ?? 0
+            let hinge = CGPoint(x: size.width - 48, y: edgeTop + (CGFloat(d) + 0.5) * step)
+            await tap(CGPoint(x: hinge.x - 54, y: hinge.y + 4)) {
+                sheet.updateDraft { $0.config.weekdays.insert(day) }
+                sheet.datePrompt = false
+                FoilHaptics.knock()
+            }
+            await wait(0.7)
+        }
+        await wait(0.8)
+        // Set: press the original dent, the thumb skids a little left as it lifts.
+        guard let draft = sheet.draft else { return }
+        let a = sheet.stageAnchor(draft)
+        land(2, a)
+        await wait(0.9)
+        await slide(2, to: CGPoint(x: a.x - 9, y: a.y + 1.5), over: 0.35, radius: 17)
+        lift(2)
+    }
+
+    /// Two alarms share Tuesday 06:43: a finger approaches their shared root and they fan apart.
+    func splay() async {
+        let store = sheet.store
+        guard let bins = store.configs.first(where: { $0.label == "Bins out" }),
+              let train = store.configs.first(where: { $0.label == "First train" }),
+              let tuesday = (0..<7).first(where: { sheet.dayMask(bins) & (1 << $0) != 0 }) else { return }
+        sheet.pressIdents()
+        let root = sheet.deformedTip(train, day: tuesday)
+        let start = CGPoint(x: root.x - 110, y: root.y + 70)
+        land(0, start)
+        await slide(0, to: CGPoint(x: root.x - 40, y: root.y + 25), over: 0.5)
+        await slide(0, to: CGPoint(x: root.x - 6, y: root.y + 4), over: 1.6)
+        await wait(1.8)
+        await slide(0, to: CGPoint(x: root.x + 30, y: root.y - 4), over: 1.4)
+        await wait(1.4)
+        await slide(0, to: CGPoint(x: root.x - 20, y: root.y + 6), over: 1.4)
+        await wait(1.2)
+        lift(0)
+    }
+
+    /// Take hold of the saved 06:43 ridge: the hold opens it for editing under the thumb.
+    func edit() async {
+        guard let c = sheet.store.configs.first else { return }
+        sheet.pressIdents()
+        let at = sheet.stage.screen(sheet.dentPoint(c))
+        land(0, at)
+        if let ident = sheet.pickIdent(of: c.id), let obj = down[0]?.obj { sheet.resolvePick(ident, track: ObjectIdentifier(obj)) }
+        await wait(1.4)
+        lift(0)
+    }
+}
+#endif
+
+#if DEBUG
+/// Demo films (`-RiseDemoArmed YES`): every real touch on the app's window drawn as a fingertip,
+/// so taps sent from outside the app read on video. Reads touches only; never claims or delays one.
+struct FoilDemoTouches: UIViewRepresentable {
+    func makeUIView(context: Context) -> Host { Host() }
+    func updateUIView(_ v: Host, context: Context) {}
+
+    final class Host: UIView {
+        private var recognizer: Reader?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            recognizer?.view?.removeGestureRecognizer(recognizer!)
+            recognizer = nil
+            guard DebugScene.demoArmed, let window else { return }
+            let r = Reader()
+            window.addGestureRecognizer(r)
+            recognizer = r
+        }
+    }
+
+    final class Reader: UIGestureRecognizer, UIGestureRecognizerDelegate {
+        private var dots: [ObjectIdentifier: CALayer] = [:]
+        override init(target: Any? = nil, action: Selector? = nil) {
+            super.init(target: target, action: action)
+            cancelsTouchesInView = false
+            delaysTouchesBegan = false
+            delaysTouchesEnded = false
+            delegate = self
+        }
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        private func dot() -> CALayer {
+            let l = CALayer()
+            l.bounds = CGRect(x: 0, y: 0, width: 46, height: 46)
+            l.cornerRadius = 23
+            l.backgroundColor = UIColor.white.withAlphaComponent(0.2).cgColor
+            l.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+            l.borderWidth = 1.6
+            l.shadowColor = UIColor.black.cgColor
+            l.shadowOpacity = 0.5
+            l.shadowRadius = 6
+            l.shadowOffset = .zero
+            l.zPosition = 10_000
+            return l
+        }
+        private func place(_ touches: Set<UITouch>) {
+            guard let window = view as? UIWindow ?? view?.window else { return }
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            for t in touches {
+                let id = ObjectIdentifier(t)
+                let l = dots[id] ?? {
+                    let l = dot(); window.layer.addSublayer(l); dots[id] = l
+                    let a = CABasicAnimation(keyPath: "opacity"); a.fromValue = 0; a.toValue = 1; a.duration = 0.12
+                    l.add(a, forKey: "in")
+                    return l
+                }()
+                l.position = t.location(in: window)
+            }
+            CATransaction.commit()
+        }
+        private func remove(_ touches: Set<UITouch>) {
+            for t in touches {
+                guard let l = dots.removeValue(forKey: ObjectIdentifier(t)) else { continue }
+                CATransaction.begin()
+                CATransaction.setCompletionBlock { l.removeFromSuperlayer() }
+                let a = CABasicAnimation(keyPath: "opacity"); a.fromValue = 1; a.toValue = 0; a.duration = 0.35
+                l.opacity = 0
+                l.add(a, forKey: "out")
+                CATransaction.commit()
+            }
+        }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) { place(touches) }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) { place(touches) }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            remove(touches)
+            if dots.isEmpty { state = .failed }
+        }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            remove(touches)
+            if dots.isEmpty { state = .failed }
+        }
+    }
 }
 #endif
