@@ -59,19 +59,8 @@ final class FoilRound9PickFanEdgeTests: XCTestCase {
         XCTAssertEqual(s.stage.pin?.material, lip)
     }
 
-    func testAPickThatNeverAnswersDoesNotFreezeTheRoll() async throws {
-        let st = store(); commute(st)
-        let s = sheet(st)
-        let thumb = Finger(), roller = Finger()
-        let edgeAt = CGPoint(x: layout.size.width - 18, y: 470)
-        s.handle(touch(thumb, .began, CGPoint(x: 170, y: 300), 0))
-        s.handle(touch(roller, .began, edgeAt, 0.05))
-        s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 80, y: edgeAt.y), 0.1))
-        try await Task.sleep(for: .milliseconds(400))
-        XCTAssertFalse(s.plantAwaitingPick)
-        XCTAssertGreaterThan(s.stage.pose.turn, 0)
-        XCTAssertNotNil(s.stage.pin)
-    }
+    // (Round 9's "a pick that never answers does not freeze the roll" is reversed by review round 9 #3:
+    // the roll now waits for the real hit; see FoilRound10PickFanTests.)
 
     // MARK: #7 the fan stays on drawn, reachable foil
 

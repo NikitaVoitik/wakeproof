@@ -55,13 +55,14 @@ enum AlarmScheduler {
 
     private enum Job {
         case main(AlarmConfig)
-        case check(id: UUID, date: Date, config: AlarmConfig)
-        case deadline(id: UUID, date: Date, config: AlarmConfig)
+        /// `morning`: the check this appointment was armed for, carried by its system action.
+        case check(id: UUID, date: Date, config: AlarmConfig, morning: MorningKey?)
+        case deadline(id: UUID, date: Date, config: AlarmConfig, morning: MorningKey?)
         case backup(id: UUID, date: Date, config: AlarmConfig, number: Int, total: Int?, afterCheck: Bool)
         var id: UUID {
             switch self {
             case .main(let c): c.id
-            case .check(let id, _, _), .deadline(let id, _, _), .backup(let id, _, _, _, _, _): id
+            case .check(let id, _, _, _), .deadline(let id, _, _, _), .backup(let id, _, _, _, _, _): id
             }
         }
     }
@@ -77,7 +78,10 @@ enum AlarmScheduler {
             live = Dictionary(try manager.alarms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         } catch {
             log.error("Reading alarms failed: \(error.localizedDescription)")
-            store.mutate { noteArmingProblem(&$0, .unverified) }
+            store.mutate {
+                noteArmingProblem(&$0, .unverified)
+                noteMainUnverified(&$0, now: now)
+            }
             return
         }
         func isAlerting(_ id: UUID) -> Bool { live[id]?.state == .alerting }
@@ -162,9 +166,9 @@ enum AlarmScheduler {
                 cancel(id)
                 current[id] = nil
                 if id == checkID {
-                    jobs.append(.check(id: id, date: date, config: config))
+                    jobs.append(.check(id: id, date: date, config: config, morning: session?.key(config.id)))
                 } else if id == deadlineID {
-                    jobs.append(.deadline(id: id, date: date, config: config))
+                    jobs.append(.deadline(id: id, date: date, config: config, morning: session?.key(config.id)))
                 } else if let session {
                     let number = Int((date.timeIntervalSince(session.backupsStart) / max(session.interval, 1)).rounded()) + 1
                     jobs.append(.backup(id: id, date: date, config: config, number: number,
@@ -183,11 +187,15 @@ enum AlarmScheduler {
             for await (id, ok) in group { done[id] = ok }
             return done
         }
+        // Each main ring's answer, kept apart from "couldn't be read": a refusal only when AlarmKit gave one.
+        for case .main(let config) in jobs {
+            state.mainArming[config.id] = results[config.id] == true ? nil : .refused
+        }
         for job in jobs where results[job.id] == true {
             switch job {
             case .main(let config):
                 state.scheduledMain[config.id] = config.mainSignature
-            case .check(let id, let date, let config), .deadline(let id, let date, let config):
+            case .check(let id, let date, let config, _), .deadline(let id, let date, let config, _):
                 state.scheduledBackups[config.id, default: [:]][id] = date
             case .backup(let id, let date, let config, _, _, _):
                 state.scheduledBackups[config.id, default: [:]][id] = date
@@ -197,6 +205,8 @@ enum AlarmScheduler {
                 }
             }
         }
+
+        state.mainArming = state.mainArming.filter { id, _ in configIDs.contains(id) && state.scheduledMain[id] == nil }
 
         // Anything AlarmKit still holds that we don't know about (e.g. after a
         // crash mid-sync) gets removed, unless it is ringing right now.
@@ -343,11 +353,24 @@ enum AlarmScheduler {
     }
 
     /// Siri's answer for a Nap, from what the phone actually holds for its main alarm after the sync.
+    /// A refusal only when AlarmKit gave one; otherwise (it couldn't be read) unconfirmed. Either way
+    /// the retry is named where it is: beside the Nap's ridge.
     static func napDialog(_ config: AlarmConfig, state: PersistedState) -> String {
-        guard state.scheduledMain[config.id] == config.mainSignature else {
-            return "The Nap for \(config.timeText) isn't armed: the phone didn't accept it. Open Meet Me Here and touch the line to arm it again."
+        guard state.scheduledMain[config.id] != config.mainSignature else {
+            return "Nap set for \(config.timeText). Hold the sheet for three seconds to stop it."
         }
-        return "Nap set for \(config.timeText). Hold the sheet for three seconds to stop it."
+        if state.mainArming[config.id] == .refused {
+            return "The Nap for \(config.timeText) isn't armed: the phone refused it. Open Meet Me Here, touch the Nap's ridge, then \u{201C}\(FoilText.armAgain)\u{201D}."
+        }
+        return "The phone didn't confirm the Nap for \(config.timeText), so it may not ring. Open Meet Me Here, touch the Nap's ridge, then \u{201C}\(FoilText.checkAgain)\u{201D}."
+    }
+
+    /// AlarmKit couldn't be read: every main ring the phone isn't known to hold is unconfirmed (never
+    /// called refused).
+    static func noteMainUnverified(_ state: inout PersistedState, now: Date) {
+        for c in state.configs where FoilText.wantsMain(c, now: now) && state.scheduledMain[c.id] != c.mainSignature {
+            state.mainArming[c.id] = .unverified
+        }
     }
 
     /// A Nap from Siri (or any shortcut): the sheet's own construction, on the whole minute, named
@@ -667,13 +690,13 @@ enum AlarmScheduler {
             return await submit(id: config.id, schedule: schedule, title: config.displayLabel,
                                 button: config.mission == .none ? "I'm up" : "Mission",
                                 mission: config.mission, config: config, isBackup: false)
-        case .check(let id, let date, let config):
+        case .check(let id, let date, let config, let morning):
             return await submit(id: id, schedule: .fixed(date), title: "Wake-up check: still up?",
-                                button: "I'm up", mission: .none, config: config, isBackup: true)
-        case .deadline(let id, let date, let config):
+                                button: "I'm up", mission: .none, config: config, isBackup: true, morning: morning)
+        case .deadline(let id, let date, let config, let morning):
             return await submit(id: id, schedule: .fixed(date), title: "Missed the wake-up check · mission one again",
                                 button: config.mission == .none ? "I'm up" : "Mission",
-                                mission: config.mission, config: config, isBackup: true)
+                                mission: config.mission, config: config, isBackup: true, morning: morning)
         case .backup(let id, let date, let config, let number, let total, let afterCheck):
             let count = total.map { "\(number)/\($0)" } ?? "#\(number)"
             let title = afterCheck ? "Missed the wake-up check (\(count))" : "Still in bed? (\(count))"
@@ -684,12 +707,12 @@ enum AlarmScheduler {
     }
 
     private static func submit(id: UUID, schedule: Alarm.Schedule, title: String, button: String,
-                               mission: MissionKind, config: AlarmConfig, isBackup: Bool) async -> Bool {
+                               mission: MissionKind, config: AlarmConfig, isBackup: Bool, morning: MorningKey? = nil) async -> Bool {
         let configuration = AlarmManager.AlarmConfiguration<RiseMetadata>.alarm(
             schedule: schedule,
             attributes: attributes(title: title, button: button, mission: mission, configID: config.id, isBackup: isBackup),
             stopIntent: StopAlarmIntent(alarmID: id.uuidString),
-            secondaryIntent: StartMissionIntent(alarmID: id.uuidString, configID: config.id.uuidString),
+            secondaryIntent: StartMissionIntent(alarmID: id.uuidString, configID: config.id.uuidString, morning: morning?.token ?? ""),
             sound: .default
         )
         do {

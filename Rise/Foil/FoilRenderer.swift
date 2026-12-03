@@ -183,10 +183,13 @@ struct FoilMaterialPoint: Equatable {
 struct FoilPick: Equatable {
     var ident: UInt32
     var material: FoilMaterialPoint?
+    /// False when nothing could be asked (no renderer or view yet): not a miss, just no answer.
+    var answered = true
 
-    init(ident: UInt32, material: FoilMaterialPoint?) {
+    init(ident: UInt32, material: FoilMaterialPoint?, answered: Bool = true) {
         self.ident = ident
         self.material = material
+        self.answered = answered
     }
 
     /// Decodes the ID pass's material texel: sheet x, y, rest depth, layer (layer 1e30: nothing drawn).

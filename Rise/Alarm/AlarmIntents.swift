@@ -38,14 +38,20 @@ struct StartMissionIntent: LiveActivityIntent {
     @Parameter(title: "Config ID")
     var configID: String
 
-    init(alarmID: String, configID: String) {
+    /// For a check and its deadline: the occurrence and attempt that armed it (`MorningKey.token`).
+    @Parameter(title: "Morning")
+    var morning: String
+
+    init(alarmID: String, configID: String, morning: String = "") {
         self.alarmID = alarmID
         self.configID = configID
+        self.morning = morning
     }
 
     init() {
         self.alarmID = ""
         self.configID = ""
+        self.morning = ""
     }
 
     @MainActor
@@ -64,9 +70,16 @@ struct StartMissionIntent: LiveActivityIntent {
             // The main alarm resolves to its due occurrence (one ID rings every occurrence), so an
             // earlier unfinished morning of the same alarm is never what this ring opens.
             // When no open morning owns that alarm, nothing opens (never another morning of it).
+            // A check or its deadline carries the morning that armed it: that check, else its own
+            // restarted attempt once; when that morning has ended, its cover (if up) goes.
             let store = AlarmStore.shared
-            let key = config.flatMap { c in alarm.flatMap { store.resolveRing(alarm: $0, configID: c) } }
-            if let key { AlarmScheduler.beginMission(configID: config, morning: key) }
+            let armedFor = config.flatMap { MorningKey(configID: $0, token: morning) }
+            let key = config.flatMap { c in alarm.flatMap { store.resolveRing(alarm: $0, configID: c, armedFor: armedFor) } }
+            if let key {
+                AlarmScheduler.beginMission(configID: config, morning: key)
+            } else if let armedFor {
+                AlarmScheduler.leaveLapsedCheck(armedFor)
+            }
         }
         return .result()
     }

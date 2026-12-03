@@ -475,7 +475,16 @@ struct FoilFaceOverlay: View {
             Text(FoilText.schedule(c, now: sheet.now)).font(.foil(12)).opacity(0.8)
             Text(c.enabled ? "On · hold the ridge to open it" : "Off · shim in · hold to open").font(.foil(11)).opacity(0.6)
             // What the system actually holds for its next morning (none, part, or through a time).
-            if c.enabled, let coverage = FoilText.coverage(store.session(for: c.id), now: sheet.now) {
+            // A main ring the phone refused (or couldn't confirm) says so first, with its retry; the
+            // backups' coverage never stands in for it.
+            if let main = FoilText.mainLine(c, state: store.state, now: sheet.now) {
+                Text(main).font(.foil(11)).engraved(FoilInk.amber)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                    .highPriorityGesture(TapGesture().onEnded { Task { await AlarmScheduler.sync() } })
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { Task { await AlarmScheduler.sync() } }
+            } else if c.enabled, let coverage = FoilText.coverage(store.session(for: c.id), now: sheet.now) {
                 Text(coverage).font(.foil(11)).engraved(FoilText.asksToArm(coverage) ? FoilInk.amber : FoilInk.boneDim)
                     .frame(minHeight: FoilText.asksToArm(coverage) ? 44 : nil)
                     .contentShape(.rect)

@@ -779,61 +779,109 @@ struct FoilTomorrowBand: Equatable {
     var dentRadius: Double = 0
     var dentSkid: CGVector = .zero
 
-    /// One ring of the impression: the shader's iso-line of `dentR2` (drawn out along the slip, its
-    /// centre carried 0.35 of the slip ahead), so the rim below 24:00 is the same curve as above it.
-    struct Ring: Equatable {
-        var center: CGPoint
-        var along: Double      // semi-axis along the slip
-        var across: Double     // semi-axis across it
-        var angle: Double      // the slip's direction
-
-        /// The x-range the ring covers at `y` (nil: the ring does not reach that row).
-        func span(at y: Double) -> ClosedRange<Double>? {
-            let c = cos(angle), s = sin(angle), dy = y - center.y
-            let a2 = c * c / (along * along) + s * s / (across * across)
-            let b2 = 2 * dy * c * s * (1 / (along * along) - 1 / (across * across))
-            let c2 = dy * dy * (s * s / (along * along) + c * c / (across * across)) - 1
-            let disc = b2 * b2 - 4 * a2 * c2
-            guard disc >= 0 else { return nil }
-            let r = disc.squareRoot()
-            return (center.x + (-b2 - r) / (2 * a2))...(center.x + (-b2 + r) / (2 * a2))
-        }
-
-        /// The lowest row the ring reaches.
-        var bottom: Double {
-            let c = cos(angle), s = sin(angle)
-            return center.y + ((along * s) * (along * s) + (across * c) * (across * c)).squareRoot()
-        }
-
-        /// The ring's slope dy/dx where it crosses row `y` on its left (`left`) or right side.
-        func slope(at y: Double, left: Bool) -> Double? {
-            guard let sp = span(at: y) else { return nil }
-            let x = (left ? sp.lowerBound : sp.upperBound) - center.x, dy = y - center.y
-            let c = cos(angle), s = sin(angle)
-            let u = x * c + dy * s, v = -x * s + dy * c
-            // Gradient of (u/A)² + (v/B)²; the tangent is perpendicular to it.
-            let gx = 2 * u * c / (along * along) - 2 * v * s / (across * across)
-            let gy = 2 * u * s / (along * along) + 2 * v * c / (across * across)
-            return abs(gy) < 1e-9 ? nil : -gx / gy
-        }
+    /// The graduation phase the sheet shader prints at a glass point on today's face (its rules sit
+    /// at whole phases): the ten-minute rules, buckled into the held impression's whorl near it. The
+    /// same blend as `foilSheetFragment` (whorl weight exp(−r²/4.5), radius √r²·R per ten minutes).
+    func phase(at p: CGPoint) -> Double {
+        let minute = (p.y - top) / pointsPerMinute + 1440
+        let coarse = minute / 10
+        guard let c = dent, dentRadius > 0 else { return coarse }
+        let r2 = Self.dentR2(p, center: c, radius: dentRadius, skid: dentSkid)
+        let w = exp(-r2 / 4.5)
+        let whorl = r2.squareRoot() * dentRadius / (pointsPerMinute * 10)
+        let t = min(max((w - 0.05) / 0.55, 0), 1)
+        let blend = t * t * (3 - 2 * t)
+        return coarse + (whorl - coarse) * blend
     }
 
-    /// The impression's outer rings in units of its radius (where its whorl relaxes into the rules).
-    static let ringRadii: [Double] = [1.8, 2.3, 2.8, 3.4]
+    /// The shader's `dentR2` (glass points, face-on): drawn out along the slip, centre 0.35 of it ahead.
+    static func dentR2(_ p: CGPoint, center c: CGPoint, radius: Double, skid: CGVector) -> Double {
+        let vx = p.x - c.x, vy = p.y - c.y
+        let sk = hypot(skid.dx, skid.dy)
+        let dx = sk > 0.5 ? skid.dx / sk : 1, dy = sk > 0.5 ? skid.dy / sk : 0
+        let along = vx * dx + vy * dy - sk * 0.35
+        let perp = -vx * dy + vy * dx
+        let sa = radius + sk * 0.6, sp = radius
+        return along * along / (sa * sa) + perp * perp / (sp * sp)
+    }
 
-    var rings: [Ring] {
+    /// One printed stroke of the impression arriving at the fold from above, on both its sides:
+    /// where it meets 24:00 and its direction there (pointing on down, into tomorrow).
+    struct Stroke: Equatable {
+        var level: Int
+        var left: CGPoint, right: CGPoint
+        var leftTangent: CGVector, rightTangent: CGVector
+
+        /// Its run below the fold: a cubic leaving each end along that end's own tangent.
+        func curve(depth k: Double) -> (CGPoint, CGPoint, CGPoint, CGPoint) {
+            (left, CGPoint(x: left.x + leftTangent.dx * k, y: left.y + leftTangent.dy * k),
+             CGPoint(x: right.x + rightTangent.dx * k, y: right.y + rightTangent.dy * k), right)
+        }
+        var reach: Double { (right.x - left.x) * 0.36 }
+        func points(_ n: Int = 48) -> [CGPoint] {
+            let (a, b, c, d) = curve(depth: reach)
+            return (0...n).map { i in
+                let t = Double(i) / Double(n), u = 1 - t
+                let w0 = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, w3 = t * t * t
+                return CGPoint(x: w0 * a.x + w1 * b.x + w2 * c.x + w3 * d.x, y: w0 * a.y + w1 * b.y + w2 * c.y + w3 * d.y)
+            }
+        }
+        var bottom: Double { Double(points().map(\.y).max() ?? left.y) }
+    }
+
+    /// Strokes closer than this (points) at the fold print as a fine grain, not as strokes to follow.
+    static let strokeSpacing = 2.5
+
+    /// The impression's strokes that reach the fold, found on the printed field itself: every whole
+    /// phase crossed along 24:00 inside the whorl, paired with the same phase on its other side.
+    var strokes: [Stroke] {
         guard let c = dent, dentRadius > 0 else { return [] }
-        let sk = hypot(dentSkid.dx, dentSkid.dy)
-        let dir = sk > 0.5 ? CGVector(dx: dentSkid.dx / sk, dy: dentSkid.dy / sk) : CGVector(dx: 1, dy: 0)
-        let center = CGPoint(x: c.x + dir.dx * sk * 0.35, y: c.y + dir.dy * sk * 0.35)
-        let angle = atan2(dir.dy, dir.dx)
-        return Self.ringRadii.map { m in
-            Ring(center: center, along: (dentRadius + sk * 0.6) * m, across: dentRadius * m, angle: angle)
+        let y = top
+        let span = dentRadius * 8 + hypot(dentSkid.dx, dentSkid.dy) * 2
+        let step = 0.25
+        var crossings: [Int: [(x: Double, t: CGVector)]] = [:]
+        var x = c.x - span
+        var prev = phase(at: CGPoint(x: x, y: y))
+        while x < c.x + span {
+            let nx = x + step
+            let ph = phase(at: CGPoint(x: nx, y: y))
+            let lo = min(prev, ph), hi = max(prev, ph)
+            var k = Int(ceil(lo))
+            while Double(k) <= hi, hi > lo {
+                let f = (Double(k) - prev) / (ph - prev)
+                let cx = x + f * step
+                let h = 0.05
+                let gx = (phase(at: CGPoint(x: cx + h, y: y)) - phase(at: CGPoint(x: cx - h, y: y))) / (2 * h)
+                let gy = (phase(at: CGPoint(x: cx, y: y + h)) - phase(at: CGPoint(x: cx, y: y - h))) / (2 * h)
+                let g = hypot(gx, gy)
+                // Only strokes printed apart (and inside the whorl, not the 24:00 rule itself).
+                if g > 0, 1 / g >= Self.strokeSpacing, k != 144 {
+                    var t = CGVector(dx: -gy / g, dy: gx / g)
+                    if t.dy < 0 { t = CGVector(dx: -t.dx, dy: -t.dy) }
+                    crossings[k, default: []].append((cx, t))
+                }
+                k += 1
+            }
+            prev = ph; x = nx
         }
+        return crossings.compactMap { k, list -> Stroke? in
+            guard list.count >= 2, let l = list.min(by: { $0.x < $1.x }), let r = list.max(by: { $0.x < $1.x }),
+                  r.x - l.x > 1 else { return nil }
+            return Stroke(level: k, left: CGPoint(x: l.x, y: y), right: CGPoint(x: r.x, y: y), leftTangent: l.t, rightTangent: r.t)
+        }.sorted { ($0.right.x - $0.left.x) < ($1.right.x - $1.left.x) }
     }
 
-    /// The x-range a rule at `y` keeps clear for the rings (nil: the rule runs whole).
-    func ringGap(at y: Double) -> ClosedRange<Double>? { rings.last?.span(at: y) }
+    /// The x-range a rule at `y` keeps clear for the strokes carried below the fold (nil: whole).
+    func ringGap(at y: Double) -> ClosedRange<Double>? {
+        guard let outer = strokes.last else { return nil }
+        let pts = outer.points()
+        var xs: [Double] = []
+        for (a, b) in zip(pts, pts.dropFirst()) where (a.y - y) * (b.y - y) <= 0 && a.y != b.y {
+            xs.append(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x))
+        }
+        guard let lo = xs.min(), let hi = xs.max() else { return nil }
+        return lo...hi
+    }
 }
 
 /// Tomorrow's first hours, face-on and flat like the framed sheet: the same dark foil, a rule every
@@ -863,23 +911,27 @@ struct FoilTomorrowFoil: View {
                 }
                 m += 10
             }
-            // The impression's lower rim carried across the fold: its rings continue below 24:00 at the
-            // tilt they cross it with (the same curves as above it), and fade out.
-            let rings = band.rings
-            if let lowest = rings.map(\.bottom).max(), lowest > top {
+            // The impression's own strokes carried across the fold: each leaves 24:00 where it arrives,
+            // along the direction it arrives with, and fades into tomorrow's rules.
+            let strokes = band.strokes
+            if let lowest = strokes.map(\.bottom).max(), lowest > top {
                 ctx.drawLayer { layer in
                     layer.clip(to: Path(CGRect(x: 0, y: top, width: size.width, height: size.height - top)))
-                    for (i, ring) in rings.enumerated() {
-                        let rect = CGRect(x: -ring.along, y: -ring.across, width: ring.along * 2, height: ring.across * 2)
-                        let turn = CGAffineTransform(translationX: ring.center.x, y: ring.center.y).rotated(by: ring.angle)
-                        layer.stroke(Path(ellipseIn: rect).applying(turn), with: .color(rule.opacity(0.24 - Double(i) * 0.04)), lineWidth: 0.7)
+                    let warm = Color(red: 0.86, green: 0.78, blue: 0.62)
+                    for (i, s) in strokes.enumerated() {
+                        let (a, b, c, d) = s.curve(depth: s.reach)
+                        var path = Path()
+                        path.move(to: a)
+                        path.addCurve(to: d, control1: b, control2: c)
+                        let o = 0.26 - 0.1 * Double(i) / Double(max(strokes.count - 1, 1))
+                        layer.stroke(path, with: .color(warm.opacity(o)), lineWidth: 0.8)
                     }
                     // Fading out as tomorrow's foil takes over.
                     layer.blendMode = .destinationIn
                     let fade = max(lowest - top, 24)
                     layer.fill(Path(CGRect(x: 0, y: top, width: size.width, height: size.height - top)),
                                with: .linearGradient(Gradient(colors: [.white, .white.opacity(0)]),
-                                                     startPoint: CGPoint(x: 0, y: top + fade * 0.35), endPoint: CGPoint(x: 0, y: top + fade)))
+                                                     startPoint: CGPoint(x: 0, y: top + fade * 0.25), endPoint: CGPoint(x: 0, y: top + fade)))
                 }
             }
         }

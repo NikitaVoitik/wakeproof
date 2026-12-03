@@ -467,8 +467,28 @@ enum FoilText {
     /// Said inside the app, where the person can act on it: touching the line asks the phone again.
     static let armAgain = "touch to arm again"
 
-    /// Whether an engraved line asks to be touched to arm again.
-    static func asksToArm(_ line: String) -> Bool { line.contains(armAgain) }
+    /// When the phone couldn't be read: touching the line asks it again.
+    static let checkAgain = "touch to check again"
+
+    /// Whether an engraved line asks to be touched to arm (or check) again.
+    static func asksToArm(_ line: String) -> Bool { line.contains(armAgain) || line.contains(checkAgain) }
+
+    /// Whether an alarm wants its main ring held by the phone now.
+    static func wantsMain(_ c: AlarmConfig, now: Date) -> Bool {
+        c.enabled && (c.repeats || (c.oneShotDate ?? .distantPast) > now)
+    }
+
+    /// The ridge's line for a main ring the phone doesn't hold after a sync that asked for it:
+    /// refused ("not armed · touch to arm again") or unconfirmed ("not confirmed by the phone ·
+    /// touch to check again"). nil when it is held, not wanted, or never asked for.
+    static func mainLine(_ c: AlarmConfig, state: PersistedState, now: Date) -> String? {
+        guard wantsMain(c, now: now), state.scheduledMain[c.id] != c.mainSignature,
+              let outcome = state.mainArming[c.id] else { return nil }
+        switch outcome {
+        case .refused: return "\(c.timeText) not armed · \(armAgain)"
+        case .unverified: return "\(c.timeText) not confirmed by the phone · \(checkAgain)"
+        }
+    }
 
     /// The real scheduling limit, when the system holds fewer rings than the chain promises
     /// (none at all included).

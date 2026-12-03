@@ -29,9 +29,12 @@ struct FoilChainView: View {
     /// in an earlier foreground session is never saved.
     @State private var cameraLife = FoilCaptureLifecycle()
     @State private var cameraGate = FoilForegroundGate()
-    /// Counts every change of which opening looks out (opened, replaced, dismissed, another layer
-    /// turned): a capture stamped with an older count belongs to an opening that no longer owns it.
-    @State private var openingGeneration = 0
+    /// Advanced by every change of which opening looks out (opened, covered, replaced, dismissed,
+    /// another layer turned): a capture stamped with an older generation belongs to an opening that
+    /// no longer owns it. A reference, so a capture finishing after the chain is gone still reads it.
+    @State private var lease = FoilOpeningLease()
+    /// Whether the setup camera's opening is on screen with nothing presented over it, this instant.
+    @State private var cameraWatch = FoilCaptureWatch()
     @State private var checkDrag: CGFloat?
     /// The Walk step count when the finger came down on the opening: the stretch is measured from it.
     @State private var walkBase: Int?
@@ -171,9 +174,10 @@ struct FoilChainView: View {
             }
         }
         .onChange(of: capturing) { _, c in runCamera(cameraLife.show(c != nil)) }
-        .onChange(of: looking) { _, _ in openingGeneration += 1 }
-        .onChange(of: active) { _, _ in openingGeneration += 1 }
-        .onDisappear { runCamera(cameraLife.show(false)) }
+        .onChange(of: looking) { _, _ in lease.revoke() }
+        .onChange(of: active) { _, _ in lease.revoke() }
+        // Dismissed: whatever the camera was taking is no longer this opening's picture.
+        .onDisappear { lease.revoke(); runCamera(cameraLife.show(false)) }
         // Locking the phone need not remove this view: the camera stops with the foreground and
         // restarts on return only if a Photo opening is still the one shown.
         .onForeground { active in
@@ -661,7 +665,8 @@ struct FoilChainView: View {
     @ViewBuilder
     private func opening(_ step: MissionStep, live: MissionStep, index: Int, demonstrating: Bool) -> some View {
         if demonstrating {
-            FoilSample(step: live).padding(4)
+            // Dragging the difficulty: the live sample's lettering stays protected throughout.
+            FoilSample(step: live, guardsInk: true).padding(4)
         } else {
             switch step.kind {
             case .typing:
@@ -670,6 +675,8 @@ struct FoilChainView: View {
                         .font(.foil(12)).foregroundStyle(FoilInk.bone)
                         .padding(.horizontal, 6)
                         .focused($phraseFocused)
+                        // The words being typed (or the placeholder) are kept clear of the crease.
+                        .modifier(FoilCreasePhrase(text: phraseText, font: 12, inset: 6))
                         .submitLabel(.done)
                         .onSubmit { commitPhrase(index) }
                         .onChange(of: phraseFocused) { _, f in if !f { commitPhrase(index) } }
@@ -725,6 +732,8 @@ struct FoilChainView: View {
         let ref = step.photoID ?? sheet.draft?.config.photoID
         if capturing == index {
             FoilCameraFeed(camera: camera)
+                // Covered (or shown again): the capture in flight is void either way.
+                .background(FoilCoverProbe(watch: cameraWatch) { _ in lease.revoke() })
         } else {
             ZStack {
                 if let ref, let img = PhotoStore.thumbnail(ref) {
@@ -810,32 +819,37 @@ struct FoilChainView: View {
     /// What owns the camera for layer `index` now (nil: its opening is not the one looking out).
     private func claimCapture(_ index: Int) -> FoilCaptureOwnership.Claim? {
         guard looking == index, steps.indices.contains(index) else { return nil }
-        return FoilCaptureOwnership.Claim(session: cameraGate.session, opening: openingGeneration, layer: index, step: steps[index])
+        return FoilCaptureOwnership.Claim(session: cameraGate.session, opening: lease.generation, layer: index, step: steps[index])
     }
 
     private func ownsCapture(_ c: FoilCaptureOwnership.Claim) -> Bool {
-        FoilCaptureOwnership.holds(c, session: cameraGate.session, foreground: cameraGate.active, opening: openingGeneration,
+        FoilCaptureOwnership.holds(c, session: cameraGate.session, foreground: cameraGate.active, opening: lease.generation,
                                    looking: looking, steps: steps)
     }
 
     private func shoot(_ index: Int) {
-        guard !shooting, cameraGate.active, let claim = claimCapture(index) else { return }
+        guard !shooting, cameraGate.active, cameraWatch.uncovered, let claim = claimCapture(index) else { return }
         shooting = true
+        // Read through references: they still answer once the chain has been dismissed.
+        let lease = lease, sheet = sheet
+        func owns() -> Bool { claim.opening == lease.generation && ownsCapture(claim) }
         camera.capture { image in
             Task { @MainActor in
                 defer { shooting = false }
                 // Taken by an opening that has since been covered, replaced or dismissed, or before
                 // the app left the foreground: void, never decoded or saved.
-                guard ownsCapture(claim) else { return }
+                guard owns() else { return }
                 var image = image
                 #if DEBUG
                 if image == nil, DebugScene.fakeCamera { image = FoilPhoto.standIn() }
                 #endif
-                // Saved only if both the picture and its feature print read back.
-                guard let image, ownsCapture(claim), let id = await PhotoStore.save(image) else { FoilHaptics.slip(); return }
+                // Asked again immediately before saving: saved only if both the picture and its
+                // feature print read back.
+                guard let image, owns(), let id = await PhotoStore.save(image) else { FoilHaptics.slip(); return }
                 guard PhotoStore.readable(id) else { PhotoStore.delete(id); FoilHaptics.slip(); return }
-                // Lost ownership while it was being saved: not this opening's picture.
-                guard ownsCapture(claim) else { PhotoStore.delete(id); return }
+                // And immediately before it replaces the reference: lost ownership while it was
+                // being saved (closed, covered, replaced, dismissed), it is not this opening's picture.
+                guard owns() else { PhotoStore.delete(id); return }
                 FoilHaptics.knock()
                 sheet.replacePhoto(layer: index, with: id)
                 capturing = nil
@@ -1521,7 +1535,8 @@ struct FoilTool: View {
             FoilRecess(kind: kind)
                 .stroke(LinearGradient(colors: [FoilInk.bone.opacity(0.55), .black.opacity(0.6)], startPoint: .top, endPoint: .bottom), lineWidth: 0.9)
             VStack(spacing: 0) {
-                FoilSample(step: MissionStep(kind: kind), live: live).frame(height: 22)
+                // A tool in the palette: no crease crosses it.
+                FoilSample(step: MissionStep(kind: kind), live: live, guardsInk: false).frame(height: 22)
                 Text(FoilSpec.name(kind)).font(.foil(9.5, .medium)).engraved(live ? FoilInk.bone : FoilInk.boneDim)
             }
         }
@@ -1639,8 +1654,10 @@ struct FoilSample: View {
     let step: MissionStep
     /// Demonstrating (a finger on it); otherwise the impression rests at a fixed frame.
     var live = true
-    /// Pressed into a layer the crease crosses: its drawn lettering is reported as keep-out.
-    var guardsInk = false
+    /// Its drawn lettering is reported as crease keep-out. On by default, so a sample swapped in
+    /// mid-gesture (the live sample while the difficulty is dragged) keeps its glyphs protected;
+    /// only the tool palette, which no crease crosses, turns it off.
+    var guardsInk = true
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !live)) { ctx in
             let t = live ? ctx.date.timeIntervalSinceReferenceDate : 1.3
@@ -1888,6 +1905,31 @@ private struct FoilCreaseMark: ViewModifier {
             Color.clear.preference(key: FoilCreaseMarks.self,
                                    value: aperture ? .init(apertures: [r]) : .init(keepOut: [r]))
         })
+    }
+}
+
+/// The phrase being typed, as crease keep-out: the field reports only where its text (or its
+/// placeholder) and caret are written, measured as typed, not the whole field.
+struct FoilCreasePhrase: ViewModifier {
+    let text: String
+    let font: CGFloat
+    let inset: CGFloat
+    @Environment(\.foilCreaseSpace) private var space
+    func body(content: Content) -> some View {
+        content.background(GeometryReader { g in
+            let o = g.frame(in: .named(space)).origin
+            Color.clear.preference(key: FoilCreaseMarks.self, value: .init(keepOut: [
+                FoilCreasePhrase.ink(text, font: font, inset: inset, size: g.size).offsetBy(dx: o.x, dy: o.y).insetBy(dx: -3, dy: -3)]))
+        })
+    }
+
+    /// Where a leading-aligned field writes `text` (the placeholder when empty) and its caret.
+    static func ink(_ text: String, font: CGFloat, inset: CGFloat, size s: CGSize) -> CGRect {
+        let f = UIFont.systemFont(ofSize: font, weight: .medium)
+        let shown = text.isEmpty ? "Phrase" : text
+        let w = (shown as NSString).size(withAttributes: [.font: f]).width + 3
+        let h = f.lineHeight
+        return CGRect(x: inset, y: (s.height - h) / 2, width: min(w, max(s.width - inset * 2, 0)), height: h)
     }
 }
 

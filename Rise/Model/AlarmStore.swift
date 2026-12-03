@@ -7,6 +7,17 @@ struct CheckHandover: Codable, Equatable, Sendable {
     var check: MorningKey
     var morningAt: Date?
     var successor: MorningKey
+    /// The check's system action (its alert or its deadline) has opened the successor: a later
+    /// delivery of either opens nothing more.
+    var actionOpened: Bool? = nil
+}
+
+/// What became of the last request to arm an alarm's main ring, when the phone does not hold it.
+enum MainArming: String, Codable, Sendable {
+    /// AlarmKit answered and refused it.
+    case refused
+    /// AlarmKit couldn't be read: nothing is known either way.
+    case unverified
 }
 
 /// Persisted app state. Everything lives in one small JSON blob in UserDefaults.
@@ -33,10 +44,13 @@ struct PersistedState: Codable {
     /// Each lapsed wake-up check, written when it lapses: its own morning and the exact attempt it
     /// restarted into. A check hands over only along this, never to another morning of the alarm.
     var handovers: [CheckHandover] = []
+    /// Per alarm, why the phone doesn't hold its main ring after the last sync (absent: held, or
+    /// never asked).
+    var mainArming: [UUID: MainArming] = [:]
 
     init() {}
 
-    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history, unfinished, selected, finish, handovers }
+    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history, unfinished, selected, finish, handovers, mainArming }
 
     /// Every field optional, so state saved by an older build still loads.
     init(from decoder: Decoder) throws {
@@ -55,6 +69,7 @@ struct PersistedState: Codable {
         selected = try? c.decodeIfPresent(MorningKey.self, forKey: .selected)
         finish = try? c.decodeIfPresent(FinishReceipt.self, forKey: .finish)
         handovers = (try? c.decodeIfPresent([CheckHandover].self, forKey: .handovers)) ?? []
+        mainArming = (try? c.decodeIfPresent([UUID: MainArming].self, forKey: .mainArming)) ?? [:]
     }
 
     func config(_ id: UUID) -> AlarmConfig? { configs.first { $0.id == id } }
@@ -94,27 +109,26 @@ struct PersistedState: Codable {
     /// The morning a particular AlarmKit alarm belongs to: the main ring, a backup of a chain, or
     /// a check and its deadline. nil when no open morning owns it (the caller then falls back to
     /// the alarm's open morning).
-    func morningKey(alarm alarmID: UUID, configID: UUID, at now: Date) -> MorningKey? {
+    func morningKey(alarm alarmID: UUID, configID: UUID, armedFor: MorningKey? = nil, at now: Date) -> MorningKey? {
+        // A check's own alert or its deadline: only the morning that armed it, carried by the action
+        // itself. Its check while still open, else that check's own restarted attempt (nil when that
+        // morning has ended). Without that identity (an action armed by an older build) nothing.
+        if alarmID == WakePlanner.checkID(configID: configID) || alarmID == WakePlanner.deadlineID(configID: configID) {
+            guard let armedFor, armedFor.configID == configID else { return nil }
+            var all = mornings(for: configID, at: now)
+            if let s = sessions[configID], !s.completed, !all.contains(where: { $0.key(configID) == s.key(configID) }) { all.append(s) }
+            if let own = all.first(where: { $0.key(configID) == armedFor }), own.phase == .check, !own.completed { return armedFor }
+            return successor(ofCheck: armedFor, at: now)
+        }
         let date = scheduledBackups[configID]?[alarmID]
         var candidates = mornings(for: configID, at: now)
         if let s = sessions[configID], !s.completed, !candidates.contains(where: { $0.key(configID) == s.key(configID) }) { candidates.append(s) }
         for s in candidates {
             if alarmID == configID, s.attempt == 0, s.phase == .mission { return s.key(configID) }
-            if alarmID == WakePlanner.checkID(configID: configID) || alarmID == WakePlanner.deadlineID(configID: configID), s.phase == .check {
-                return s.key(configID)
-            }
             if let date, s.index(of: date) != nil, s.armed.values.contains(date) { return s.key(configID) }
         }
         if let date {
             for s in candidates where s.index(of: date) != nil { return s.key(configID) }
-        }
-        // The check's own alert or its deadline, after the check lapsed: that check's own restarted
-        // attempt (the deadline is its first ring), found by the identity written when it lapsed.
-        if alarmID == WakePlanner.checkID(configID: configID) || alarmID == WakePlanner.deadlineID(configID: configID) {
-            let lapsed = handovers.filter { $0.check.configID == configID && $0.successor.occurrence <= now.addingTimeInterval(60) }
-            if let h = lapsed.max(by: { $0.successor.occurrence < $1.successor.occurrence }) {
-                return successor(ofCheck: h.check, at: now)
-            }
         }
         return nil
     }
@@ -139,8 +153,16 @@ struct PersistedState: Codable {
     /// of the same alarm left unfinished stays open on its own, and is never what Tuesday's ring
     /// opens. When the app was closed through the ring, that occurrence's morning is started here
     /// (held as the alarm is now), so Tuesday rings as Tuesday. Settles first.
-    mutating func resolveRing(alarm alarmID: UUID, configID: UUID, at now: Date) -> MorningKey? {
+    mutating func resolveRing(alarm alarmID: UUID, configID: UUID, armedFor: MorningKey? = nil, at now: Date) -> MorningKey? {
         settle(now: now)
+        if alarmID == WakePlanner.checkID(configID: configID) || alarmID == WakePlanner.deadlineID(configID: configID) {
+            guard let key = morningKey(alarm: alarmID, configID: configID, armedFor: armedFor, at: now) else { return nil }
+            guard let armedFor, key != armedFor else { return key }
+            // The restarted attempt opens once from the check's system actions, then never again.
+            guard let i = handovers.lastIndex(where: { $0.check == armedFor }), handovers[i].actionOpened != true else { return nil }
+            handovers[i].actionOpened = true
+            return key
+        }
         guard alarmID == configID, let c = config(configID), let due = Self.dueOccurrence(of: c, at: now) else {
             return morningKey(alarm: alarmID, configID: configID, at: now)
         }
@@ -455,7 +477,8 @@ struct PersistedState: Codable {
         current.configs = configs
         current.scheduledMain = planned.scheduledMain
         // A check that lapsed inside the plan keeps the identity of where it went.
-        for h in planned.handovers where !current.handovers.contains(h) { current.noteHandover(h) }
+        for h in planned.handovers where !current.handovers.contains(where: { $0.check == h.check }) { current.noteHandover(h) }
+        current.mainArming = planned.mainArming
 
         var stale: [UUID] = []
         let ids = Set(current.sessions.keys).union(planned.sessions.keys).union(base.sessions.keys)
@@ -567,10 +590,11 @@ final class AlarmStore {
 
     /// The morning an incoming ring opens, starting its occurrence's morning if the app was
     /// closed through it (see PersistedState.resolveRing).
-    func resolveRing(alarm: UUID, configID: UUID, now: Date = Date()) -> MorningKey? {
+    func resolveRing(alarm: UUID, configID: UUID, armedFor: MorningKey? = nil, now: Date = Date()) -> MorningKey? {
         var next = state
-        let key = next.resolveRing(alarm: alarm, configID: configID, at: now)
-        if next.sessions != state.sessions || next.unfinished != state.unfinished || next.history != state.history {
+        let key = next.resolveRing(alarm: alarm, configID: configID, armedFor: armedFor, at: now)
+        if next.sessions != state.sessions || next.unfinished != state.unfinished || next.history != state.history
+            || next.handovers != state.handovers {
             mutate { $0 = next }
         }
         return key

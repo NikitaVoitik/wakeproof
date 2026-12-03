@@ -115,11 +115,13 @@ struct SheetOut {
     float cut;        // > 0: past the hinge's kept bend (opened away)
     float bend;       // 0…1 along the quarter bend at the hinge
     float rank;       // > 0: this leaf passes over what it crosses (the opened week's own-alarm lip)
+    float shade;      // 0…1: a crossing leaf lies just in front of this one here (its contact shadow)
 };
 
 constant int kMaxDents = 256;
-constant float kStrokeLift = 18.0;     // points a stroke on its own leaf holds in front of the lips crossing it
-constant float kStrokeRunOn = 30.0;    // points a stroke stays on its leaf past the hinge's bend
+constant float kFaceRunOn = 30.0;      // points of a numeral's own face kept past the hinge's bend, round its stroke
+constant float kFaceMargin = 0.2;      // SDF level (0.5 = the stroke's edge) bounding the face kept round it
+constant float kShadowReach = 3.5;     // points of depth over which a crossing leaf's contact shadow fades
 constant float kWeekRankLift = 14.0;   // points of depth a leaf's rank is worth while the week is open
 
 // Anisotropic distance (in radii) from a dent, stretched along its skid.
@@ -240,6 +242,7 @@ struct Deformed {
     float restZ;   // the face-on resting depth (dents only): where the registered ink is printed
     float cut;
     float bend;
+    float shade;   // contact shadow from a crossing leaf just in front
 };
 
 // Every point of the foil, in one place (FoilDeform mirrors this on the CPU for pins and labels).
@@ -252,6 +255,7 @@ static Deformed deformSheet(float4 rest, float day, constant FoilUniforms &u, co
     float e = u.roll.z;
     float xs = squash(u);
     float zFace = faceDepth(xy, day, faceZ * F, xs, u, dents);
+    float shade = 0.0;
     if (e > 0.0) {
         // Opened, the days keep their order, like leaves of one stack: a gathered deeper day lifts the
         // undented days in front of it rather than passing through them, and none passes today's
@@ -294,17 +298,27 @@ static Deformed deformSheet(float4 rest, float day, constant FoilUniforms &u, co
         // Nearer gathered days hold the deeper ones behind them (a partly gathered Sunday pushes the
         // weekdays behind it back for clearance rather than being pulled into their tip).
         float nearZ = zs[0];
+        float passArr[7] = {0, 0, 0, 0, 0, 0, 0};
         for (int k = 1; k < 7; k++) {
             // Rounded, never a hard corner: a lip laid against the one in front bends onto it.
             float alone = sminBehind(zs[k], zs[0] - sep * float(k));
             // A day crossing the week on an alarm of its own passes over the nearer leaves near its own
             // dent (it is drawn over them there): they do not hold it back, so its lip runs on smoothly.
             float passes = ((crossing >> uint(k)) & 1u) != 0u && g[k] > 0.001 ? clamp(weekRank(xy, float(k), u, dents), 0.0, 1.0) : 0.0;
+            passArr[k] = passes * g[k];
             zs[k] = mix(alone, min(zs[k], nearZ - sep), g[k] * (1.0 - passes));
             // A barely gathered day hardly constrains the ones behind it (no pull toward its far depth).
             nearZ = min(nearZ, zs[k] + (1.0 - g[k]) * 200.0);
         }
         zFace = mix(zFace, zs[min(di, 6)], min(e * 4.0, 1.0));
+        // A crossing leaf passing over this one lies just in front of it: its contact shadow falls on
+        // this sheet's rules, short, fading over a few points of depth.
+        for (int c = 1; c < 7; c++) {
+            if (c == di || passArr[c] < 0.001) continue;
+            float dz = zs[c] - zs[min(di, 6)];
+            if (dz <= 0.0) continue;
+            shade = max(shade, passArr[c] * exp(-dz / kShadowReach) * min(e * 4.0, 1.0));
+        }
     }
     float zRest = e > 0.0 || u.fan != 1.0 ? faceDepth(xy, day, faceZ, 1.0, u, dents) : zFace;
     bool face = rest.w > 0.5;
@@ -314,6 +328,7 @@ static Deformed deformSheet(float4 rest, float day, constant FoilUniforms &u, co
     o.p = float3(xy, z);
     o.cut = -1.0;
     o.bend = 0.0;
+    o.shade = shade;
     float open = u.roll.w;
     if (open > 0.001) {
         // The hinge through the contact: past it every layer turns back through a quarter bend,
@@ -362,6 +377,7 @@ vertex SheetOut foilSheetVertex(uint vid [[vertex_id]],
     o.baseZ = v.rest.z;
     o.cut = d.cut;
     o.bend = d.bend;
+    o.shade = d.shade;
     return o;
 }
 
@@ -384,9 +400,41 @@ static float2 inkAt(SheetOut in, constant FoilUniforms &u, texture2d<float> ink)
     return float2(t.r, t.g * 8.0 - 0.5);
 }
 
+// What of this fragment's material is still there (0: cut away). The colour pass and the touch pick
+// share it, so the ink that shows and the surface that answers a touch obey the same cut.
+//  - Rolled past the hinge's bend the sheet is gone, except a numeral's own face round its stroke:
+//    the leaf that carries a stroke keeps a margin of its foil past the bend, so the stroke wraps the
+//    bend on real material (and whatever lies in front still hides it).
+//  - Face-on, nearer layers are slit along each stroke (healing as the week opens).
+static float sheetKept(SheetOut in, constant FoilUniforms &u, texture2d<float> ink) {
+    if (u.underside > 0.99 && in.panel > 0.5) return 0.0;
+    bool inked = u.inkOn > 0.5 && u.underside < 0.5;
+    float kept = 1.0;
+    if (in.cut > 0.0) {
+        kept = 0.0;
+        if (inked && in.cut < kFaceRunOn) {
+            float2 k = inkAt(in, u, ink);
+            bool mine = abs(layerOf(in) - float(int(k.y + 0.5)) * 2.0) < 0.25;
+            float aa = max(fwidth(k.x) * 0.8, 0.004);
+            float margin = smoothstep(kFaceMargin - aa, kFaceMargin + aa, k.x * u.inkAlpha);
+            kept = mine ? margin * (1.0 - smoothstep(kFaceRunOn * 0.6, kFaceRunOn, in.cut)) : 0.0;
+        }
+        return kept;
+    }
+    if (inked) {
+        float2 k = inkAt(in, u, ink);
+        float aa = max(fwidth(k.x) * 0.8, 0.004);
+        float cover = smoothstep(0.5 - aa, 0.5 + aa, k.x) * u.inkAlpha;
+        if (layerOf(in) < float(int(k.y + 0.5)) * 2.0 - 0.25) {
+            float heal = smoothstep(0.05, 0.4, u.roll.z);
+            kept = 1.0 - cover * (1.0 - heal);
+        }
+    }
+    return kept;
+}
+
 struct SheetColor {
     float4 color [[color(0)]];
-    float depth [[depth(less)]];
 };
 
 fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
@@ -394,21 +442,9 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
                                   constant FoilUniforms &u [[buffer(1)]],
                                   constant FoilDent *dents [[buffer(2)]],
                                   texture2d<float> ink [[texture(0)]]) {
-    // Turned over for history: only the sheet's own underside, not the pleats behind it.
-    if (u.underside > 0.99 && in.panel > 0.5) discard_fragment();
-    // Rolled away past the hinge's bend, except a stroke on its own leaf: it is followed a little way
-    // on round the bend (the figure runs on from its crescent instead of stopping at the lip).
-    float runOn = 1.0;   // coverage of a stroke kept past the bend (antialiased by alpha-to-coverage)
-    if (in.cut > 0.0) {
-        runOn = 0.0;
-        if (in.cut < kStrokeRunOn && u.inkOn > 0.5 && u.underside < 0.5) {
-            float2 k = inkAt(in, u, ink);
-            float aa = max(fwidth(k.x) * 0.8, 0.004);
-            bool mine = abs(layerOf(in) - float(int(k.y + 0.5)) * 2.0) < 0.25;
-            runOn = mine ? smoothstep(0.5 - aa, 0.5 + aa, k.x * u.inkAlpha) * (1.0 - smoothstep(kStrokeRunOn * 0.6, kStrokeRunOn, in.cut)) : 0.0;
-        }
-        if (runOn < 0.015) discard_fragment();
-    }
+    // Turned over, rolled past the bend, or slit along a deeper stroke: one rule with the pick.
+    float kept = sheetKept(in, u, ink);
+    if (kept < 0.015) discard_fragment();
     // The morning's opening in today's face: the evening print on the face behind shows through,
     // and the opening's rim is the waking face's own lip.
     float apertureLip = 0;
@@ -467,7 +503,6 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     float inkCover = 0;
     float slitLip = 0;
     float blind = 0;   // a stroke that lives deeper, left as a blind impression once the week opens
-    float solid = 1;   // < 1 inside a slit: alpha-to-coverage antialiases the cut
     // Opened, the slits close: each stroke stays on its own material, and the nearer layers keep
     // only a blind impression of it instead of a black stencil.
     float heal = smoothstep(0.05, 0.4, u.roll.z);
@@ -481,9 +516,6 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         if (cover > 0.001) {
             if (layer < mine - 0.25) {
                 // A nearer layer: cut through. Coverage keeps the slit edge antialiased under MSAA.
-                float c2 = cover * (1.0 - heal);
-                if (c2 > 0.985) discard_fragment();
-                solid = 1.0 - c2;
                 blind = cover * heal;
             } else if (abs(layer - mine) < 0.25) {
                 inkCover = cover;
@@ -493,10 +525,6 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
                 // the resting time stays whole, and the stroke stays on the material that shows it.
                 float ownerZ = faceDepth(in.sheet, float(owner), -float(owner) * u.gap, 1.0, u, dents);
                 if (in.rest.z > ownerZ - 0.75) inkCover = cover;
-            } else if (in.rank > 0.5) {
-                // Opened, a lip that passes over the stroke's own leaf carries the stroke where it
-                // covers it, so the numeral can be followed round the bend instead of ending at the lip.
-                inkCover = cover;
             }
         }
         // The cut's lip: a thin dark edge just outside each slit on nearer layers.
@@ -653,6 +681,8 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
     float openedWeek = smoothstep(0.05, 0.4, u.roll.z) * (1.0 - step(0.5, u.underside));
     // The packed flanks share one shadow where they are pressed together.
     color *= 1.0 - 0.38 * packed * openedWeek;
+    // A crossing leaf's contact shadow on the ruled sheet just beneath it: short, where they touch.
+    color *= 1.0 - 0.6 * clamp(in.shade, 0.0, 1.0) * openedWeek;
     // The hinge's bends: today's is the one lit midnight bend, the deeper days' are its lips.
     if (in.bend > 0.001) {
         float crest = sin(min(in.bend, 1.0) * 3.14159);
@@ -683,12 +713,7 @@ fragment SheetColor foilSheetFragment(SheetOut in [[stage_in]],
         color = mix(color, bone * facing * (0.85 + 0.2 * diff), inkCover);
     }
     SheetColor out;
-    out.color = float4(color, solid * runOn);
-    // Opened, a stroke on its own leaf stays in view where the nearer lips crossing just in front of it
-    // would cut it off: the ink holds its place a few points nearer, so the figure is followed round
-    // the bend at its own value instead of ending in an isolated crescent.
-    float strokeLift = inkCover * smoothstep(0.05, 0.4, u.roll.z) * (1.0 - step(0.5, u.underside));
-    out.depth = max(in.position.z - strokeLift * kStrokeLift / (u.eye * 3.0), 0.0);
+    out.color = float4(color, kept);
     return out;
 }
 
@@ -703,11 +728,8 @@ fragment SheetPick foilSheetID(SheetOut in [[stage_in]],
                                constant FoilUniforms &u [[buffer(1)]],
                                constant FoilDent *dents [[buffer(2)]],
                                texture2d<float> ink [[texture(0)]]) {
-    if (u.inkOn > 0.5 && u.underside < 0.5) {
-        float2 k = inkAt(in, u, ink);
-        if (u.roll.z < 0.2 && k.x * u.inkAlpha > 0.5 && layerOf(in) < float(int(k.y + 0.5)) * 2.0 - 0.25) discard_fragment();
-    }
-    if (in.cut > 0.0) discard_fragment();
+    // The same material the colour pass keeps (a fragment drawn at majority coverage answers).
+    if (sheetKept(in, u, ink) < 0.5) discard_fragment();
     SheetPick out;
     // The material point: sheet x, y, the mesh row's rest depth, and its layer (day, +½ on its return).
     out.material = float4(in.sheet, in.baseZ, in.day + (in.face > 0.5 ? 0.0 : 0.5));

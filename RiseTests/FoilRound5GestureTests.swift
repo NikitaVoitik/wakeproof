@@ -111,8 +111,8 @@ final class FoilRound5GestureTests: XCTestCase {
         let thumb = Finger(), roller = Finger()
         s.handle(touch(thumb, .began, thumbAt, 0))
         s.handle(touch(roller, .began, edgeAt, 0.05))
-        // The first-contact frame's pick answers (found no deeper lip): the roll moves from here.
-        s.resolveFirstPick(FoilPick(ident: 0, material: nil), track: ObjectIdentifier(thumb))
+        // The first-contact frame's pick answers (the front face itself): the roll moves from here.
+        s.resolveFirstPick(FoilPick(ident: 0, material: s.materialPoint(at: thumbAt)), track: ObjectIdentifier(thumb))
         s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - dx, y: edgeAt.y), 0.2))
         s.handle(touch(roller, .ended, CGPoint(x: edgeAt.x - dx, y: edgeAt.y), 0.3))
         s.stage.advance(Double(frames) / 60)

@@ -440,7 +440,7 @@ final class FoilSheet {
         // Measuring the tips builds a frame, which asks for the splay again: while the roots are
         // measured there is none; while the fanned tips are measured, it is the splay just found.
         if measuringSplay { return fanCache?.partial }
-        guard let finger = splayFinger, mode == .face || mode == .edge, let day = focusDay, day < 7 else { return nil }
+        guard let finger = splayFinger, mode == .face || mode == .edge, let day = focusDay, day < 7 else { openFan = nil; return nil }
         let pageIndex = currentPage
         let key = FoilFanKey(finger: finger, day: day, page: pageIndex, mode: mode, pose: stage.pose,
                              configs: store.configs, size: size, today: startOfDay(0), week: shownWeek)
@@ -453,7 +453,7 @@ final class FoilSheet {
         let pose = stage.pose
         // One unsplayed deformation for every candidate.
         let flat = stage.dents(pose)
-        var near: [(AlarmConfig, CGPoint)] = []
+        var drawn: [(AlarmConfig, CGPoint)] = []
         var k = 0
         for c in store.configs where dayMask(c) & bit != 0 {
             defer { k += 1 }
@@ -462,8 +462,24 @@ final class FoilSheet {
             // Proximity to the tip as drawn now (its own date's deformed layer), not the flat sheet.
             let p = FoilDeform.screen(FoilMaterialPoint(sheet: occurrencePoint(c, day: day), layer: Double(day)),
                                       pose: pose, dents: flat, layout: layout)
-            if hypot(p.x - finger.x, p.y - finger.y) < 90 { near.append((c, p)) }
+            drawn.append((c, p))
         }
+        // A fan opens within 90 pt of its roots. Once fully open it stays open while the finger keeps
+        // to its row, anywhere along the reach: the finger can then walk every group out, however far
+        // from the stationary root that group's folds stand.
+        var held = false
+        var near = drawn.filter { hypot($0.1.x - finger.x, $0.1.y - finger.y) < 90 }
+        if let open = openFan, open.day == day, open.page == pageIndex, open.mode == mode {
+            let members = drawn.filter { open.ids.contains($0.0.id) }
+            let rowY = members.map(\.1.y).reduce(0, +) / CGFloat(max(members.count, 1))
+            // Anywhere along its row on the glass: beyond the reach's ends the finger still holds the
+            // first or last group out (the reach is narrow edge-on; the finger is not).
+            if members.count > 1, abs(finger.y - rowY) < 90, finger.x >= 0, finger.x <= size.width {
+                near = members
+                held = true
+            }
+        }
+        if !held { openFan = nil }
         guard near.count > 1 else { fanCache = (key, nil, nil); return nil }
         let sorted = near.sorted { ($0.1.x, $0.0.id.uuidString) < ($1.1.x, $1.0.id.uuidString) }
         var f = FoilFan(day: day)
@@ -490,14 +506,18 @@ final class FoilSheet {
             let window = first..<(first + shown)
             let mean = window.map { sorted[$0].1.x }.reduce(0, +) / Double(shown)
             let start = min(max(mean - Double(shown - 1) / 2 * spacing, lo), hi - Double(shown - 1) * spacing)
+            var full = held
             for (i, item) in sorted.enumerated() {
                 // Outside the window a fold keeps to the stationary root (still one of this date's fan).
                 guard window.contains(i) else { f.offsets[FoilOccurrence(id: item.0.id, day: day)] = 0; continue }
                 let target = start + Double(i - first) * spacing
-                let proximity = max(0, 1 - hypot(item.1.x - finger.x, item.1.y - finger.y) / 90)
+                let proximity = held ? 1 : max(0, 1 - hypot(item.1.x - finger.x, item.1.y - finger.y) / 90)
+                if proximity * 1.6 >= 1 { full = true }
                 let sheetX = Self.sheetX(atScreen: target, in: reach)
                 f.offsets[FoilOccurrence(id: item.0.id, day: day)] = (sheetX - rootSheet[i]) * min(1, proximity * 1.6)
             }
+            // Fully open: from here the fan is held along its reach.
+            if full { openFan = (day, pageIndex, mode, Set(sorted.map { $0.0.id }), lo, hi) }
         }
         // The fanned tips, under the deformation actually drawn (the splay just found).
         fanCache = (key, nil, f)
@@ -512,6 +532,9 @@ final class FoilSheet {
     }
 
     @ObservationIgnored private var fanCache: (key: FoilFanKey, fan: FoilFan?, partial: FoilFan?)?
+    /// A fan the finger has fully opened: its date, page, members and screen reach (held while the
+    /// finger stays on its row within the reach).
+    @ObservationIgnored private var openFan: (day: Int, page: Int, mode: Mode, ids: Set<UUID>, lo: Double, hi: Double)?
 
     /// Fanned folds stand this far apart on the glass, and never closer than a fingertip.
     static let fanSpacing = 58.0, fanMinSpacing = 44.0
@@ -929,13 +952,15 @@ final class FoilSheet {
     /// The first-contact frame's pick: the touch keeps the visible triangle's material point (whatever
     /// the sheet has done since), and a roll planted on it takes that point as hinge and pin at once.
     func resolveFirstPick(_ pick: FoilPick, track id: ObjectIdentifier) {
-        if var track = tracks[id], track.firstPickPending {
+        // No answer (no renderer yet) is not a miss: the thumb's first pick stays outstanding.
+        if var track = tracks[id], track.firstPickPending, pick.answered {
             track.firstPickPending = false
             if let m = pick.material { track.material = m }
             tracks[id] = track
             // A roll planted on this thumb has been holding its first visible movement for this answer:
-            // the picked point becomes hinge and pin together (or the estimate, if the pick found none).
-            if track.planted, plantedRoll, plantAwaitingPick { commitPlant(track.material) }
+            // the picked point becomes hinge and pin together; a pick that found no foil abandons the
+            // roll. No answer at all (no renderer yet) leaves it pending until the thumb lifts.
+            if track.planted, plantedRoll, plantAwaitingPick, pick.answered { commitPlant(pick.material) }
         }
         resolvePick(pick.ident, track: id)
     }
@@ -1194,7 +1219,8 @@ final class FoilSheet {
     }
 
     func settleFace() {
-        if plantAwaitingPick { commitPlant(nil) }
+        // The roll is still waiting for the thumb's actual triangle: the settle waits with it.
+        if plantAwaitingPick { pendingSettle = .face; return }
         mode = .face
         splayFinger = nil
         rollProgress = 0
@@ -1209,7 +1235,8 @@ final class FoilSheet {
 
     /// The planted thumb lifted: its point is let go where it is, and a face-on sheet eases home.
     private func releasePlant() {
-        plantAwaitingPick = false
+        // Lifted before its pick answered: the roll never moved, and it is abandoned.
+        if plantAwaitingPick { abandonPlant(); return }
         plantedRoll = false
         // Only the pan constraint goes: the turn, pitch, scale and opening keep running to the endpoint
         // the gesture chose (a face-on settle a few frames in must not strand the week half open).
@@ -1255,7 +1282,7 @@ final class FoilSheet {
     /// Holds a planted roll part-way (debug capture): the thumb's material point under its pixel.
     func freezePlantedRoll(thumb: CGPoint, _ t: Double) {
         plantRoll(at: thumb)
-        commitPlant(nil)
+        commitPlant(materialPoint(at: thumb))
         shownTouches = [thumb, CGPoint(x: size.width - 20, y: thumb.y + 40)]
         freezeRoll(t)
     }
@@ -1272,7 +1299,7 @@ final class FoilSheet {
     }
 
     func settleEdge() {
-        if plantAwaitingPick { commitPlant(nil) }
+        if plantAwaitingPick { pendingSettle = .edge; return }
         mode = .edge
         rollProgress = 1
         if !plantedRoll, stage.pose.roll == 0 {
@@ -1375,6 +1402,8 @@ final class FoilSheet {
     func plantRoll(at screenPoint: CGPoint, thumb: ObjectIdentifier? = nil) {
         plantedRoll = true
         plantPixel = screenPoint
+        pendingSettle = nil
+        progressBeforePlant = rollProgress
         let first = thumb.flatMap { tracks[$0] }
         if let known = first?.material {
             // A deeper lip stays that lip: the thumb's own first-contact answer.
@@ -1382,47 +1411,55 @@ final class FoilSheet {
             commitPlant(known)
             return
         }
-        // Nothing moves yet; the front-face estimate is only the fallback if the pick finds no foil.
+        // Nothing moves and nothing settles until the pick answers (no timeout, no estimate committed):
+        // the front-face estimate only holds the pixel while the sheet stands still.
         plantAwaitingPick = true
         let pixel = screenPoint
         stage.pin = materialPoint(at: pixel).map { FoilPin(material: $0, pixel: pixel) }
         // The thumb's pick is already in flight (resolveFirstPick commits it); otherwise ask now.
-        if first?.firstPickPending == true { scheduleCommitFallback(); return }
+        if first?.firstPickPending == true { return }
         stage.pickMaterial(pixel) { [weak self] pick in
-            guard let self, self.plantedRoll, self.plantAwaitingPick, self.plantPixel == pixel else { return }
+            guard let self, self.plantedRoll, self.plantAwaitingPick, self.plantPixel == pixel, pick.answered else { return }
             self.commitPlant(pick.material)
         }
-        scheduleCommitFallback()
     }
 
     /// The roll is holding its first movement for the pick.
     @ObservationIgnored private(set) var plantAwaitingPick = false
     @ObservationIgnored private var plantPixel: CGPoint?
-    @ObservationIgnored private var plantFallback: Task<Void, Never>?
-
-    /// A pick that never answers (no renderer, a lost frame) must not freeze the roll: after a few
-    /// frames the front-face estimate is committed instead.
-    private func scheduleCommitFallback() {
-        plantFallback?.cancel()
-        plantFallback = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(150))
-            guard let self, !Task.isCancelled, self.plantAwaitingPick else { return }
-            self.commitPlant(nil)
-        }
-    }
+    /// A settle the roller asked for (lifting early) while the pick was outstanding: it runs on the answer.
+    private enum PendingSettle { case face, edge }
+    @ObservationIgnored private var pendingSettle: PendingSettle?
+    @ObservationIgnored private var progressBeforePlant = 0.0
 
     /// The thumb's material point is known: it becomes the hinge (roll centre and depth) and the pin at
-    /// the thumb's pixel together, and any roll progress recorded meanwhile is shown.
+    /// the thumb's pixel together, and any roll progress recorded meanwhile is shown (or the settle the
+    /// roller already chose runs). `nil` is a genuine miss, the pick found no foil: the roll is abandoned.
     func commitPlant(_ material: FoilMaterialPoint?) {
         guard plantAwaitingPick, let pixel = plantPixel else { return }
+        guard let m = material else { abandonPlant(); return }
         plantAwaitingPick = false
-        plantFallback?.cancel()
-        plantFallback = nil
-        guard let m = material ?? stage.pin?.material ?? materialPoint(at: pixel) else { return }
         let z = FoilDeform.position(m, pose: stage.pose, dents: stage.dents(stage.pose)).p.z
         stage.set { $0.anchor = pixel; $0.anchorZ = z; $0.rollCenter = m.sheet }
         stage.pin = FoilPin(material: m, pixel: pixel)
-        if rollProgress > 0, tracks.values.contains(where: { $0.role == .roll }) { applyRoll(rollProgress) }
+        if let settle = pendingSettle {
+            pendingSettle = nil
+            if settle == .edge { settleEdge() } else { settleFace() }
+        } else if rollProgress > 0, tracks.values.contains(where: { $0.role == .roll }) {
+            applyRoll(rollProgress)
+        }
+    }
+
+    /// The planted roll ends without ever having moved: its roller rolls nothing more, the estimate's
+    /// pin goes, and the sheet stays exactly as it was before the second finger came.
+    private func abandonPlant() {
+        plantAwaitingPick = false
+        plantedRoll = false
+        pendingSettle = nil
+        plantPixel = nil
+        rollProgress = progressBeforePlant
+        stage.pin = nil
+        tracks = tracks.mapValues { var v = $0; if v.role == .roll { v.role = .ignore }; return v }
     }
 
     /// The front face's material point under a pixel at the current pose: the eye ray meets the

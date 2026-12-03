@@ -225,6 +225,19 @@ struct MorningKey: Codable, Hashable, Sendable {
     var attempt: Int
 }
 
+extension MorningKey {
+    /// The occurrence and attempt as text, carried by a system action (AlarmKit keeps one alarm ID
+    /// for a check across every morning, so the ID alone never says which morning armed it).
+    /// Exact: the occurrence round-trips to the same instant.
+    var token: String { "\(occurrence.timeIntervalSinceReferenceDate)|\(attempt)" }
+
+    init?(configID: UUID, token: String) {
+        let parts = token.split(separator: "|")
+        guard parts.count == 2, let t = Double(parts[0]), let a = Int(parts[1]) else { return nil }
+        self.init(configID: configID, occurrence: Date(timeIntervalSinceReferenceDate: t), attempt: a)
+    }
+}
+
 /// How Rise knows a backup rang.
 enum RingEvidence: String, Codable, Sendable {
     /// Seen alerting while Rise was in the foreground.

@@ -90,9 +90,9 @@ final class FoilRound9MorningTests: XCTestCase {
         let c = firstTrain()
         var st = PersistedState()
         st.configs = [c]
-        _ = finishMorning(&st, c, day: 7)
+        let check = finishMorning(&st, c, day: 7)
         // The deadline rings at 07:01 (the restarted attempt's first ring); its Mission button settles first.
-        let key = try XCTUnwrap(st.resolveRing(alarm: WakePlanner.deadlineID(configID: c.id), configID: c.id, at: at(7, 1, 10)))
+        let key = try XCTUnwrap(st.resolveRing(alarm: WakePlanner.deadlineID(configID: c.id), configID: c.id, armedFor: check, at: at(7, 1, 10)))
         XCTAssertEqual(key.attempt, 1)
         XCTAssertEqual(key.occurrence, at(7, 1))
         let entry = try XCTUnwrap(st.entry(morning: key, at: at(7, 1, 20)))
@@ -200,6 +200,7 @@ final class FoilRound9MorningTests: XCTestCase {
         let nap = FoilDefaults.nap(minutes: 20, now: at(6, 23, 47), calendar: cal)
         var st = PersistedState()
         st.configs = [nap]
+        st.mainArming[nap.id] = .refused
         let refused = AlarmScheduler.napDialog(nap, state: st)
         XCTAssertFalse(refused.contains("Nap set"), refused)
         XCTAssertTrue(refused.contains("isn't armed"), refused)

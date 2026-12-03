@@ -1263,6 +1263,9 @@ struct FoilPhoto: View {
     @State private var gate = FoilForegroundGate()
     /// The opening is on screen (between its appearing and disappearing).
     @State private var shown = false
+    /// Whether the opening is on screen with nothing presented over it, asked this instant: a cover
+    /// revokes its capture like leaving the foreground, and it is asked again right before release.
+    @State private var watch = FoilCaptureWatch()
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1291,6 +1294,7 @@ struct FoilPhoto: View {
                 if checking { Text("sampling…").font(.foil(13)).engraved() }
             }
             .frame(maxWidth: .infinity)
+            .background(FoilCoverProbe(watch: watch) { covered in cover(covered) })
             .onGeometryChange(for: CGSize.self) { $0.size } action: { box = $0 }
             .frame(height: 380)
             .clipShape(.rect(cornerRadius: 26))
@@ -1333,8 +1337,8 @@ struct FoilPhoto: View {
         // a frame or measurement that arrives after that is rejected.
         .onForeground { active in
             if active {
-                // Back in front, the camera returns only to an opening still shown.
-                guard !gate.active, shown else { return }
+                // Back in front, the camera returns only to an opening still shown and uncovered.
+                guard !gate.active, shown, watch.uncovered else { return }
                 gate.enter()
                 if frozen == nil, !registered { camera.start() }
             } else {
@@ -1346,8 +1350,25 @@ struct FoilPhoto: View {
         }
     }
 
+    /// Something presented over the opening (or taken off it): covered, its session ends exactly
+    /// as when Rise leaves the foreground, so a frame or measurement in flight is void; shown again,
+    /// the opening looks out afresh.
+    private func cover(_ covered: Bool) {
+        if covered {
+            guard gate.active else { return }
+            gate.leave()
+            camera.stop()
+            checking = false
+            if !registered { frozen = nil; aligned = false }
+        } else {
+            guard shown, !gate.active, UIApplication.shared.applicationState == .active else { return }
+            gate.enter()
+            if frozen == nil, !registered { camera.start() }
+        }
+    }
+
     private func sample() {
-        guard !checking, !registered, gate.active else { return }
+        guard !checking, !registered, gate.active, watch.uncovered else { return }
         checking = true
         let token = gate.session
         camera.capture { image in
@@ -1401,10 +1422,12 @@ struct FoilPhoto: View {
         }
         unmeasured = false
         shift = offset
+        let w = watch
         for step in Self.afterRegistration(held: DebugScene.held) {
-            // Each step only while this opening still owns its capture: one that disappeared (or
-            // lost the foreground) during the pauses commits and releases nothing.
-            guard gate.accepts(token) else { return }
+            // Each step only while this opening still owns its capture: one that disappeared, was
+            // covered or lost the foreground during the pauses commits and announces nothing. Once
+            // announced, the release itself waits for the opening to be shown again (see below).
+            if step != .release { guard gate.accepts(token) else { return } }
             switch step {
             case .commit: commitLayer()
             case .align:
@@ -1416,7 +1439,9 @@ struct FoilPhoto: View {
                 FoilHaptics.knock()
             case .release:
                 try? await Task.sleep(for: .milliseconds(900))
-                onSolved()
+                // Asked again immediately before releasing: a covered opening (or Rise not in
+                // front) waits until it is shown again; a dismissed one releases nothing.
+                if await w.awaitRelease() { onSolved() }
             }
         }
     }
@@ -1833,13 +1858,16 @@ struct FoilScanner: UIViewControllerRepresentable {
 
         private func report(_ all: [RecognizedItem], in s: DataScannerViewController) {
             guard owns else { refresh(); return }
-            let seen = all.compactMap { item -> (FoilCode, VNBarcodeObservation, UUID)? in
+            let seen = all.compactMap { item -> (FoilCode, VNBarcodeObservation, UUID, CGPoint)? in
                 if case .barcode(let b) = item, let p = b.payloadStringValue {
-                    return (FoilCode(payload: p, symbology: b.observation.symbology), b.observation, item.id)
+                    let q = item.bounds
+                    let mid = CGPoint(x: (q.topLeft.x + q.topRight.x + q.bottomLeft.x + q.bottomRight.x) / 4,
+                                      y: (q.topLeft.y + q.topRight.y + q.bottomLeft.y + q.bottomRight.y) / 4)
+                    return (FoilCode(payload: p, symbology: b.observation.symbology), b.observation, item.id, mid)
                 }
                 return nil
             }.first
-            guard var (code, observation, track) = seen else {
+            guard var (code, observation, track, at) = seen else {
                 sighting.see(nil)
                 onValue(nil)
                 return
@@ -1852,6 +1880,7 @@ struct FoilScanner: UIViewControllerRepresentable {
             onValue(code)
             guard code.observed == nil, let asked = sighting.beginReading() else { return }
             let session = gate.session
+            let viewSize = s.view.bounds.size
             Task { @MainActor in
                 defer { sighting.endReading(asked) }
                 guard let still = try? await s.capturePhoto() else { return }
@@ -1860,8 +1889,14 @@ struct FoilScanner: UIViewControllerRepresentable {
                 guard let cg = FoilPhotoFrame.upright(still, maxSide: 2048) else { return }
                 let request = VNDetectBarcodesRequest()
                 try? VNImageRequestHandler(cgImage: cg, orientation: .up).perform([request])
-                let o = request.results?.first { $0.payloadStringValue == code.payload && $0.symbology == code.symbology }
-                guard let o, let m = FoilSymbol.observed(o, in: cg) else { return }
+                // The bars of the code being tracked, found where it was tracked: a neighbouring code
+                // with the same value is never taken for it.
+                let results = request.results ?? []
+                guard let near = FoilStillMatch.stillPoint(at, view: viewSize, still: CGSize(width: cg.width, height: cg.height)),
+                      let i = FoilStillMatch.pick(results.map { .init(payload: $0.payloadStringValue, symbology: $0.symbology,
+                                                                      center: FoilStillMatch.center(of: $0)) },
+                                                  payload: code.payload, symbology: code.symbology, near: near),
+                      let m = FoilSymbol.observed(results[i], in: cg) else { return }
                 // And again before keeping it: still this sighting of this code.
                 guard owns, gate.session == session, sighting.store(m, asked: asked) else { return }
                 var updated = code
@@ -1884,12 +1919,143 @@ final class FoilCaptureWatch {
     private var attached = false
     private(set) var hostVisible = true
 
-    func attach(_ v: UIView?, hostVisible: Bool) { view = v; attached = true; self.hostVisible = hostVisible }
-    func detach() { view = nil; attached = false }
+    /// The opening has been dismissed (its view taken down): nothing it began may be saved or released.
+    private(set) var dismissed = false
+
+    func attach(_ v: UIView?, hostVisible: Bool) { view = v; attached = true; dismissed = false; self.hostVisible = hostVisible }
+    func detach() { view = nil; attached = false; dismissed = true }
     func setHost(_ v: Bool) { hostVisible = v }
 
     /// The host shows it AND it is on screen with nothing presented over it, this instant.
     var owns: Bool { attached && FoilCaptureOwnership.owns(hostVisible: hostVisible, onTop: FoilScanner.onTop(view)) }
+
+    /// The opening is on screen with nothing presented over it, this instant (whatever the host
+    /// says about its camera: a finished opening stops looking but may still be released).
+    var uncovered: Bool { attached && FoilScanner.onTop(view) }
+
+    /// Waits until the opening may release its layer, asked again immediately before releasing:
+    /// true once it is uncovered with Rise in front, false if it is dismissed first.
+    func awaitRelease() async -> Bool {
+        while true {
+            let foreground = UIApplication.shared.applicationState == .active
+            switch FoilReleaseGate.decide(dismissed: dismissed, foreground: foreground, uncovered: uncovered) {
+            case .release: return true
+            case .abandon: return false
+            case .wait: try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+}
+
+/// When a layer whose opening looked out may be released. Asked immediately before releasing, never
+/// from an earlier answer: a dismissed opening releases nothing, a covered one (or one while Rise is
+/// not in front) waits until it is shown again. Pure, so it can be tested.
+enum FoilReleaseGate {
+    enum Decision: Equatable { case release, wait, abandon }
+    static func decide(dismissed: Bool, foreground: Bool, uncovered: Bool) -> Decision {
+        if dismissed { return .abandon }
+        return foreground && uncovered ? .release : .wait
+    }
+}
+
+/// An invisible view inside a camera opening: attaches `watch` to it, and every display frame tells
+/// the host when something is presented over the opening (or taken off it again).
+struct FoilCoverProbe: UIViewRepresentable {
+    let watch: FoilCaptureWatch
+    var onCover: (Bool) -> Void = { _ in }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        watch.attach(v, hostVisible: true)
+        context.coordinator.start(watch)
+        return v
+    }
+    func updateUIView(_ v: UIView, context: Context) { context.coordinator.onCover = onCover }
+    static func dismantleUIView(_ v: UIView, coordinator: Coordinator) { coordinator.stop() }
+    func makeCoordinator() -> Coordinator { Coordinator(onCover: onCover) }
+
+    @MainActor
+    final class Coordinator {
+        var onCover: (Bool) -> Void
+        private var link: CADisplayLink?
+        private weak var watch: FoilCaptureWatch?
+        private var covered: Bool?
+        init(onCover: @escaping (Bool) -> Void) { self.onCover = onCover }
+
+        func start(_ w: FoilCaptureWatch) {
+            watch = w
+            let l = CADisplayLink(target: FoilFrameTick { [weak self] in self?.tick() }, selector: #selector(FoilFrameTick.tick))
+            l.add(to: .main, forMode: .common)
+            link = l
+        }
+        private func tick() {
+            guard let w = watch else { return }
+            let c = !w.uncovered
+            // Not yet in a window on its first frames: only a change after it was first seen counts.
+            if covered == nil { if !c { covered = false }; return }
+            guard c != covered else { return }
+            covered = c
+            onCover(c)
+        }
+        func stop() {
+            link?.invalidate(); link = nil
+            watch?.detach()
+        }
+    }
+}
+
+/// Which code in a still is the one the camera was tracking. Two codes can carry the same value and
+/// symbology but different bars; the still's code is the one at the tracked code's position (mapped
+/// from the opening, which shows the camera aspect-filled), and none if that is ambiguous or far.
+/// Pure, so it can be tested.
+enum FoilStillMatch {
+    struct Candidate: Equatable {
+        let payload: String?
+        let symbology: VNBarcodeSymbology
+        /// Centre in the upright still, as a fraction of its width and height (y down).
+        let center: CGPoint
+    }
+
+    /// A point in the opening (view points) as a fraction of the upright still it aspect-fills.
+    static func stillPoint(_ p: CGPoint, view: CGSize, still: CGSize) -> CGPoint? {
+        guard view.width > 0, view.height > 0, still.width > 0, still.height > 0 else { return nil }
+        let k = max(view.width / still.width, view.height / still.height)
+        let shown = CGSize(width: view.width / k, height: view.height / k)
+        let origin = CGPoint(x: (still.width - shown.width) / 2, y: (still.height - shown.height) / 2)
+        let x = origin.x + p.x / view.width * shown.width
+        let y = origin.y + p.y / view.height * shown.height
+        return CGPoint(x: x / still.width, y: y / still.height)
+    }
+
+    /// The candidate with the tracked code's value at the tracked position: the nearest within
+    /// `reach` (fraction of the still), and clearly nearer than any other same-valued code.
+    static func pick(_ candidates: [Candidate], payload: String, symbology: VNBarcodeSymbology, near p: CGPoint,
+                     reach: CGFloat = 0.2) -> Int? {
+        let same = candidates.indices.filter { candidates[$0].payload == payload && candidates[$0].symbology == symbology }
+        let ranked = same.map { i -> (Int, CGFloat) in
+            let c = candidates[i].center
+            return (i, hypot(c.x - p.x, c.y - p.y))
+        }.sorted { $0.1 < $1.1 }
+        guard let best = ranked.first, best.1 <= reach else { return nil }
+        if ranked.count > 1, ranked[1].1 < best.1 * 1.5 + 0.02 { return nil }
+        return best.0
+    }
+
+    /// A Vision observation's centre as a fraction of an upright image (Vision's y runs up).
+    static func center(of o: VNBarcodeObservation) -> CGPoint {
+        CGPoint(x: o.boundingBox.midX, y: 1 - o.boundingBox.midY)
+    }
+}
+
+/// One opening's hold on the camera, kept in a reference so it is still answerable after the
+/// opening's view is gone: every change of which opening looks out (opened, covered, replaced,
+/// dismissed) advances it, and a capture stamped with an older generation is void.
+@MainActor
+final class FoilOpeningLease {
+    private(set) var generation = 0
+    func revoke() { generation += 1 }
 }
 
 /// A display-link target that does not retain its owner.
@@ -2309,6 +2475,10 @@ struct FoilScan: View {
     @State private var frozenInstant = false
     /// Whether the cut owns the camera this instant: asked again before the layer is released.
     @State private var watch = FoilCaptureWatch()
+    /// Whether the cut is on screen with nothing over it: asked again immediately before the
+    /// layer is released, after the pause that lets "Embossed" be seen (the scanner itself has
+    /// stopped by then, so its own watch no longer answers for the cut).
+    @State private var releaseWatch = FoilCaptureWatch()
 
     init(step: MissionStep, expected: FoilCode?, onSolved: @escaping () -> Void) {
         self.step = step
@@ -2371,6 +2541,7 @@ struct FoilScan: View {
                                     .onEnded { _ in see(nil) })
                         }
                     }
+                    .background(FoilCoverProbe(watch: releaseWatch))
                     .frame(height: 150)
                     .clipShape(.rect(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(LinearGradient(colors: [.black, FoilInk.bone.opacity(0.35)], startPoint: .top, endPoint: .bottom), lineWidth: 1.4))
@@ -2430,7 +2601,13 @@ struct FoilScan: View {
         done = true
         FoilHaptics.knock()
         commitLayer()
-        Task { try? await Task.sleep(for: .milliseconds(650)); onSolved() }
+        let w = releaseWatch
+        Task {
+            try? await Task.sleep(for: .milliseconds(650))
+            // Released only by a cut still shown, uncovered, with Rise in front: covered during the
+            // pause it waits to be shown again; dismissed, it releases nothing.
+            if await w.awaitRelease() { onSolved() }
+        }
     }
 
     /// The lip under the cut: a strip of the same foil, its upper edge the cut's lower lip.

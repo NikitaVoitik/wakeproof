@@ -259,7 +259,7 @@ final class FoilStage {
     /// The object and the material point of the visible triangle under `point`.
     func pickMaterial(_ point: CGPoint, completion: @escaping (FoilPick) -> Void) {
         // Always delivered after the caller has recorded the touch, like a GPU readback.
-        guard let view, let renderer else { DispatchQueue.main.async { completion(FoilPick(ident: 0, material: nil)) }; return }
+        guard let view, let renderer else { DispatchQueue.main.async { completion(FoilPick(ident: 0, material: nil, answered: false)) }; return }
         renderer.pick(point, in: view, completion: completion)
     }
 }

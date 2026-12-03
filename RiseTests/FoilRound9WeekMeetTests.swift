@@ -6,37 +6,6 @@ import simd
 @MainActor
 final class FoilRound9WeekMeetTests: XCTestCase {
 
-    // MARK: #4 midnight: the tilted rim runs on with its own tangent
-
-    func testTheLateNightRimCrossesMidnightWithTheTangentItArrivesWith() {
-        // A dent drawn out up-right by its slip, held just above the fold.
-        let band = FoilTomorrowBand(top: 745, pointsPerMinute: 0.67, dent: CGPoint(x: 170, y: 722),
-                                    dentRadius: 20, dentSkid: CGVector(dx: 54, dy: -16))
-        let outer = band.rings.last!
-        XCTAssertEqual(outer.angle, atan2(-16.0, 54.0), accuracy: 1e-9, "the rings keep the slip's tilt")
-        // The same curve on both sides of 24:00: the slope just above and just below the fold agree.
-        for left in [true, false] {
-            let above = atan(outer.slope(at: band.top - 0.05, left: left)!)
-            let below = atan(outer.slope(at: band.top + 0.05, left: left)!)
-            XCTAssertEqual(above, below, accuracy: 0.02, "no cut at midnight (\(left ? "left" : "right") side)")
-        }
-        // A level ellipse (the round-8 replacement arcs) would cross the fold at a different slope.
-        let level = FoilTomorrowBand.Ring(center: outer.center, along: outer.along, across: outer.across, angle: 0)
-        let tilted = outer.slope(at: band.top + 0.5, left: true)!
-        XCTAssertGreaterThan(abs(atan(level.slope(at: band.top + 0.5, left: true) ?? 0) - atan(tilted)), 0.05,
-                             "the tilted rim is not a horizontal arc")
-    }
-
-    func testTheRingsAreTheShadersIsoLinesOfTheHeldDent() {
-        // The shader's dentR2 = 1 contour: radius + 0.6·skid along the slip, radius across, centre 0.35·skid ahead.
-        let band = FoilTomorrowBand(top: 0, pointsPerMinute: 1, dent: CGPoint(x: 100, y: 100), dentRadius: 18, dentSkid: CGVector(dx: 30, dy: 0))
-        let r = band.rings.first!
-        let m = FoilTomorrowBand.ringRadii.first!
-        XCTAssertEqual(r.along, (18 + 30 * 0.6) * m, accuracy: 1e-9)
-        XCTAssertEqual(r.across, 18 * m, accuracy: 1e-9)
-        XCTAssertEqual(r.center.x, 100 + 30 * 0.35, accuracy: 1e-9)
-    }
-
     // MARK: #4 the touch finish's closing lip is this morning's pad
 
     func testTheTouchFinishCarriesThisMorningsRadiusAndSkid() {

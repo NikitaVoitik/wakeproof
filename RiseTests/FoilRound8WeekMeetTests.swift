@@ -152,10 +152,10 @@ final class FoilRound8WeekMeetTests: XCTestCase {
 
     func testTheLateNightRimCarriesAcrossTheFoldAndTheRulesStopForIt() {
         let band = FoilTomorrowBand(top: 745, pointsPerMinute: 1, dent: CGPoint(x: 170, y: 722), dentRadius: 22)
-        XCTAssertFalse(band.rings.isEmpty)
-        let outer = band.rings.last!
-        XCTAssertGreaterThan(outer.bottom, 745, "the outer ring reaches past the fold")
-        XCTAssertNotNil(band.ringGap(at: 750), "a rule just past the fold stops where the rim runs")
+        XCTAssertFalse(band.strokes.isEmpty)
+        let outer = band.strokes.last!
+        XCTAssertGreaterThan(outer.bottom, 745, "the outer stroke runs on past the fold")
+        XCTAssertNotNil(band.ringGap(at: 746), "a rule just past the fold stops where the rim runs")
         XCTAssertNil(band.ringGap(at: outer.bottom + 5), "below the rim the rules run whole")
     }
 }
