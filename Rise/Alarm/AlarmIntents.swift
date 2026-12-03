@@ -38,14 +38,27 @@ struct StartMissionIntent: LiveActivityIntent {
     @Parameter(title: "Config ID")
     var configID: String
 
-    init(alarmID: String, configID: String) {
+    /// Fired from a test alarm (either design's Test): run its frozen chain without touching
+    /// any morning. Its `configID` is `test:<test request ID>`.
+    @Parameter(title: "Test", default: false)
+    var isTest: Bool
+
+    /// The test request this alarm rang for (its AlarmKit alarm carries the same identity).
+    private var testID: UUID? {
+        if configID.hasPrefix("test:") { return UUID(uuidString: String(configID.dropFirst(5))) }
+        return isTest ? UUID(uuidString: alarmID) : nil
+    }
+
+    init(alarmID: String, configID: String, isTest: Bool = false) {
         self.alarmID = alarmID
         self.configID = configID
+        self.isTest = isTest
     }
 
     init() {
         self.alarmID = ""
         self.configID = ""
+        self.isTest = false
     }
 
     @MainActor
@@ -54,7 +67,7 @@ struct StartMissionIntent: LiveActivityIntent {
             try? AlarmManager.shared.stop(id: id)
             AlarmScheduler.noteRing(alarmID: id, evidence: .opened)
         }
-        if configID.hasPrefix("test:"), let test = UUID(uuidString: String(configID.dropFirst(5))) {
+        if let test = testID {
             AlarmScheduler.beginTest(id: test)
         } else {
             // Bound to the morning of the alarm that rang (main, backup, check or deadline), not

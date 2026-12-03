@@ -41,7 +41,9 @@ struct RiseApp: App {
     @MainActor
     private func openPendingMission() {
         let store = AlarmStore.shared
-        guard !DebugScene.active, store.pendingMission == nil, store.state.entry(at: Date()) != nil else { return }
+        // The Caustic Chamber opens on its Ignition Override instead (the ringing prism; tap the
+        // beam to plunge in); the alarm's own Mission button still lands inside the mission.
+        guard !DebugScene.active, !CausticDesign.ignitionOverrideOnLaunch, store.pendingMission == nil, store.state.entry(at: Date()) != nil else { return }
         AlarmScheduler.beginMission(configID: nil, morning: store.state.entry(at: Date())?.morning)
     }
 

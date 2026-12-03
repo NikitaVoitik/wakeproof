@@ -16,7 +16,7 @@ a = p.parse_args()
 scenes = {s[0]: s for s in capture.FOIL_SCENES}
 name, _, make, extra, actions, settle, _ = scenes[a.scene]
 dev = capture.Device(a.ad, None)
-extra = dict(extra, **dict(kv.split("=", 1) for kv in a.set))
+extra = dict(capture.FOIL_DESIGN, **extra, **dict(kv.split("=", 1) for kv in a.set))
 dev.launch(capture.base_values(make(), extra))
 time.sleep(a.settle if a.settle is not None else settle)
 for action in actions:

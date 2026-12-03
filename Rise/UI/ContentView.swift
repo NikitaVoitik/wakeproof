@@ -19,12 +19,18 @@ struct ContentView: View {
     @AppStorage("rise.onboarded") private var onboarded = false
 
     var body: some View {
-        if FoilDesign.isActive {
-            // The foil never moves for the keyboard; its working text lifts itself above it.
-            FoilRoot()
-                .ignoresSafeArea(.keyboard)
-        } else {
+        // One setting picks the design (RiseDesign); switching swaps this root live.
+        if RiseDesign.reedglassForDebug {
             reedglass
+        } else {
+            switch RiseDesignSetting.shared.design {
+            case .caustic:
+                CausticChamberView()
+            case .foil:
+                // The foil never moves for the keyboard; its working text lifts itself above it.
+                FoilRoot()
+                    .ignoresSafeArea(.keyboard)
+            }
         }
     }
 
@@ -332,7 +338,7 @@ struct ContentView: View {
         Task {
             do {
                 await AlarmScheduler.requestAuthorization()
-                try await AlarmScheduler.scheduleTestAlarm(id: UUID())
+                try await AlarmScheduler.scheduleTestAlarm(for: store.configs.first { $0.enabled && !$0.isQuick })
                 withAnimation { testScheduled = true }
                 try? await Task.sleep(for: .seconds(15))
             } catch {}

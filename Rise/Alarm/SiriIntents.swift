@@ -125,5 +125,14 @@ struct RiseShortcuts: AppShortcutsProvider {
             shortTitle: "Next Alarm",
             systemImageName: "clock"
         )
+        AppShortcut(
+            intent: SwitchRiseDesignIntent(),
+            phrases: [
+                "Switch \(.applicationName) design",
+                "Change \(.applicationName) design",
+            ],
+            shortTitle: "Switch Rise design",
+            systemImageName: "rectangle.2.swap"
+        )
     }
 }

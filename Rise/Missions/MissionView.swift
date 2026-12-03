@@ -16,9 +16,9 @@ struct MissionView: View {
         _stepIndex = State(initialValue: min(pending.startAt, max(pending.steps.count - 1, 0)))
     }
 
-    private var config: AlarmConfig? { pending.configID.flatMap(store.config(id:)) }
+    private var config: AlarmConfig? { pending.configID.flatMap(store.config(id:)) ?? FoilTestChain.snapshot(id: pending.testID) }
     private var session: WakeSession? {
-        guard !pending.preview, let id = pending.configID, let s = store.session(for: id), s.isActive(at: .now) else { return nil }
+        guard !pending.isPractice, let id = pending.configID, let s = store.session(for: id), s.isActive(at: .now) else { return nil }
         return s
     }
     private var step: MissionStep { pending.steps.indices.contains(stepIndex) ? pending.steps[stepIndex] : MissionStep(kind: .none) }
@@ -73,7 +73,7 @@ struct MissionView: View {
     private var title: String {
         if pending.isCheck { return "Wake-up check" }
         let name = config?.displayLabel ?? "Test alarm"
-        let base = pending.preview ? "Practice · \(name)" : name
+        let base = pending.isTest ? "Test · \(name)" : pending.preview ? "Practice · \(name)" : name
         return pending.steps.count > 1 ? "\(base) · \(stepIndex + 1) of \(pending.steps.count)" : base
     }
 
@@ -204,7 +204,7 @@ struct MissionView: View {
         guard outcome == nil else { return }
         if stepIndex + 1 < pending.steps.count {
             stepIndex += 1
-            if !pending.preview { AlarmScheduler.missionStepDone(configID: pending.configID, completed: stepIndex) }
+            if !pending.isPractice { AlarmScheduler.missionStepDone(configID: pending.configID, completed: stepIndex) }
             AccessibilityNotification.Announcement("Done. Mission \(stepIndex + 1) of \(pending.steps.count): \(step.kind.title)").post()
         } else {
             solved()
@@ -217,7 +217,7 @@ struct MissionView: View {
         guard outcome == nil else { return }
         let now = Date()
         let check: Date? = {
-            guard !escaped, !pending.isCheck, !pending.preview, let config, config.wakeCheckMinutes > 0,
+            guard !escaped, !pending.isCheck, !pending.isPractice, let config, config.wakeCheckMinutes > 0,
                   session?.phase == .mission else { return nil }
             return now.addingTimeInterval(TimeInterval(config.wakeCheckMinutes * 60))
         }()
@@ -228,9 +228,11 @@ struct MissionView: View {
             check: check,
             wasCheck: pending.isCheck,
             escaped: escaped,
-            preview: pending.preview
+            preview: pending.isPractice
         )
-        if !pending.preview {
+        if pending.isTest {
+            AlarmScheduler.finishTest(id: pending.testID, clearPending: false)
+        } else if !pending.preview {
             // Silence and cancel now; the finale clears the screen when it's done.
             Task { await AlarmScheduler.completeMission(configID: pending.configID, clearPending: false, escaped: escaped) }
         }

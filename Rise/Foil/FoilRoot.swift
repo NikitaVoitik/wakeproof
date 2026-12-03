@@ -1,14 +1,6 @@
 import AlarmKit
 import SwiftUI
 
-/// Which design the app shows. "Meet Me Here" (Foil) unless launched with
-/// `-RiseDesign reedglass`.
-enum FoilDesign {
-    static var isActive: Bool {
-        (UserDefaults.standard.string(forKey: "RiseDesign") ?? "foil") == "foil"
-    }
-}
-
 /// Home and morning for the Foil design: the sheet, with the mission chain
 /// presented over it whenever a morning is pending.
 struct FoilRoot: View {

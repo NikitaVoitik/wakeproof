@@ -273,6 +273,8 @@ def foil_history_restart():
 
 
 FOIL = {"RiseScene": "foil"}
+# Foil scenes run the Foil design (the app default is the Caustic Chamber).
+FOIL_DESIGN = {"RiseDesign": "foil"}
 FOIL_SCENES = [
     ("foil-empty", "Empty sheet", lambda: state([]), {}, [], 1.5, "dark"),
     ("foil-fresh", "Fresh install: nothing asked yet", lambda: state([]), {"rise.onboarded": False, "RiseFakeAuthorized": False, "RiseFakeUndetermined": True}, [], 1.8, "dark"),
@@ -407,7 +409,8 @@ class Device:
 
 
 def base_values(scene_state, extra):
-    values = {"rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False, "RiseHideLabels": False, "RiseScanSymbol": "", "RiseSeat": -1.0, "RiseHandsFree": -1.0, "RiseBeat": -1.0, "RiseRoll": -1.0,
+    # RiseDesign: caustic (the app default) unless a scene list says otherwise (Foil scenes: foil).
+    values = {"RiseDesign": "caustic", "rise.onboarded": True, "RiseFakeAuthorized": True, "RiseFakeUndetermined": False, "RiseScene": "", "RiseShakeCount": 0, "RiseSceneConfig": A, "RiseFakeCamera": False, "RiseChainStep": 0, "RiseHeld": False, "RiseHideLabels": False, "RiseScanSymbol": "", "RiseSeat": -1.0, "RiseHandsFree": -1.0, "RiseBeat": -1.0, "RiseRoll": -1.0,
               **HEALTHY, "rise.state.v1": json.dumps(scene_state).encode()}
     values.update(extra)
     return values
@@ -499,6 +502,119 @@ def dev_shot(dev, raw, name):
     return path
 
 
+# --- The Caustic Chamber (Rise/Caustic) ---------------------------------------
+# One screenshot per screen and moment, dark only, into evals/design/caustic-shots/.
+# Run with --caustic (optionally --only <names>). Every key below is a launch
+# argument read by Rise/Caustic/CausticDebugScenes.swift or a Caustic mission.
+
+BENCH_CHAIN = [dict(kind="math", difficulty="normal"), dict(kind="photo", difficulty="normal"),
+               dict(kind="scan", difficulty="normal"), dict(kind="typing", difficulty="hard")]
+CODE = "4006381333931"
+
+
+def bench_state():
+    return state(typical(chain=BENCH_CHAIN, check=10, payload=CODE, photo="debug"))
+
+
+def bench_oneoff_state():
+    s = bench_state()
+    s["configs"][0]["weekdays"] = []
+    s["configs"][0]["label"] = "DENTIST"
+    return s
+
+
+def mstate(kind, difficulty="normal", **kw):
+    return mission_state(kind, chain=[dict(kind=kind, difficulty=difficulty)], **kw)
+
+
+THREE = [dict(kind="math"), dict(kind="memory"), dict(kind="order")]
+
+
+def no_missions(s):
+    s["configs"][0]["missions"] = []
+    return s
+
+
+def with_check(s):
+    s["configs"][0]["wakeCheckMinutes"] = 10
+    return s
+
+
+def scan_state():
+    s = mstate("scan")
+    s["configs"][0]["scanPayload"] = CODE
+    return s
+
+
+CAUSTIC_SCENES = [
+    # name, state factory, extra launch values, settle seconds
+    ("zenith", lambda: state(typical(chain=CHAIN, check=10)), {}, 1.5),
+    ("zenith-tilt", lambda: state(typical(chain=CHAIN, check=10)), {"RiseCausticTilt": "4,-3"}, 1.5),
+    ("empty", lambda: state([]), {}, 1.6),
+    ("unauthorized", lambda: state(typical()), {"RiseFakeAuthorized": False, "RiseFakeUndetermined": True}, 1.5),
+    ("expiring", lambda: state(typical()), {"RiseFakeExpiryHours": 20.0}, 1.5),
+    ("ignition", lambda: ringing_state(chain=CHAIN), {}, 1.6),
+    ("nap", lambda: state(typical()), {"RiseScene": "nap", "RiseNapMinutes": 25}, 1.6),
+    ("loupe", lambda: state(typical()), {"RiseScene": "loupe"}, 1.6),
+    ("loupe-empty", lambda: state(typical()), {"RiseScene": "loupe-empty"}, 1.8),
+    ("create", lambda: state(typical()), {"RiseScene": "create"}, 1.2),
+    ("delete", lambda: state(typical()), {"RiseScene": "delete"}, 1.6),
+    ("ember", lambda: state(typical()), {"RiseScene": "ember"}, 2.2),
+    ("bench", bench_state, {"RiseScene": "bench"}, 2.0),
+    ("bench-oneoff", bench_oneoff_state, {"RiseScene": "bench"}, 2.0),
+    ("bench-echo", bench_state, {"RiseScene": "bench-echo"}, 2.2),
+    ("bench-sockets", bench_state, {"RiseScene": "bench-sockets"}, 2.2),
+    ("bench-iris", bench_state, {"RiseScene": "bench-iris"}, 2.2),
+    ("turret", lambda: state(typical(chain=CHAIN, check=10)), {"RiseScene": "turret"}, 2.4),
+    ("closeup", bench_state, {"RiseScene": "closeup"}, 2.4),
+    ("inscribe", bench_state, {"RiseScene": "inscribe"}, 2.4),
+    ("etch", bench_state, {"RiseScene": "etch"}, 2.4),
+    ("obscura", bench_state, {"RiseScene": "obscura", "RiseFakeCamera": True}, 2.6),
+    ("obscura-torch", bench_state, {"RiseScene": "obscura", "RiseFakeCamera": True, "RiseTorch": True}, 3.0),
+    ("slit", bench_state, {"RiseScene": "slit", "RiseFakeCamera": True}, 2.6),
+    ("slit-lock", bench_state, {"RiseScene": "slit", "RiseFakeCamera": True, "RiseFakeScan": CODE}, 3.4),
+    ("fuse", bench_state, {"RiseScene": "fuse", "RiseFuseFrozen": 6.4}, 2.2),
+    ("archive", lambda: state(typical(chain=CHAIN, check=10), None, history()), {"RiseScene": "archive"}, 2.6),
+    ("archive-pop", lambda: state(typical(chain=CHAIN, check=10), None, history()), {"RiseScene": "archive-pop", "RisePlate": 2}, 2.8),
+    ("mission-math", lambda: mstate("math"), {"RiseScene": "mission"}, 1.8),
+    ("mission-shake", lambda: mstate("shake"), {"RiseScene": "mission", "RiseShakeCount": 17}, 2.0),
+    ("mission-memory", lambda: mstate("memory"), {"RiseScene": "mission", "RiseHoldSolved": True}, 1.4),
+    ("mission-memory-recall", lambda: mstate("memory"), {"RiseScene": "mission"}, 3.4),
+    ("mission-typing", lambda: mstate("typing", "hard"), {"RiseScene": "mission"}, 2.0),
+    ("mission-walk", lambda: mstate("walk"), {"RiseScene": "mission", "RiseWalkSteps": 11}, 2.0),
+    ("mission-order", lambda: mstate("order", "hard"), {"RiseScene": "mission"}, 1.8),
+    ("mission-photo", lambda: mstate("photo", photo="debug"), {"RiseScene": "mission", "RiseFakeCamera": True, "RisePhotoMatch": 0.42}, 2.6),
+    ("mission-scan", scan_state, {"RiseScene": "mission", "RiseFakeCamera": True, "RiseFakeScan": CODE}, 1.7),
+    ("mission-scan-lock", scan_state, {"RiseScene": "mission", "RiseFakeCamera": True, "RiseFakeScan": CODE, "RiseHoldSolved": True}, 3.0),
+    ("mission-hold", lambda: mstate("none", "hard"), {"RiseScene": "mission", "RiseFakeHold": 0.6}, 4.0),
+    ("mission-chain", lambda: mission_state("math", chain=[dict(kind="math"), dict(kind="memory"), dict(kind="order"), dict(kind="none")]), {"RiseScene": "mission", "RiseChainStep": 2}, 1.8),
+    ("mission-dawngate", lambda: no_missions(mission_state("math")), {"RiseScene": "mission", "rise.caustic.extras.v1": json.dumps([A, {"dawnGate": True, "extraCodes": []}]).encode()}, 1.8),
+    ("emergency", lambda: mstate("math"), {"RiseScene": "emergency", "RiseShutterHold": 18}, 2.0),
+    ("finale-ribbon", lambda: mission_state("math", chain=THREE), {"RiseScene": "finale"}, 1.0),
+    ("finale", lambda: mission_state("math", chain=THREE), {"RiseScene": "finale", "RiseHoldSolved": True}, 3.6),
+    ("finale-check", lambda: with_check(mission_state("math", chain=THREE)), {"RiseScene": "caustic-finale-check", "RiseHoldSolved": True}, 5.0),
+    ("finale-escaped", lambda: mstate("math"), {"RiseScene": "finale-escaped"}, 2.4),
+    ("check", lambda: check_state(False), {"RiseScene": "check", "RiseIrisTwist": 45}, 1.8),
+]
+
+
+def capture_caustic(dev, only):
+    out = ROOT / "evals/design/caustic-shots"
+    out.mkdir(parents=True, exist_ok=True)
+    dev.run("settings", "appearance", "dark")
+    dev.run("settings", "text-size", "large")
+    for name, make, extra, settle in CAUSTIC_SCENES:
+        if only and name not in only:
+            continue
+        values = base_values(make(), {"RiseDesign": "caustic", "RiseCausticTilt": "", "RiseFakeScan": "", "RiseFakeHold": 0, "RiseShutterHold": 0,
+                                      "RiseIrisTwist": 0, "RisePhotoMatch": "", "RiseWalkSteps": 0, "RiseHoldSolved": False, "rise.caustic.extras.v1": b"", **extra})
+        dev.launch(values)
+        time.sleep(settle)
+        path = out / f"{name}.png"
+        dev.shot(path)
+        print("captured", path.relative_to(ROOT), flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("round")
@@ -506,7 +622,11 @@ def main():
     p.add_argument("--udid", required=True)
     p.add_argument("--only", nargs="*")
     p.add_argument("--no-flows", action="store_true")
+    p.add_argument("--caustic", action="store_true", help="capture the Caustic Chamber scenes into evals/design/caustic-shots/")
     args = p.parse_args()
+    if args.caustic:
+        capture_caustic(Device(args.ad, args.udid), args.only)
+        return
 
     out = HERE / "rounds" / args.round
     raw, sheets = out / "raw", out / "sheets"

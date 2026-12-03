@@ -32,12 +32,14 @@ private struct FoilSheetBody: View {
     @Environment(AlarmStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @State private var keyboardHeight: CGFloat = 0
+    /// Holding the date line switches Rise to the other design (watches, never claims, touches).
+    @State private var designHold = FoilDesignHold()
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             // The overlays ride on the canvas itself (the whole glass), so nothing they lay out can
             // resize or re-centre the sheet, keyboard or not.
-            FoilCanvas(stage: sheet.stage) { sheet.handle($0) }
+            FoilCanvas(stage: sheet.stage) { designHold.observe($0, sheet: sheet); sheet.handle($0) }
                 .overlay(alignment: .topLeading) { overlays }
                 .overlay(alignment: .topLeading) {
                     // Debug captures of mid-gesture states: the simulated fingertips' outlines.
