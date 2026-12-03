@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 
+/// A lapsed wake-up check and the one attempt it restarted into: the same morning (`morningAt`,
+/// its first ring), the next attempt, first ringing at the check's deadline.
+struct CheckHandover: Codable, Equatable, Sendable {
+    var check: MorningKey
+    var morningAt: Date?
+    var successor: MorningKey
+}
+
 /// Persisted app state. Everything lives in one small JSON blob in UserDefaults.
 struct PersistedState: Codable {
     var configs: [AlarmConfig] = []
@@ -22,10 +30,13 @@ struct PersistedState: Codable {
     /// The latest finish, persisted at the instant its last target was met (its time, input and
     /// the check it actually armed), so a kill during the release reopens that same finale.
     var finish: FinishReceipt?
+    /// Each lapsed wake-up check, written when it lapses: its own morning and the exact attempt it
+    /// restarted into. A check hands over only along this, never to another morning of the alarm.
+    var handovers: [CheckHandover] = []
 
     init() {}
 
-    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history, unfinished, selected, finish }
+    private enum CodingKeys: String, CodingKey { case configs, sessions, scheduledMain, scheduledBackups, history, unfinished, selected, finish, handovers }
 
     /// Every field optional, so state saved by an older build still loads.
     init(from decoder: Decoder) throws {
@@ -43,6 +54,7 @@ struct PersistedState: Codable {
         }
         selected = try? c.decodeIfPresent(MorningKey.self, forKey: .selected)
         finish = try? c.decodeIfPresent(FinishReceipt.self, forKey: .finish)
+        handovers = (try? c.decodeIfPresent([CheckHandover].self, forKey: .handovers)) ?? []
     }
 
     func config(_ id: UUID) -> AlarmConfig? { configs.first { $0.id == id } }
@@ -95,6 +107,14 @@ struct PersistedState: Codable {
         }
         if let date {
             for s in candidates where s.index(of: date) != nil { return s.key(configID) }
+        }
+        // The check's own alert or its deadline, after the check lapsed: that check's own restarted
+        // attempt (the deadline is its first ring), found by the identity written when it lapsed.
+        if alarmID == WakePlanner.checkID(configID: configID) || alarmID == WakePlanner.deadlineID(configID: configID) {
+            let lapsed = handovers.filter { $0.check.configID == configID && $0.successor.occurrence <= now.addingTimeInterval(60) }
+            if let h = lapsed.max(by: { $0.successor.occurrence < $1.successor.occurrence }) {
+                return successor(ofCheck: h.check, at: now)
+            }
         }
         return nil
     }
@@ -157,11 +177,16 @@ struct PersistedState: Codable {
     /// The morning a lapsed check hands over to: its own restarted attempt (the same morning,
     /// attempt + 1), while it is open. nil when that morning has ended (finished, stopped or
     /// cleared): the check's cover then goes, rather than opening another morning of the alarm.
+    /// Only the attempt recorded when this very check lapsed counts (its morning and its
+    /// deadline): another morning's restarted attempt with the same attempt number never does.
     func successor(ofCheck key: MorningKey, at now: Date) -> MorningKey? {
+        guard let h = handovers.last(where: { $0.check == key }) else { return nil }
         let id = key.configID
         var all = mornings(for: id, at: now)
         if let s = sessions[id], !s.completed, !all.contains(where: { $0.key(id) == s.key(id) }) { all.append(s) }
-        return all.first { $0.attempt == key.attempt + 1 && $0.phase == .mission && $0.occurrence >= key.occurrence }?.key(id)
+        guard let next = all.first(where: { $0.key(id) == h.successor }), next.phase == .mission, !next.completed,
+              h.morningAt == nil || next.morningAt == h.morningAt else { return nil }
+        return h.successor
     }
 
     /// A promised check that has not rung yet, as one particular morning (so its emergency stop
@@ -264,6 +289,7 @@ struct PersistedState: Codable {
                 if let c = config(id) ?? s.held {
                     let restarted = WakePlanner.restartAfterMissedCheck(s, config: c)
                     sessions[id] = restarted
+                    noteHandover(CheckHandover(check: s.key(id), morningAt: s.origin, successor: restarted.key(id)))
                     // The selection follows its morning into the restarted attempt.
                     if selected == s.key(id) { selected = restarted.key(id) }
                 } else {
@@ -280,6 +306,14 @@ struct PersistedState: Codable {
             let open = list.filter { !$0.completed }
             unfinished[id] = open.isEmpty ? nil : open
         }
+    }
+
+    /// Remembers where a lapsed check went (a short, bounded list: a check on screen only needs
+    /// its own entry for the length of one morning).
+    mutating func noteHandover(_ h: CheckHandover) {
+        handovers.removeAll { $0.check == h.check }
+        handovers.append(h)
+        if handovers.count > 16 { handovers.removeFirst(handovers.count - 16) }
     }
 
     /// The backups an attempt saw ring (with the appointment, its ordinal, when Rise saw it and
@@ -420,6 +454,8 @@ struct PersistedState: Codable {
         }
         current.configs = configs
         current.scheduledMain = planned.scheduledMain
+        // A check that lapsed inside the plan keeps the identity of where it went.
+        for h in planned.handovers where !current.handovers.contains(h) { current.noteHandover(h) }
 
         var stale: [UUID] = []
         let ids = Set(current.sessions.keys).union(planned.sessions.keys).union(base.sessions.keys)

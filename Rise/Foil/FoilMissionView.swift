@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 
 /// 06:43. The view is square to a single layer of the contact: the instruction
 /// large, the surroundings almost black, last night's touch rising behind. Every
@@ -274,9 +275,14 @@ struct FoilMissionView: View {
                 edge.highlight = Float(0.3 + 0.6 * meet)
                 f.dents.append(edge)
             } else if let wake = live.wakingPrint {
+                // The same lip the shader closes the daylight with: this morning's radius and slip, its
+                // leading edge standing the daylight's thickness short of last night's lip.
                 var pressure = FoilGPUDent()
-                let r = min(max(wake.radius * 0.85, 10), 30)
-                pressure.pos = SIMD2(Float(old.x - across.x * (side + r * 0.4)), Float(old.y - across.y * (side + r * 0.4)))
+                let lip = Self.wakingLip(wake, evening: SIMD2(Float(skidDir.x), Float(skidDir.y)))
+                let r = Double(lip.z)
+                let at = Self.wakingCenter(old: old, evening: SIMD2(Float(skidDir.x), Float(skidDir.y)),
+                                           apertureRadius: oldRadius * 1.1, thickness: opening, lip: lip)
+                pressure.pos = SIMD2(Float(at.x), Float(at.y))
                 pressure.radius = Float(r)
                 pressure.skid = SIMD2(Float(wake.skid.dx), Float(wake.skid.dy))
                 pressure.depth = Float((6 + (contact - 6) * meet) * rise)
@@ -298,6 +304,7 @@ struct FoilMissionView: View {
             let dir = eveningSkidLen > 0.5 ? SIMD2(Float(Double(eveningSkid.x) / eveningSkidLen), Float(Double(eveningSkid.y) / eveningSkidLen)) : SIMD2<Float>(1, 0)
             f.aperture = SIMD4(Float(old.x), Float(old.y), Float(oldRadius * 1.1), Float(rise * keep))
             f.apertureAxis = Self.meetingAxis(direction: dir, thickness: opening, handsFree: live.handsFree)
+            if let wake = live.wakingPrint { f.waking = Self.wakingLip(wake, evening: dir) }
         }
 
         // Waking contacts: each press tensions a crease toward last night's skid, then relaxes.
@@ -342,6 +349,26 @@ struct FoilMissionView: View {
         // The evening print last, so its absolute depth wins on its own pleat.
         if keep > 0 { f.dents.append(evening) }
         return f
+    }
+
+    /// The touch finish's closing lip from this morning's measured contact: its slip direction (last
+    /// night's when it barely slipped), its contact radius, and how far its slip draws it out (the
+    /// shader's dentR2: radius + 0.6·slip along it).
+    static func wakingLip(_ wake: FoilWakingContact, evening: SIMD2<Float>) -> SIMD4<Float> {
+        let r = Float(min(max(wake.radius * 0.85, 10), 30))
+        let sk = Float(hypot(wake.skid.dx, wake.skid.dy))
+        let dir = sk > 0.5 ? SIMD2(Float(wake.skid.dx) / sk, Float(wake.skid.dy) / sk) : evening
+        return SIMD4(dir.x, dir.y, r, 1 + min(0.6 * sk / r, 1.4))
+    }
+
+    /// Where this morning's lip is centred: pressed in from the far side of the opening until its
+    /// leading edge stands `thickness` short of last night's lip (the shader's meetingGap).
+    static func wakingCenter(old: CGPoint, evening a: SIMD2<Float>, apertureRadius R: Double, thickness th: Double, lip: SIMD4<Float>) -> CGPoint {
+        let n = SIMD2(Double(-a.y), Double(a.x))
+        let aw = SIMD2(Double(lip.x), Double(lip.y))
+        let reach = Double(lip.z) * simd_length(SIMD2(Double(max(lip.w, 1)) * simd_dot(n, aw), simd_dot(n, SIMD2(-aw.y, aw.x))))
+        let d = R - max(th, 0) - reach
+        return CGPoint(x: old.x + n.x * d, y: old.y + n.y * d)
     }
 
     /// The meeting gap's shader parameters: last night's slip direction, the daylight's thickness, and
@@ -390,13 +417,25 @@ struct FoilMissionView: View {
             .engraved(FoilInk.boneDim)
             if let session, let limit = FoilText.armedLimit(session, now: Date()) {
                 // What the system holds, on its own line, whole: never squeezed into the header.
-                Text(limit.prefix(1).uppercased() + limit.dropFirst())
+                let line = Text(limit.prefix(1).uppercased() + limit.dropFirst())
                     .font(.foil(12, .semibold))
                     .engraved(FoilInk.amber)
                     .lineLimit(2)
                     .minimumScaleFactor(1)
                     .fixedSize(horizontal: false, vertical: true)
+                if FoilText.asksToArm(limit) {
+                    // It says "touch to arm again", so touching it does: the outstanding appointments
+                    // are asked for again at their original times; the layer in hand is untouched.
+                    Button {
+                        let morning = pending.morning
+                        Task { await AlarmScheduler.armAgain(morning) }
+                    } label: { line.foilHitSlop(14) }
+                    .buttonStyle(.plain)
                     .accessibilityLabel(limit)
+                    .accessibilityHint("Asks the phone again for the backups at their original times.")
+                } else {
+                    line.accessibilityLabel(limit)
+                }
             }
             if !pending.isCheck {
                 Text("\(stepIndex + 1) of \(steps.count) · \(FoilMissionLayer.heading(step, config: config))")
@@ -616,7 +655,7 @@ struct FoilMissionView: View {
         guard fold < layout.size.height - 0.5 else { return nil }
         let held = framedPoint(next, layout: layout)
         return FoilTomorrowBand(top: fold, pointsPerMinute: layout.dayHeight / 1440,
-                                dent: held, dentRadius: next.radius)
+                                dent: held, dentRadius: next.radius, dentSkid: next.skidPoints(layout))
     }
 
     /// The glass kept below a framed impression: its lower lip, the gap, `Check at …` (up to two
@@ -733,26 +772,68 @@ struct FoilHeldImpression {
 struct FoilTomorrowBand: Equatable {
     var top: Double
     var pointsPerMinute: Double
-    /// The held impression just above the fold (glass points) and its contact radius: its outer rings
-    /// carry on across the fold and die out in tomorrow's foil.
+    /// The held impression just above the fold (glass points), its contact radius and its recorded slip
+    /// (points): its outer rings carry on across the fold, at the tilt its slip gives them, and fade out
+    /// in tomorrow's foil.
     var dent: CGPoint? = nil
     var dentRadius: Double = 0
+    var dentSkid: CGVector = .zero
 
-    /// The held impression's rings as they continue past the fold: semi-axes (the framed dent reads
-    /// about 2.7 times as wide as it is tall).
-    var rings: [CGSize] {
-        guard dent != nil, dentRadius > 0 else { return [] }
-        return [3.0, 3.8, 4.7, 5.7].map { k in CGSize(width: dentRadius * k, height: dentRadius * k / 2.7) }
+    /// One ring of the impression: the shader's iso-line of `dentR2` (drawn out along the slip, its
+    /// centre carried 0.35 of the slip ahead), so the rim below 24:00 is the same curve as above it.
+    struct Ring: Equatable {
+        var center: CGPoint
+        var along: Double      // semi-axis along the slip
+        var across: Double     // semi-axis across it
+        var angle: Double      // the slip's direction
+
+        /// The x-range the ring covers at `y` (nil: the ring does not reach that row).
+        func span(at y: Double) -> ClosedRange<Double>? {
+            let c = cos(angle), s = sin(angle), dy = y - center.y
+            let a2 = c * c / (along * along) + s * s / (across * across)
+            let b2 = 2 * dy * c * s * (1 / (along * along) - 1 / (across * across))
+            let c2 = dy * dy * (s * s / (along * along) + c * c / (across * across)) - 1
+            let disc = b2 * b2 - 4 * a2 * c2
+            guard disc >= 0 else { return nil }
+            let r = disc.squareRoot()
+            return (center.x + (-b2 - r) / (2 * a2))...(center.x + (-b2 + r) / (2 * a2))
+        }
+
+        /// The lowest row the ring reaches.
+        var bottom: Double {
+            let c = cos(angle), s = sin(angle)
+            return center.y + ((along * s) * (along * s) + (across * c) * (across * c)).squareRoot()
+        }
+
+        /// The ring's slope dy/dx where it crosses row `y` on its left (`left`) or right side.
+        func slope(at y: Double, left: Bool) -> Double? {
+            guard let sp = span(at: y) else { return nil }
+            let x = (left ? sp.lowerBound : sp.upperBound) - center.x, dy = y - center.y
+            let c = cos(angle), s = sin(angle)
+            let u = x * c + dy * s, v = -x * s + dy * c
+            // Gradient of (u/A)² + (v/B)²; the tangent is perpendicular to it.
+            let gx = 2 * u * c / (along * along) - 2 * v * s / (across * across)
+            let gy = 2 * u * s / (along * along) + 2 * v * c / (across * across)
+            return abs(gy) < 1e-9 ? nil : -gx / gy
+        }
+    }
+
+    /// The impression's outer rings in units of its radius (where its whorl relaxes into the rules).
+    static let ringRadii: [Double] = [1.8, 2.3, 2.8, 3.4]
+
+    var rings: [Ring] {
+        guard let c = dent, dentRadius > 0 else { return [] }
+        let sk = hypot(dentSkid.dx, dentSkid.dy)
+        let dir = sk > 0.5 ? CGVector(dx: dentSkid.dx / sk, dy: dentSkid.dy / sk) : CGVector(dx: 1, dy: 0)
+        let center = CGPoint(x: c.x + dir.dx * sk * 0.35, y: c.y + dir.dy * sk * 0.35)
+        let angle = atan2(dir.dy, dir.dx)
+        return Self.ringRadii.map { m in
+            Ring(center: center, along: (dentRadius + sk * 0.6) * m, across: dentRadius * m, angle: angle)
+        }
     }
 
     /// The x-range a rule at `y` keeps clear for the rings (nil: the rule runs whole).
-    func ringGap(at y: Double) -> ClosedRange<Double>? {
-        guard let c = dent, let outer = rings.last else { return nil }
-        let dy = (y - c.y) / outer.height
-        guard abs(dy) < 1 else { return nil }
-        let half = outer.width * (1 - dy * dy).squareRoot()
-        return (c.x - half)...(c.x + half)
-    }
+    func ringGap(at y: Double) -> ClosedRange<Double>? { rings.last?.span(at: y) }
 }
 
 /// Tomorrow's first hours, face-on and flat like the framed sheet: the same dark foil, a rule every
@@ -782,14 +863,23 @@ struct FoilTomorrowFoil: View {
                 }
                 m += 10
             }
-            // The impression's lower rim carried across the fold: its rings continue below 24:00 and fade.
-            if let c = band.dent {
+            // The impression's lower rim carried across the fold: its rings continue below 24:00 at the
+            // tilt they cross it with (the same curves as above it), and fade out.
+            let rings = band.rings
+            if let lowest = rings.map(\.bottom).max(), lowest > top {
                 ctx.drawLayer { layer in
                     layer.clip(to: Path(CGRect(x: 0, y: top, width: size.width, height: size.height - top)))
-                    for (i, ring) in band.rings.enumerated() {
-                        let rect = CGRect(x: c.x - ring.width, y: c.y - ring.height, width: ring.width * 2, height: ring.height * 2)
-                        layer.stroke(Path(ellipseIn: rect), with: .color(rule.opacity(0.24 - Double(i) * 0.04)), lineWidth: 0.7)
+                    for (i, ring) in rings.enumerated() {
+                        let rect = CGRect(x: -ring.along, y: -ring.across, width: ring.along * 2, height: ring.across * 2)
+                        let turn = CGAffineTransform(translationX: ring.center.x, y: ring.center.y).rotated(by: ring.angle)
+                        layer.stroke(Path(ellipseIn: rect).applying(turn), with: .color(rule.opacity(0.24 - Double(i) * 0.04)), lineWidth: 0.7)
                     }
+                    // Fading out as tomorrow's foil takes over.
+                    layer.blendMode = .destinationIn
+                    let fade = max(lowest - top, 24)
+                    layer.fill(Path(CGRect(x: 0, y: top, width: size.width, height: size.height - top)),
+                               with: .linearGradient(Gradient(colors: [.white, .white.opacity(0)]),
+                                                     startPoint: CGPoint(x: 0, y: top + fade * 0.35), endPoint: CGPoint(x: 0, y: top + fade)))
                 }
             }
         }

@@ -120,8 +120,10 @@ final class FoilRound7MorningTests: XCTestCase {
         XCTAssertEqual(routed.startAt, 0, "mission one")
         XCTAssertEqual(routed.morning?.attempt, 1, "of the restarted attempt")
         XCTAssertEqual(routed.configID, c.id)
-        // Nothing open: nothing changes. A preview stays.
-        XCTAssertNil(AlarmScheduler.foregroundRoute(current: check, entry: nil, state: st, now: at(7, 2)))
+        // The lapsed check follows its own identity (review r8 #2), not whatever entry is offered:
+        // with no general entry it still opens its own restarted attempt, never nothing or another.
+        XCTAssertEqual(AlarmScheduler.foregroundRoute(current: check, entry: nil, state: st, now: at(7, 2))?.morning, routed.morning)
+        // A preview stays.
         let preview = PendingMission(configID: c.id, steps: c.missionSteps, preview: true)
         XCTAssertNil(AlarmScheduler.foregroundRoute(current: preview, entry: entry, state: st, now: at(7, 2)))
         // The screen of the open morning itself stays.

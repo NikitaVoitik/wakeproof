@@ -18,15 +18,13 @@ struct FoilRoot: View {
     // asked at the first action that needs it, and the answer is shown on the sheet.
     var body: some View {
         @Bindable var store = store
+        // The Home indicator's swipe is the system's on the first try: the near edge (Nap, Leave a
+        // touch, Test) and the emergency strip sit just inboard of it and ignore the indicator's band.
         FoilSheetView()
-            // The near edge (Nap, Leave a touch, Test) and the emergency strip live at the bottom:
-            // the first swipe there is the sheet's, a second still goes home.
-            .defersSystemGestures(on: .bottom)
             // Hidden tuning panel: three fingers held anywhere (FoilTuning).
             .background(FoilTuningTrigger().allowsHitTesting(false))
             .fullScreenCover(item: $store.pendingMission) { pending in
                 FoilMissionView(pending: pending)
-                    .defersSystemGestures(on: .bottom)
             }
             .task {
                 FoilDebug.applyMorning(store: store)

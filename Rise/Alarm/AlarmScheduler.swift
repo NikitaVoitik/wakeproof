@@ -279,18 +279,75 @@ enum AlarmScheduler {
         }
     }
 
-    /// On foreground: what to put on screen (nil: leave the screen as it is). A screen bound to a
-    /// morning that is still open, or showing that morning's own finale, stays. One whose morning
-    /// has ended or restarted (a check left on screen past its deadline) is replaced by the open
-    /// morning, so a lapsed check gives way to mission one of the restarted attempt.
+    /// What foregrounding does to the screen.
+    enum ForegroundAction: Equatable {
+        /// Leave the screen as it is.
+        case keep
+        /// Put this morning (or finale) on screen.
+        case show(PendingMission)
+        /// A lapsed check whose morning has ended: its cover goes, nothing else opens in its place.
+        case dismiss
+    }
+
+    /// On foreground. A screen bound to a morning that is still open, or showing that morning's own
+    /// finale, stays. A check left on screen past its deadline follows its own identity only: mission
+    /// one of the attempt it restarted into, or, when that morning has ended, its cover goes. Any other
+    /// screen whose morning has ended gives way to the open morning.
+    static func foregroundAction(current: PendingMission?, entry: PendingMission?, state: PersistedState, now: Date) -> ForegroundAction {
+        if let current, current.isCheck, !current.preview, let check = current.morning {
+            switch lapsedCheckRoute(check: check, state: state, now: now) {
+            case .stay: return .keep
+            case .open(let next):
+                guard let own = state.entry(morning: next, at: now) else { return .dismiss }
+                return .show(own)
+            case .dismiss:
+                return .dismiss
+            }
+        }
+        guard let entry else { return .keep }
+        guard let current else { return .show(entry) }
+        guard !current.preview, let key = current.morning else { return .keep }
+        if let f = state.finish, f.morning == key, f.restorable(at: now) { return .keep }
+        if let s = state.session(key), !s.completed, !(s.phase == .check && now >= s.confirmBy) { return .keep }
+        if entry.morning == key, entry.isCheck == current.isCheck { return .keep }
+        return .show(entry)
+    }
+
+    /// `foregroundAction` as the screen to show (nil: leave it, or take a lapsed check's cover down).
     static func foregroundRoute(current: PendingMission?, entry: PendingMission?, state: PersistedState, now: Date) -> PendingMission? {
-        guard let entry else { return nil }
-        guard let current else { return entry }
-        guard !current.preview, let key = current.morning else { return nil }
-        if let f = state.finish, f.morning == key, f.restorable(at: now) { return nil }
-        if let s = state.session(key), !s.completed, !(s.phase == .check && now >= s.confirmBy) { return nil }
-        if entry.morning == key, entry.isCheck == current.isCheck { return nil }
-        return entry
+        if case .show(let m) = foregroundAction(current: current, entry: entry, state: state, now: now) { return m }
+        return nil
+    }
+
+    /// "touch to arm again": asks the phone again for exactly what this morning still holds unarmed,
+    /// at the original appointments (the chain never moves), then reads the engraving back from what
+    /// it now holds. The morning's layer, target and entry are left as they are.
+    @discardableResult
+    static func armAgain(_ morning: MorningKey?, store: AlarmStore = .shared,
+                         arm: @MainActor (AlarmStore) async -> Void = { _ in await sync() }) async -> String? {
+        await arm(store)
+        let now = Date()
+        guard let morning, let s = store.state.morning(morning, at: now) ?? store.state.session(morning) else { return nil }
+        return FoilText.armedLimit(s, now: now)
+    }
+
+    /// What arming again asks for: the morning's backups (and a promised check with its deadline)
+    /// not yet held by the phone, each at its original appointment.
+    static func outstandingAppointments(_ state: PersistedState, morning: MorningKey, now: Date) -> [UUID: Date] {
+        let id = morning.configID
+        guard let s = state.sessions[id], s.key(id) == morning else { return [:] }
+        var want = WakePlanner.desiredBackups(configID: id, session: s, now: now)
+        for (alarm, date) in WakePlanner.checkAppointments(s, configID: id, now: now) { want[alarm] = date }
+        let held = state.scheduledBackups[id] ?? [:]
+        return want.filter { held[$0.key] != $0.value }
+    }
+
+    /// Siri's answer for a Nap, from what the phone actually holds for its main alarm after the sync.
+    static func napDialog(_ config: AlarmConfig, state: PersistedState) -> String {
+        guard state.scheduledMain[config.id] == config.mainSignature else {
+            return "The Nap for \(config.timeText) isn't armed: the phone didn't accept it. Open Meet Me Here and touch the line to arm it again."
+        }
+        return "Nap set for \(config.timeText). Hold the sheet for three seconds to stop it."
     }
 
     /// A Nap from Siri (or any shortcut): the sheet's own construction, on the whole minute, named

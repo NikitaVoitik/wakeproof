@@ -32,11 +32,6 @@ struct FoilChainView: View {
     /// Counts every change of which opening looks out (opened, replaced, dismissed, another layer
     /// turned): a capture stamped with an older count belongs to an opening that no longer owns it.
     @State private var openingGeneration = 0
-    /// The actual lettering (and controls) on the layers, measured where it is drawn: the crease
-    /// passes them by.
-    @State private var creaseKeepOut: [CGRect] = []
-    /// The apertures cut through the turned layer: the crease meets one rim and resumes at the far rim.
-    @State private var creaseApertures: [CGRect] = []
     @State private var checkDrag: CGFloat?
     /// The Walk step count when the finger came down on the opening: the stretch is measured from it.
     @State private var walkBase: Int?
@@ -111,6 +106,12 @@ struct FoilChainView: View {
             .map { FoilChainLayout.opened($0, about: contact.y, by: opened) }
     }
 
+    /// A layer's top edge at rest (its own space's origin, in the contact's space).
+    private func slabTop(_ i: Int) -> CGFloat {
+        let f = slabs
+        return f.indices.contains(i) ? f[i].top : contact.y
+    }
+
     private func creaseX(_ y: CGFloat) -> CGFloat {
         FoilChainLayout.creaseX(at: y, contact: contact, width: size.width, skid: skid)
     }
@@ -121,7 +122,6 @@ struct FoilChainView: View {
             underside
             crease
             layers
-            creaseThroughLayers
             insertionPoint
             returnFold
             plate
@@ -136,8 +136,6 @@ struct FoilChainView: View {
             }
         }
         .coordinateSpace(name: "contact")
-        .onPreferenceChange(FoilCreaseKeepOut.self) { creaseKeepOut = $0 }
-        .onPreferenceChange(FoilCreaseAperture.self) { creaseApertures = $0 }
         .onAppear {
             if DebugScene.is("foil-sample") { sampling = .shake }
             if DebugScene.is("foil-insert") {
@@ -280,18 +278,21 @@ struct FoilChainView: View {
     }
 
     /// The same crease carried over the layers themselves, so it is never lost behind the turned
-    /// face: a fine fold line across every lip and through the turned face. It passes the actual
-    /// lettering by (measured where drawn), and where an aperture is cut through the layer it meets
-    /// the near rim, notching it, and resumes from the far rim. One path from the waking face to
-    /// the plate.
-    private var creaseThroughLayers: some View {
-        let y0 = slabs.first?.top ?? top, y1 = slabs.last?.bottom ?? bottom
-        let runs = FoilChainLayout.creaseRuns(from: y0, to: y1, outside: creaseKeepOut + creaseApertures + [closeButton]) { creaseX($0) }
-        let rims = FoilChainLayout.rimCrossings(from: y0, to: y1, apertures: creaseApertures) { creaseX($0) }
+    /// face: a fine fold line across every lip and through the turned face. Each layer draws its own
+    /// stretch, in its own space, so the crease tilts and lifts with the layer exactly as its notch
+    /// does, and a layer lying over another hides the stretch beneath it. It passes the actual
+    /// lettering by (measured where drawn, including a sample's Canvas glyphs), and where an
+    /// aperture is cut through the layer it meets the near rim, notching it, and resumes from the
+    /// far rim.
+    private func layerCrease(top t: CGFloat, height h: CGFloat, marks: FoilCreaseMarks.Value) -> some View {
+        let x: (CGFloat) -> CGFloat = { creaseX(t + $0) }
+        let runs = FoilChainLayout.creaseRuns(from: 0, to: max(h, 0),
+                                              outside: marks.keepOut + marks.apertures + [closeButton.offsetBy(dx: 0, dy: -t)], x: x)
+        let rims = FoilChainLayout.rimCrossings(from: 0, to: max(h, 0), apertures: marks.apertures, x: x)
         return ZStack {
-            Path { p in for r in runs { p.addLines(FoilChainLayout.creasePoints(r) { creaseX($0) }.map { CGPoint(x: $0.x + 1, y: $0.y + 0.8) }) } }
+            Path { p in for r in runs { p.addLines(FoilChainLayout.creasePoints(r, x: x).map { CGPoint(x: $0.x + 1, y: $0.y + 0.8) }) } }
                 .stroke(Color.black.opacity(0.55), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-            Path { p in for r in runs { p.addLines(FoilChainLayout.creasePoints(r) { creaseX($0) }) } }
+            Path { p in for r in runs { p.addLines(FoilChainLayout.creasePoints(r, x: x)) } }
                 .stroke(FoilInk.bone.opacity(0.42), style: StrokeStyle(lineWidth: 0.9, lineCap: .round))
             // Where the fold meets an aperture's rim it nicks it: a small V cut into the rim's edge.
             Path { p in for c in rims { p.addLines(FoilChainLayout.rimNotch(c)) } }
@@ -299,7 +300,8 @@ struct FoilChainView: View {
             Path { p in for c in rims { p.addLines(FoilChainLayout.rimNotch(c)) } }
                 .stroke(FoilInk.bone.opacity(0.7), style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
         }
-        .opacity(Double(min(opened * 1.6, 1)) * (dragKind == nil ? 1 : 0.5))
+        // It fades in with its layer (which carries the opening's `opened`).
+        .opacity(dragKind == nil ? 1 : 0.5)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -485,6 +487,7 @@ struct FoilChainView: View {
             .position(x: size.width / 2 + 8, y: mid)
         }
         .frame(width: size.width, height: h, alignment: .topLeading)
+        .modifier(FoilLayerCrease(space: "layer\(i)") { layerCrease(top: slabTop(i), height: h, marks: $0) })
         .contentShape(.rect)
         .onTapGesture { withAnimation(.spring(response: 0.42, dampingFraction: 1)) { active = i; capturing = nil; scanning = nil } }
         .accessibilityElement(children: .ignore)
@@ -564,6 +567,8 @@ struct FoilChainView: View {
             .frame(width: size.width, height: h, alignment: .topLeading)
             .opacity(textIn ? 1 : 0)
         }
+        // Its stretch of the crease is drawn on it, before it tilts: crease and notch move as one.
+        .modifier(FoilLayerCrease(space: "layer\(i)") { layerCrease(top: slabTop(i), height: h, marks: $0) })
         .rotation3DEffect(.degrees(textIn ? 0 : -24), axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.5)
         .contentShape(.rect)
         .accessibilityElement(children: .contain)
@@ -670,8 +675,8 @@ struct FoilChainView: View {
                         .onChange(of: phraseFocused) { _, f in if !f { commitPhrase(index) } }
                 } else {
                     VStack(spacing: 1) {
-                        FoilSample(step: step, live: false).frame(maxHeight: .infinity)
-                        Text("touch to rewrite").font(.foil(8.5)).engraved(FoilInk.boneFaint)
+                        FoilSample(step: step, live: false, guardsInk: true).frame(maxHeight: .infinity)
+                        Text("touch to rewrite").font(.foil(8.5)).engraved(FoilInk.boneFaint).creaseKeepOut()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(.rect)
@@ -685,8 +690,8 @@ struct FoilChainView: View {
                 // Stretch the step count to set an exact target; the opening shows every step.
                 VStack(spacing: 1) {
                     // The treads span the whole opening.
-                    FoilSample(step: step, live: false).frame(maxHeight: .infinity)
-                    Text("⟷ stretch · 4 pt a step").font(.foil(8.5)).engraved(FoilInk.boneFaint)
+                    FoilSample(step: step, live: false, guardsInk: true).frame(maxHeight: .infinity)
+                    Text("⟷ stretch · 4 pt a step").font(.foil(8.5)).engraved(FoilInk.boneFaint).creaseKeepOut()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(.rect)
@@ -708,7 +713,7 @@ struct FoilChainView: View {
             case .scan:
                 scanOpening(index: index)
             default:
-                FoilSample(step: step, live: sampling == step.kind).padding(4)
+                FoilSample(step: step, live: sampling == step.kind, guardsInk: true).padding(4)
             }
         }
     }
@@ -745,7 +750,11 @@ struct FoilChainView: View {
                 let claim = claimCapture(index)
                 FoilScanner(onValue: { v in
                     // Only the opening that still owns the camera writes, and only into its own layer.
-                    guard let v, let claim, ownsCapture(claim) else { return }
+                    // (This closure is renewed on every update, so `claim` is the current one.) A
+                    // linear code is registered only with its bars: until a still has read them the
+                    // opening keeps looking.
+                    let owns = claim.map(ownsCapture) ?? false
+                    guard FoilScanSetup.outcome(v, owns: owns) == .register, let v else { return }
                     FoilHaptics.knock()
                     sheet.updateDraft { $0.config.register(v, at: index) }
                     scanning = nil
@@ -1630,6 +1639,8 @@ struct FoilSample: View {
     let step: MissionStep
     /// Demonstrating (a finger on it); otherwise the impression rests at a fixed frame.
     var live = true
+    /// Pressed into a layer the crease crosses: its drawn lettering is reported as keep-out.
+    var guardsInk = false
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !live)) { ctx in
             let t = live ? ctx.date.timeIntervalSinceReferenceDate : 1.3
@@ -1637,7 +1648,44 @@ struct FoilSample: View {
                 FoilSample.draw(step, t: t, in: &g, size: s)
             }
         }
+        .modifier(FoilCreaseInk(step: step, enabled: guardsInk))
         .accessibilityHidden(true)
+    }
+
+    /// Where `draw` puts lettering (an equation, a phrase, a count), in the sample's own space, at
+    /// its widest written extent (an equation with its full answer typed in).
+    static func inkRects(_ step: MissionStep, size s: CGSize) -> [CGRect] {
+        func centred(_ text: String, _ font: UIFont, at p: CGPoint) -> CGRect {
+            let m = (text as NSString).size(withAttributes: [.font: font])
+            return CGRect(x: p.x - m.width / 2, y: p.y - m.height / 2, width: m.width, height: m.height)
+        }
+        let mid = CGPoint(x: s.width / 2, y: s.height / 2)
+        let d = step.difficulty
+        switch step.kind {
+        case .math:
+            let q = ["3 + 4 =", "18 + 7 =", "6 × 4 − 9 ="][FoilStop.index(d)]
+            let a = ["7", "25", "15"][FoilStop.index(d)]
+            let size = mathSize("\(q) \(a)", in: s)
+            return [centred("\(q) \(a)", .monospacedDigitSystemFont(ofSize: size, weight: .regular), at: mid)]
+        case .typing:
+            let size = min(max(s.height * 0.42, 10.5), 17)
+            return [centred("“\(FoilSpec.phrase(step))”", .systemFont(ofSize: size, weight: .medium), at: mid)]
+        case .walk:
+            return [centred("\(FoilSpec.walkSteps(step))", .monospacedDigitSystemFont(ofSize: 8, weight: .regular),
+                            at: CGPoint(x: s.width - 10, y: s.height - 4))]
+        case .none:
+            let secs = Int(FoilSpec.holdSeconds(d))
+            return [centred("\(secs) s", .monospacedDigitSystemFont(ofSize: 10, weight: .regular), at: mid)]
+        case .order:
+            let n = FoilSpec.orderCount(d)
+            return (0..<n).map { i in
+                let x = 8 + (s.width - 16) * CGFloat((i * 7 + 3) % n) / CGFloat(max(n - 1, 1))
+                let y = 6 + (s.height - 12) * CGFloat((i * 5 + 1) % 3) / 2
+                return centred("\(i + 1)", .monospacedDigitSystemFont(ofSize: 9, weight: .regular), at: CGPoint(x: x, y: y))
+            }
+        default:
+            return []
+        }
     }
 
     /// The equation's type size: as wide as 90% of the face (a monospaced figure is about 0.62 of
@@ -1790,31 +1838,85 @@ struct FoilReceivingLip: View {
 }
 
 
-/// The lettering and controls the crease must pass by, measured where they are drawn (in the
-/// chain's "contact" space).
-struct FoilCreaseKeepOut: PreferenceKey {
-    static let defaultValue: [CGRect] = []
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+/// What the crease must respect on one layer, measured where it is drawn, in that layer's own
+/// untilted, unlifted space: the lettering and controls it passes by, and the apertures it crosses
+/// rim to rim. The layer draws its own stretch of the crease from these, so the crease (like its
+/// notch) tilts and lifts with the layer.
+struct FoilCreaseMarks: PreferenceKey {
+    struct Value: Equatable {
+        var keepOut: [CGRect] = []
+        var apertures: [CGRect] = []
+    }
+    static let defaultValue = Value()
+    static func reduce(value: inout Value, nextValue: () -> Value) {
+        let n = nextValue()
+        value.keepOut += n.keepOut
+        value.apertures += n.apertures
+    }
 }
 
-/// The apertures cut through a layer: the crease meets one rim and resumes at the far rim.
-struct FoilCreaseAperture: PreferenceKey {
-    static let defaultValue: [CGRect] = []
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) { value += nextValue() }
+private struct FoilCreaseSpaceKey: EnvironmentKey { static let defaultValue = "contact" }
+
+/// Gives a layer its own crease space: the marks on it are measured there, and its stretch of the
+/// crease is drawn over it from them, before any tilt or lift is applied to the layer.
+struct FoilLayerCrease<Crease: View>: ViewModifier {
+    let space: String
+    @ViewBuilder let crease: (FoilCreaseMarks.Value) -> Crease
+    func body(content: Content) -> some View {
+        content
+            .environment(\.foilCreaseSpace, space)
+            .coordinateSpace(name: space)
+            .overlayPreferenceValue(FoilCreaseMarks.self) { crease($0) }
+    }
+}
+
+extension EnvironmentValues {
+    /// The coordinate space crease marks are measured in: the layer they are drawn on.
+    var foilCreaseSpace: String {
+        get { self[FoilCreaseSpaceKey.self] }
+        set { self[FoilCreaseSpaceKey.self] = newValue }
+    }
+}
+
+private struct FoilCreaseMark: ViewModifier {
+    let pad: CGFloat
+    let aperture: Bool
+    @Environment(\.foilCreaseSpace) private var space
+    func body(content: Content) -> some View {
+        content.background(GeometryReader { g in
+            let r = g.frame(in: .named(space)).insetBy(dx: -pad, dy: -pad)
+            Color.clear.preference(key: FoilCreaseMarks.self,
+                                   value: aperture ? .init(apertures: [r]) : .init(keepOut: [r]))
+        })
+    }
+}
+
+/// A sample's drawn lettering (Canvas glyphs no view reports), as crease keep-out.
+struct FoilCreaseInk: ViewModifier {
+    let step: MissionStep
+    let enabled: Bool
+    @Environment(\.foilCreaseSpace) private var space
+    func body(content: Content) -> some View {
+        if enabled {
+            content.background(GeometryReader { g in
+                let o = g.frame(in: .named(space)).origin
+                Color.clear.preference(key: FoilCreaseMarks.self, value: .init(keepOut: FoilSample.inkRects(step, size: g.size)
+                    .map { $0.offsetBy(dx: o.x, dy: o.y).insetBy(dx: -3, dy: -3) }))
+            })
+        } else {
+            content
+        }
+    }
 }
 
 extension View {
     /// Reports this view's bounds (padded) as lettering the crease passes by.
     func creaseKeepOut(_ pad: CGFloat = 3) -> some View {
-        background(GeometryReader { g in
-            Color.clear.preference(key: FoilCreaseKeepOut.self, value: [g.frame(in: .named("contact")).insetBy(dx: -pad, dy: -pad)])
-        })
+        modifier(FoilCreaseMark(pad: pad, aperture: false))
     }
 
     /// Reports this view's bounds as an aperture the crease crosses rim to rim.
     func creaseAperture() -> some View {
-        background(GeometryReader { g in
-            Color.clear.preference(key: FoilCreaseAperture.self, value: [g.frame(in: .named("contact"))])
-        })
+        modifier(FoilCreaseMark(pad: 0, aperture: true))
     }
 }

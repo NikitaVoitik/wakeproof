@@ -19,7 +19,9 @@ struct FoilGPUDent {
     /// The alarm's whole recurrence (bit d: it rings on day pleat d), kept apart from `dayMask`,
     /// which names only the one occurrence this dent draws. 0: not an alarm's occurrence.
     var recurrence: UInt32 = 0
-    var pad: UInt32 = 0
+    /// 1 when this occurrence grows from a root it shares with another alarm on its date: its own alarm
+    /// does not cross the week alone there, it is part of that root's bundle.
+    var sharesRoot: UInt32 = 0
 }
 
 struct FoilGPUUniforms {
@@ -45,6 +47,9 @@ struct FoilGPUUniforms {
     var roll: SIMD4<Float> = .zero
     /// The opening drawn out into a slit: unit direction x, y, and its half-length (0: round).
     var apertureAxis: SIMD4<Float> = .zero
+    /// The meeting's waking lip (a touch finish): this morning's slip direction x, y, its contact radius,
+    /// and how far its slip draws it out (1: round).
+    var waking: SIMD4<Float> = SIMD4(1, 0, 20, 1)
 }
 
 struct FoilGlyphInstance: Equatable {
@@ -247,6 +252,28 @@ enum FoilDeform {
         return 1 + (0.2 + 0.36 * k - 1) * e
     }
 
+    /// The shader's weekRank: 1 near a day's own (unshared) alarm where no shared alarm gathers it, 0 for
+    /// gathered days, -3 for a day with no alarm at all.
+    static func weekRank(_ xy: SIMD2<Double>, day k: Int, pose: FoilPose, dents: [FoilGPUDent]) -> Double {
+        guard k > 0 else { return 0 }
+        let bit = UInt32(1) << UInt32(k)
+        var any = false, own = 0.0, shared = 0.0
+        let xs = squash(pose)
+        for d in dents where d.dayMask & bit != 0 && d.pull >= 0.01 {
+            any = true
+            let r2 = dentR2(xy, d, xs: xs)
+            if d.recurrence == bit && d.sharesRoot == 0 {
+                own = max(own, exp(-r2 / 72) * Double(d.pull))
+            } else {
+                let spread = 1 + Double(k) / 1.6
+                shared = max(shared, exp(-r2 / (2 * spread * spread)) * Double(d.pull))
+            }
+        }
+        guard any else { return -3 }
+        let t = min(max((shared - 0.05) / 0.45, 0), 1)
+        return own * (1 - t * t * (3 - 2 * t))
+    }
+
     /// A day's face depth as drawn: its dents, and, opened, kept behind the day in front of it (the
     /// shader's deformSheet).
     static func orderedFaceDepth(_ xy: SIMD2<Double>, day: Double, pose: FoilPose, dents: [FoilGPUDent]) -> Double {
@@ -262,16 +289,22 @@ enum FoilDeform {
         var g = (0..<7).map { k in k > 0 ? smooth(8, 24, zs[k] + Double(k) * gap * F) : 1 }
         // A day with an alarm of its own is carried forward by the deeper days a shared alarm gathers.
         let lone = dents.reduce(UInt32(0)) { $1.recurrence.nonzeroBitCount == 1 ? $0 | $1.recurrence : $0 }
+        let crossing = dents.reduce(UInt32(0)) { $1.recurrence.nonzeroBitCount == 1 && $1.sharesRoot == 0 ? $0 | $1.recurrence : $0 }
         for k in stride(from: 5, through: 1, by: -1) where lone & (1 << UInt32(k)) != 0 {
-            let carried = ((k + 1)..<7).map { g[$0] }.max() ?? 0
+            let carried = ((k + 1)..<7).map { smooth(2, 40, zs[$0] + Double($0) * gap * F) }.max() ?? 0
             let deepZ = ((k + 1)..<7).map { zs[$0] }.max() ?? -1e9
-            zs[k] = zs[k] + (max(zs[k], deepZ + sep) - zs[k]) * carried
+            // The shader's smaxAhead (rounded over 24 pt).
+            let a = zs[k], b = deepZ + sep, h = max(24 - abs(a - b), 0) / 24
+            zs[k] = zs[k] + (max(a, b) + h * h * 24 * 0.25 - zs[k]) * carried
             g[k] = max(g[k], carried)
         }
         var nearZ = zs[0]
         for k in 1..<7 {
-            let alone = min(zs[k], zs[0] - sep * Double(k))
-            zs[k] = alone + (min(zs[k], nearZ - sep) - alone) * g[k]
+            // The shader's rounded keep-behind (sminBehind, kKeepRound 16 pt).
+            func sminBehind(_ a: Double, _ b: Double) -> Double { let h = max(16 - abs(a - b), 0) / 16; return min(a, b) - h * h * 16 * 0.25 }
+            let alone = sminBehind(zs[k], zs[0] - sep * Double(k))
+            let passes = crossing & (1 << UInt32(k)) != 0 && g[k] > 0.001 ? min(max(weekRank(xy, day: k, pose: pose, dents: dents), 0), 1) : 0
+            zs[k] = alone + (min(zs[k], nearZ - sep) - alone) * g[k] * (1 - passes)
             nearZ = min(nearZ, zs[k] + (1 - g[k]) * 200)
         }
         return zFace + (zs[di] - zFace) * min(pose.roll * 4, 1)
@@ -343,6 +376,7 @@ struct FoilFrame {
     var aperture: SIMD4<Float> = .zero
     /// The opening drawn out along the meeting lips: unit direction and half-length (0: round).
     var apertureAxis: SIMD4<Float> = .zero
+    var waking: SIMD4<Float> = SIMD4(1, 0, 20, 1)
 }
 
 // MARK: Renderer
@@ -461,7 +495,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         view.setNeedsDisplay()
     }
 
-    /// What the last presented frame drew (the state a pick reads).
+    /// What the last frame the display actually presented drew (the state a pick reads).
     struct Shown { var u: FoilGPUUniforms; var dents: [FoilGPUDent]; var ink: MTLTexture? }
     private(set) var onGlass: Shown?
 
@@ -506,6 +540,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         u.fan = Float(f.pose.fan)
         u.aperture = f.aperture
         u.apertureAxis = f.apertureAxis
+        u.waking = f.waking
         u.roll = SIMD4(Float(f.pose.rollCenter.x), Float(f.pose.rollCenter.y), Float(f.pose.roll), Float(f.pose.open))
         u.inkOn = f.glyphs.isEmpty || inkTexture == nil ? 0 : 1
         return u
@@ -550,9 +585,34 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
             pendingPicks = []
             encodePicks(picks, command: command, view: view, vertexBuffer: vertexBuffer, indexBuffer: indexBuffer, dents: dents, u: u, ink: inkTex)
         }
+        // What a pick reads is the frame the eye has: it becomes `onGlass` when the display presents it,
+        // not when it is submitted (a submitted frame can still be a refresh away from the glass).
+        frameSerial &+= 1
+        let presented = Presented(shown: Shown(u: u, dents: dents, ink: inkTex), serial: frameSerial)
+        let onPresent: @Sendable () -> Void = { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.didPresent(presented) } }
+        }
+        #if targetEnvironment(simulator)
+        // The simulator's drawables report no presentation: its frame is on the glass once complete.
+        command.addCompletedHandler { _ in onPresent() }
+        #else
+        drawable.addPresentedHandler { _ in onPresent() }
+        #endif
         command.present(drawable)
         command.commit()
-        onGlass = Shown(u: u, dents: dents, ink: inkTex)
+    }
+
+    /// A frame and its submission order, carried to the presented handler.
+    struct Presented: @unchecked Sendable { var shown: Shown; var serial: UInt64 }
+    private var frameSerial: UInt64 = 0
+    private var presentedSerial: UInt64 = 0
+
+    /// The display presented a frame: it is now what the glass shows (a late handler for an older frame
+    /// never replaces a newer one).
+    func didPresent(_ p: Presented) {
+        guard p.serial > presentedSerial else { return }
+        presentedSerial = p.serial
+        onGlass = p.shown
     }
 
     private func encodePicks(_ picks: [(CGPoint, (FoilPick) -> Void)], command: MTLCommandBuffer, view: MTKView,
@@ -684,7 +744,7 @@ final class FoilRenderer: NSObject, MTKViewDelegate {
         let r = gap / 4
         let top = layout.yTop, bottom = layout.yTop + layout.dayHeight
         var rows: [Row] = []
-        let faceRows = 200, returnRows = 10, foldRows = 10
+        let faceRows = 200, returnRows = 100, foldRows = 10
         for d in 0..<7 {
             let zf = -Double(d) * gap
             for i in 0...faceRows {

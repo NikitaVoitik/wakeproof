@@ -30,7 +30,9 @@ struct QuickAlarmIntent: AppIntent {
             return .result(dialog: "\(Self.notAllowed)")
         }
         let config = await AlarmScheduler.addNap(minutes: length.rawValue)
-        return .result(dialog: "Nap set for \(config.timeText). Hold the sheet for three seconds to stop it.")
+        // Said from what the phone holds for its main alarm, not from the permission alone.
+        let dialog = AlarmScheduler.napDialog(config, state: AlarmStore.shared.state)
+        return .result(dialog: "\(dialog)")
     }
 
     /// Said wherever the person is (inside the app included): the one place to change it.

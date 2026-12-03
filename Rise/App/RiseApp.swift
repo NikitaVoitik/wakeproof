@@ -51,9 +51,15 @@ struct RiseApp: App {
         let now = Date()
         // A screen already open keeps its place only while its own morning is still open; one left
         // behind (a check whose deadline passed while locked) gives way to the restarted attempt.
-        guard !DebugScene.active,
-              let entry = AlarmScheduler.foregroundRoute(current: store.pendingMission, entry: store.state.entry(at: now),
-                                                         state: store.state, now: now) else { return }
+        guard !DebugScene.active else { return }
+        store.settle(now: now)
+        let entry: PendingMission
+        switch AlarmScheduler.foregroundAction(current: store.pendingMission, entry: store.state.entry(at: now),
+                                               state: store.state, now: now) {
+        case .keep: return
+        case .dismiss: AlarmScheduler.present(nil); return
+        case .show(let m): entry = m
+        }
         if entry.finish != nil {
             AlarmScheduler.present(entry)
         } else {

@@ -154,8 +154,8 @@ final class FoilRound8WeekMeetTests: XCTestCase {
         let band = FoilTomorrowBand(top: 745, pointsPerMinute: 1, dent: CGPoint(x: 170, y: 722), dentRadius: 22)
         XCTAssertFalse(band.rings.isEmpty)
         let outer = band.rings.last!
-        XCTAssertGreaterThan(722 + outer.height, 745, "the outer ring reaches past the fold")
+        XCTAssertGreaterThan(outer.bottom, 745, "the outer ring reaches past the fold")
         XCTAssertNotNil(band.ringGap(at: 750), "a rule just past the fold stops where the rim runs")
-        XCTAssertNil(band.ringGap(at: 722 + outer.height + 5), "below the rim the rules run whole")
+        XCTAssertNil(band.ringGap(at: outer.bottom + 5), "below the rim the rules run whole")
     }
 }
