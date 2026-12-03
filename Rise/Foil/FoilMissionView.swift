@@ -811,6 +811,9 @@ struct FoilTomorrowBand: Equatable {
         var level: Int
         var left: CGPoint, right: CGPoint
         var leftTangent: CGVector, rightTangent: CGVector
+        /// The printed stroke's weight where it arrives (points across it): the shader's ridge is
+        /// lit over a tenth of a phase either side of its line, so a tenth of the local spacing.
+        var leftWidth: Double = 1, rightWidth: Double = 1
 
         /// Its run below the fold: a cubic leaving each end along that end's own tangent.
         func curve(depth k: Double) -> (CGPoint, CGPoint, CGPoint, CGPoint) {
@@ -829,6 +832,28 @@ struct FoilTomorrowBand: Equatable {
         var bottom: Double { Double(points().map(\.y).max() ?? left.y) }
     }
 
+    /// The shader's ridge (`ridge(phase, 0.16)`) is lit to half strength a twentieth of a phase either
+    /// side of its line: its visible weight is a tenth of the local spacing.
+    static let ridgeWidth = 0.1
+
+    /// How much brighter than its own foil a printed whorl stroke reads where it reaches 24:00 (sRGB
+    /// luminance, 0…1; measured on the 23:25 capture: ≈ 12/255 over the evening foil). The carried
+    /// stroke keeps that contrast over tomorrow's darker foil.
+    static let arrivingContrast = 12.0 / 255
+
+    /// Tomorrow's foil below the fold.
+    static let nightFoil = (r: 0.052, g: 0.042, b: 0.084)
+
+    /// The carried stroke's opacity at arc length `s` along a run of total length `total`: the arriving
+    /// contrast at each end (24:00), losing it over the distance the stroke travels, gone where its
+    /// two halves meet.
+    static func carryOpacity(at s: Double, of total: Double, base: Double) -> Double {
+        guard total > 0 else { return 0 }
+        let fromEnd = min(s, total - s) / (total / 2)        // 0 at either end, 1 at the bottom
+        let t = min(max(fromEnd, 0), 1)
+        return base * (1 - t) * (1 - t)
+    }
+
     /// Strokes closer than this (points) at the fold print as a fine grain, not as strokes to follow.
     static let strokeSpacing = 2.5
 
@@ -839,7 +864,7 @@ struct FoilTomorrowBand: Equatable {
         let y = top
         let span = dentRadius * 8 + hypot(dentSkid.dx, dentSkid.dy) * 2
         let step = 0.25
-        var crossings: [Int: [(x: Double, t: CGVector)]] = [:]
+        var crossings: [Int: [(x: Double, t: CGVector, w: Double)]] = [:]
         var x = c.x - span
         var prev = phase(at: CGPoint(x: x, y: y))
         while x < c.x + span {
@@ -858,7 +883,7 @@ struct FoilTomorrowBand: Equatable {
                 if g > 0, 1 / g >= Self.strokeSpacing, k != 144 {
                     var t = CGVector(dx: -gy / g, dy: gx / g)
                     if t.dy < 0 { t = CGVector(dx: -t.dx, dy: -t.dy) }
-                    crossings[k, default: []].append((cx, t))
+                    crossings[k, default: []].append((cx, t, Self.ridgeWidth / g))
                 }
                 k += 1
             }
@@ -867,7 +892,8 @@ struct FoilTomorrowBand: Equatable {
         return crossings.compactMap { k, list -> Stroke? in
             guard list.count >= 2, let l = list.min(by: { $0.x < $1.x }), let r = list.max(by: { $0.x < $1.x }),
                   r.x - l.x > 1 else { return nil }
-            return Stroke(level: k, left: CGPoint(x: l.x, y: y), right: CGPoint(x: r.x, y: y), leftTangent: l.t, rightTangent: r.t)
+            return Stroke(level: k, left: CGPoint(x: l.x, y: y), right: CGPoint(x: r.x, y: y), leftTangent: l.t, rightTangent: r.t,
+                          leftWidth: l.w, rightWidth: r.w)
         }.sorted { ($0.right.x - $0.left.x) < ($1.right.x - $1.left.x) }
     }
 
@@ -912,26 +938,33 @@ struct FoilTomorrowFoil: View {
                 m += 10
             }
             // The impression's own strokes carried across the fold: each leaves 24:00 where it arrives,
-            // along the direction it arrives with, and fades into tomorrow's rules.
+            // along the direction it arrives with, at its weight and contrast there, and loses that
+            // contrast over the distance it travels into tomorrow's sparse rules.
             let strokes = band.strokes
-            if let lowest = strokes.map(\.bottom).max(), lowest > top {
+            if !strokes.isEmpty {
                 ctx.drawLayer { layer in
                     layer.clip(to: Path(CGRect(x: 0, y: top, width: size.width, height: size.height - top)))
-                    let warm = Color(red: 0.86, green: 0.78, blue: 0.62)
-                    for (i, s) in strokes.enumerated() {
-                        let (a, b, c, d) = s.curve(depth: s.reach)
-                        var path = Path()
-                        path.move(to: a)
-                        path.addCurve(to: d, control1: b, control2: c)
-                        let o = 0.26 - 0.1 * Double(i) / Double(max(strokes.count - 1, 1))
-                        layer.stroke(path, with: .color(warm.opacity(o)), lineWidth: 0.8)
+                    let warm = (r: 0.86, g: 0.78, b: 0.62)
+                    let lum = { (c: (r: Double, g: Double, b: Double)) in 0.3 * c.r + 0.6 * c.g + 0.1 * c.b }
+                    // The opacity that lifts the night foil by the arriving contrast.
+                    let base = min(FoilTomorrowBand.arrivingContrast / max(lum(warm) - lum(FoilTomorrowBand.nightFoil), 0.01), 1)
+                    for s in strokes {
+                        let pts = s.points(64)
+                        var lengths: [Double] = [0]
+                        for (a, b) in zip(pts, pts.dropFirst()) { lengths.append(lengths.last! + Double(hypot(b.x - a.x, b.y - a.y))) }
+                        let total = lengths.last!
+                        for i in 1..<pts.count {
+                            let mid = (lengths[i - 1] + lengths[i]) / 2
+                            let o = FoilTomorrowBand.carryOpacity(at: mid, of: total, base: base)
+                            guard o > 0.002 else { continue }
+                            let f = mid / max(total, 1e-6)
+                            let w = s.leftWidth + (s.rightWidth - s.leftWidth) * f
+                            var seg = Path()
+                            seg.move(to: pts[i - 1]); seg.addLine(to: pts[i])
+                            layer.stroke(seg, with: .color(Color(red: warm.r, green: warm.g, blue: warm.b).opacity(o)),
+                                         style: StrokeStyle(lineWidth: w, lineCap: .butt))
+                        }
                     }
-                    // Fading out as tomorrow's foil takes over.
-                    layer.blendMode = .destinationIn
-                    let fade = max(lowest - top, 24)
-                    layer.fill(Path(CGRect(x: 0, y: top, width: size.width, height: size.height - top)),
-                               with: .linearGradient(Gradient(colors: [.white, .white.opacity(0)]),
-                                                     startPoint: CGPoint(x: 0, y: top + fade * 0.25), endPoint: CGPoint(x: 0, y: top + fade)))
                 }
             }
         }

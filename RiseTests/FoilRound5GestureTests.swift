@@ -30,6 +30,12 @@ final class FoilRound5GestureTests: XCTestCase {
     }
 
     private var thumbAt: CGPoint { CGPoint(x: 170, y: 300) }
+    /// The renderer's answer for the thumb's first-contact frame: the front face under it (round 11 #3:
+    /// no pin is installed until this answer comes).
+    private func answerThumb(_ s: FoilSheet, _ thumb: AnyObject, at p: CGPoint? = nil) {
+        let m = s.materialPoint(at: p ?? thumbAt) ?? FoilMaterialPoint(sheet: p ?? thumbAt)
+        s.resolveFirstPick(FoilPick(ident: 0, material: m), track: ObjectIdentifier(thumb))
+    }
     private var edgeAt: CGPoint { CGPoint(x: layout.size.width - 18, y: 470) }
 
     // MARK: #4 every first finger lets the second claim the roll
@@ -40,8 +46,10 @@ final class FoilRound5GestureTests: XCTestCase {
         s.handle(touch(thumb, .began, thumbAt, 0))           // its GPU pick is still in flight
         s.handle(touch(roller, .began, edgeAt, 0.05))
         XCTAssertTrue(s.plantedRoll, "the roll is claimed before the pick lands")
+        XCTAssertNil(s.stage.pin, "no estimated pin while the pick is outstanding")
+        answerThumb(s, thumb)                                  // the pick lands
         XCTAssertEqual(s.stage.pin?.pixel, thumbAt)
-        try await Task.sleep(for: .milliseconds(700))         // the pick lands, the hold time passes
+        try await Task.sleep(for: .milliseconds(700))         // the hold time passes
         XCTAssertNotEqual(s.mode, .making)
         XCTAssertNil(s.draft)
         XCTAssertEqual(s.stage.pin?.pixel, thumbAt, "the late pick does not take the thumb back")
@@ -90,6 +98,7 @@ final class FoilRound5GestureTests: XCTestCase {
         let thumb = Finger(), roller = Finger()
         s.handle(touch(thumb, .began, thumbAt, 0))
         s.handle(touch(roller, .began, edgeAt, 0.05))
+        answerThumb(s, thumb)
         s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 60, y: edgeAt.y), 0.2))
         XCTAssertGreaterThan(s.rollProgress, 0)
         // The roller lifts early: the sheet settles face-on, the thumb's point still on its pixel.
@@ -159,11 +168,14 @@ final class FoilRound5GestureTests: XCTestCase {
         let thumb = Finger(), roller = Finger()
         s.handle(touch(thumb, .began, thumbAt, 0))
         s.handle(touch(roller, .began, edgeAt, 0.05))
-        let first = try XCTUnwrap(s.stage.pin)
-        // The roll moves the sheet before the GPU pick can land.
+        // The roll's movement is recorded, not shown, until the thumb's pick answers.
         s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 120, y: edgeAt.y), 0.06))
+        XCTAssertNil(s.stage.pin)
+        answerThumb(s, thumb)
+        let first = try XCTUnwrap(s.stage.pin)
+        s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 160, y: edgeAt.y), 0.1))
         try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(s.stage.pin?.material, first.material, "the late pick does not swap the held point")
+        XCTAssertEqual(s.stage.pin?.material, first.material, "the moved sheet does not swap the held point")
     }
 
     // MARK: Round 5 #4 the meeting
@@ -406,8 +418,7 @@ final class FoilRound5GestureTests: XCTestCase {
         let thumb = Finger(), roller = Finger()
         s.handle(touch(thumb, .began, thumbAt, 0))
         s.handle(touch(roller, .began, edgeAt, 0.05))
-        let estimate = s.stage.pin?.material
-        XCTAssertEqual(estimate?.layer, 0, "until the pick answers, the front-face estimate")
+        XCTAssertNil(s.stage.pin, "until the pick answers, no estimate (round 11 #3)")
         s.handle(touch(roller, .moved, CGPoint(x: edgeAt.x - 120, y: edgeAt.y), 0.1))
         // The reply describes the first-contact frame, so it wins even though the sheet has moved.
         let lip = FoilMaterialPoint(sheet: CGPoint(x: 166, y: 296), layer: 4)

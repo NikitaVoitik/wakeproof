@@ -199,7 +199,10 @@ final class CameraModel: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sen
     private let queue = DispatchQueue(label: "rise.camera")
     private var configured = false
     private var device: AVCaptureDevice?
-    private var completion: ((UIImage?) -> Void)?
+    /// Each exposure's own completion, keyed by its settings' unique id (guarded by `ledgerLock`:
+    /// photos are delivered on the capture output's queue).
+    private var ledger = FoilExposureLedger()
+    private let ledgerLock = NSLock()
 
     func start() {
         queue.async { [self] in
@@ -231,8 +234,9 @@ final class CameraModel: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sen
                 DispatchQueue.main.async { done(nil) }
                 return
             }
-            completion = done
-            output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+            let settings = AVCapturePhotoSettings()
+            ledgerLock.withLock { ledger.request(settings.uniqueID, done) }
+            output.capturePhoto(with: settings, delegate: self)
         }
     }
 
@@ -251,8 +255,8 @@ final class CameraModel: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sen
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
         let image = photo.fileDataRepresentation().flatMap(UIImage.init(data:))
-        let done = completion
-        completion = nil
+        // Only the exposure that asked for this photo receives it.
+        let done = ledgerLock.withLock { ledger.deliver(photo.resolvedSettings.uniqueID) }
         DispatchQueue.main.async { done?(image) }
     }
 }
@@ -272,5 +276,20 @@ private struct CameraPreview: UIViewRepresentable {
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
+    }
+}
+
+/// Which completion a delivered photo belongs to: each exposure is paired with the request that
+/// started it, so a photo from an earlier exposure never reaches a later exposure's callback.
+struct FoilExposureLedger {
+    private var pending: [Int64: (UIImage?) -> Void] = [:]
+
+    mutating func request(_ id: Int64, _ done: @escaping (UIImage?) -> Void) {
+        pending[id] = done
+    }
+
+    /// The completion for exposure `id` (nil: none asked for it, or it was already delivered).
+    mutating func deliver(_ id: Int64) -> ((UIImage?) -> Void)? {
+        pending.removeValue(forKey: id)
     }
 }

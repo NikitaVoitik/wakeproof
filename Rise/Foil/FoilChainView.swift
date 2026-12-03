@@ -173,7 +173,11 @@ struct FoilChainView: View {
                 withAnimation(.easeIn(duration: 0.2)) { textIn = true }
             }
         }
-        .onChange(of: capturing) { _, c in runCamera(cameraLife.show(c != nil)) }
+        .onChange(of: capturing) { _, c in
+            // A new (or no) opening: not covered until its probe says so.
+            runCamera(cameraLife.show(c != nil))
+            runCamera(cameraLife.setCovered(false))
+        }
         .onChange(of: looking) { _, _ in lease.revoke() }
         .onChange(of: active) { _, _ in lease.revoke() }
         // Dismissed: whatever the camera was taking is no longer this opening's picture.
@@ -732,8 +736,12 @@ struct FoilChainView: View {
         let ref = step.photoID ?? sheet.draft?.config.photoID
         if capturing == index {
             FoilCameraFeed(camera: camera)
-                // Covered (or shown again): the capture in flight is void either way.
-                .background(FoilCoverProbe(watch: cameraWatch) { _ in lease.revoke() })
+                // Covered (or shown again): the capture in flight is void either way, and the
+                // camera stops while covered.
+                .background(FoilCoverProbe(watch: cameraWatch) { covered in
+                    lease.revoke()
+                    runCamera(cameraLife.setCovered(covered))
+                })
         } else {
             ZStack {
                 if let ref, let img = PhotoStore.thumbnail(ref) {
@@ -831,8 +839,12 @@ struct FoilChainView: View {
         guard !shooting, cameraGate.active, cameraWatch.uncovered, let claim = claimCapture(index) else { return }
         shooting = true
         // Read through references: they still answer once the chain has been dismissed.
-        let lease = lease, sheet = sheet
-        func owns() -> Bool { claim.opening == lease.generation && ownsCapture(claim) }
+        let lease = lease, sheet = sheet, watch = cameraWatch
+        // Asked at that instant: the lease, the claim, AND whether the opening is on screen with
+        // nothing over it now (a cover after the last display tick still counts).
+        func owns() -> Bool {
+            FoilSetupCapture.mayKeep(claimOpening: claim.opening, lease: lease.generation, owns: ownsCapture(claim), uncovered: watch.uncovered)
+        }
         camera.capture { image in
             Task { @MainActor in
                 defer { shooting = false }

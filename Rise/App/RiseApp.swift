@@ -54,17 +54,21 @@ struct RiseApp: App {
         guard !DebugScene.active else { return }
         store.settle(now: now)
         let entry: PendingMission
-        switch AlarmScheduler.foregroundAction(current: store.pendingMission, entry: store.state.entry(at: now),
-                                               state: store.state, now: now) {
+        // A late system action that brought Rise forward holds the screen: nothing opens in its place.
+        let action = AlarmScheduler.foregroundAction(current: store.pendingMission, entry: store.state.entry(at: now),
+                                                     state: store.state, now: now)
+        switch AlarmScheduler.foregroundEntry(action, hold: AlarmScheduler.lateActionHold, now: now) {
         case .keep: return
         case .dismiss: AlarmScheduler.present(nil); return
         case .show(let m): entry = m
         }
+        let before = store.pendingMission
         if entry.finish != nil {
             AlarmScheduler.present(entry)
         } else {
             AlarmScheduler.beginMission(configID: nil, morning: entry.morning)
         }
+        AlarmScheduler.lastForegroundEntry = .init(at: now, before: before, shown: store.pendingMission)
     }
 
     /// Sleeps until the next stored deadline (at most a minute at a time), then settles and syncs.

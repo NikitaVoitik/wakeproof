@@ -221,6 +221,9 @@ final class FoilGestureMathTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         s.handle(touch(roller, .began, CGPoint(x: layout.size.width - 18, y: 450), 0.15))
         XCTAssertTrue(s.plantedRoll)
+        // The thumb's first-contact pick answers (round 11 #3: no pin before it does).
+        let m = s.materialPoint(at: CGPoint(x: 150, y: 400)) ?? FoilMaterialPoint(sheet: CGPoint(x: 150, y: 400))
+        s.resolveFirstPick(FoilPick(ident: 0, material: m), track: ObjectIdentifier(thumb))
         try await Task.sleep(for: .milliseconds(600))
         // 420 ms have long passed with the thumb still: no draft opened under the roll.
         XCTAssertNotEqual(s.mode, .making)

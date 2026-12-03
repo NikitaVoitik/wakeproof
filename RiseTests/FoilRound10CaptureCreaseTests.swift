@@ -90,20 +90,25 @@ final class FoilRound10CaptureCreaseTests: XCTestCase {
 
     // MARK: #4 linear Scan: the bars at the tracked code's position
 
+    /// A label's footprint as fractions of the still, centred at (x, y).
+    private func label(_ x: CGFloat, _ y: CGFloat, w: CGFloat = 0.2, h: CGFloat = 0.1) -> CGRect {
+        CGRect(x: x - w / 2, y: y - h / 2, width: w, height: h)
+    }
+
     func testALinearStillTakesTheBarsAtTheTrackedPositionNotTheFirstMatch() {
         // Two shelf labels with the same value side by side; the tracked one is on the right.
-        let left = FoilStillMatch.Candidate(payload: "4006381333931", symbology: .ean13, center: CGPoint(x: 0.25, y: 0.5))
-        let right = FoilStillMatch.Candidate(payload: "4006381333931", symbology: .ean13, center: CGPoint(x: 0.75, y: 0.5))
-        let i = FoilStillMatch.pick([left, right], payload: "4006381333931", symbology: .ean13, near: CGPoint(x: 0.72, y: 0.52))
+        let left = FoilStillMatch.Candidate(payload: "4006381333931", symbology: .ean13, bounds: label(0.25, 0.5))
+        let right = FoilStillMatch.Candidate(payload: "4006381333931", symbology: .ean13, bounds: label(0.75, 0.5))
+        let i = FoilStillMatch.pick([left, right], payload: "4006381333931", symbology: .ean13, footprint: label(0.74, 0.51))
         XCTAssertEqual(i, 1, "the neighbour's bars must never be taken for the tracked code")
     }
 
     func testAnAmbiguousOrFarStillTakesNoBars() {
-        let a = FoilStillMatch.Candidate(payload: "X", symbology: .code128, center: CGPoint(x: 0.48, y: 0.5))
-        let b = FoilStillMatch.Candidate(payload: "X", symbology: .code128, center: CGPoint(x: 0.52, y: 0.5))
-        XCTAssertNil(FoilStillMatch.pick([a, b], payload: "X", symbology: .code128, near: CGPoint(x: 0.5, y: 0.5)), "equally near: ambiguous")
-        XCTAssertNil(FoilStillMatch.pick([a], payload: "X", symbology: .code128, near: CGPoint(x: 0.95, y: 0.1)), "nowhere near the tracked code")
-        XCTAssertNil(FoilStillMatch.pick([a], payload: "Y", symbology: .code128, near: CGPoint(x: 0.48, y: 0.5)), "another value")
+        let a = FoilStillMatch.Candidate(payload: "X", symbology: .code128, bounds: label(0.48, 0.5))
+        let b = FoilStillMatch.Candidate(payload: "X", symbology: .code128, bounds: label(0.52, 0.5))
+        XCTAssertNil(FoilStillMatch.pick([a, b], payload: "X", symbology: .code128, footprint: label(0.5, 0.5)), "both on it: ambiguous")
+        XCTAssertNil(FoilStillMatch.pick([a], payload: "X", symbology: .code128, footprint: label(0.85, 0.1)), "nowhere near the tracked code")
+        XCTAssertNil(FoilStillMatch.pick([a], payload: "Y", symbology: .code128, footprint: label(0.48, 0.5)), "another value")
     }
 
     func testTheOpeningMapsOntoTheStillItAspectFills() {

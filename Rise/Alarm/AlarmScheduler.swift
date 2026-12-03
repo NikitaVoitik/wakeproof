@@ -565,6 +565,140 @@ enum AlarmScheduler {
         return true
     }
 
+    // MARK: System actions
+
+    /// One press of an alarm's own button (Stop, or Mission / "I'm up"), as AlarmKit hands it back:
+    /// the alarm ID (one ID is reused by a check, deadline or backup across every morning), and the
+    /// identity the alarm was armed with: its morning (`MorningKey.token`) and its appointment.
+    struct SystemAction: Equatable {
+        enum Kind: Equatable { case stop, mission }
+        var kind: Kind
+        var alarmID: String
+        var configID: String = ""
+        var morning: String = ""
+        /// The fixed appointment it was armed for (seconds since the reference date; "" for the
+        /// recurring main alarm and for anything armed by an older build).
+        var appointment: String = ""
+    }
+
+    enum SystemRoute: Equatable {
+        case none
+        case test(UUID)
+        case open(configID: UUID, morning: MorningKey)
+        case leaveLapsed(MorningKey)
+    }
+
+    /// What a system action does, decided before anything is silenced or written.
+    struct SystemEffects: Equatable {
+        /// The alarm to silence (nil: leave whatever now rings under that ID alone).
+        var stop: UUID?
+        var route: SystemRoute = .none
+        /// The action belongs to no morning it can open (late, ended or unknown): the foreground entry
+        /// it causes must not put another morning on screen in its place.
+        var holdScreen = false
+    }
+
+    /// Whether the press is this alarm's own appointment, read before anything is stopped or noted.
+    /// A late press from another morning (Monday's check delivered while Tuesday's rings under the
+    /// same ID) is not: a different appointment now holds the ID, or its morning is not the one armed.
+    static func identifies(_ a: SystemAction, alarm id: UUID, config: UUID?, state: PersistedState) -> Bool {
+        guard let config else { return true }
+        let checkID = WakePlanner.checkID(configID: config)
+        let checkish = id == checkID || id == WakePlanner.deadlineID(configID: config)
+        if let t = Double(a.appointment), let stored = state.scheduledBackups[config]?[id],
+           abs(stored.timeIntervalSinceReferenceDate - t) > 0.5 {
+            return false
+        }
+        guard checkish else { return true }
+        // A check or deadline without a readable morning (armed by an older build) is never taken for
+        // whichever morning now holds its ID.
+        guard let armedFor = MorningKey(configID: config, token: a.morning) else { return false }
+        // The check now armed under the ID is another morning's.
+        if let stored = state.scheduledBackups[config]?[checkID], abs(stored.timeIntervalSince(armedFor.occurrence)) > 0.5 {
+            return false
+        }
+        return true
+    }
+
+    /// The live path of both system buttons (`StopAlarmIntent`, `StartMissionIntent`): identity first,
+    /// then the stop and the observed ring, then where the app goes. Pure over `state`.
+    static func systemAction(_ a: SystemAction, state: inout PersistedState, now: Date) -> SystemEffects {
+        guard let id = UUID(uuidString: a.alarmID) else { return SystemEffects() }
+        let evidence: RingEvidence = a.kind == .stop ? .stopped : .opened
+        if a.configID.hasPrefix("test:") {
+            noteRing(&state, alarmID: id, at: now, evidence: evidence)
+            let test = UUID(uuidString: String(a.configID.dropFirst(5)))
+            return SystemEffects(stop: id, route: a.kind == .mission ? test.map { .test($0) } ?? .none : .none)
+        }
+        let config = UUID(uuidString: a.configID)
+        let own = identifies(a, alarm: id, config: config, state: state)
+        var fx = SystemEffects()
+        if own {
+            fx.stop = id
+            noteRing(&state, alarmID: id, at: now, evidence: evidence)
+        }
+        guard a.kind == .mission, let config else { return fx }
+        let checkish = id == WakePlanner.checkID(configID: config) || id == WakePlanner.deadlineID(configID: config)
+        let armedFor = MorningKey(configID: config, token: a.morning)
+        // Bound to the morning of the alarm that rang. A check or deadline carries the morning that
+        // armed it: that check, else its own restarted attempt once. Another morning's late press opens
+        // nothing by alarm ID.
+        if own || checkish, let key = state.resolveRing(alarm: id, configID: config, armedFor: armedFor, at: now) {
+            fx.route = .open(configID: config, morning: key)
+        } else if let armedFor {
+            fx.route = .leaveLapsed(armedFor)
+        }
+        if case .open = fx.route {} else { fx.holdScreen = !own || checkish }
+        return fx
+    }
+
+    /// Runs a system action against the store: silences only what it identified, then routes.
+    static func runSystemAction(_ a: SystemAction, store: AlarmStore = .shared,
+                                stop: (UUID) -> Void = { try? AlarmManager.shared.stop(id: $0) }) {
+        let now = Date()
+        var st = store.state
+        let fx = systemAction(a, state: &st, now: now)
+        store.mutate { $0 = st }
+        if let id = fx.stop { stop(id) }
+        if let restore = lateActionScreen(fx, current: store.pendingMission, last: lastForegroundEntry, now: now) {
+            present(restore)
+        }
+        if fx.holdScreen { lateActionHold = now.addingTimeInterval(lateActionWindow) }
+        switch fx.route {
+        case .none: break
+        case .test(let t): beginTest(id: t)
+        case .open(let c, let key): beginMission(configID: c, morning: key)
+        case .leaveLapsed(let key): leaveLapsedCheck(key)
+        }
+    }
+
+    /// How long a late action's own foreground entry is held off (the app comes forward on it).
+    static let lateActionWindow: TimeInterval = 3
+    /// Until when foreground entry leaves the screen alone for a late action.
+    static var lateActionHold: Date?
+    /// The last morning foreground entry put on screen, and what was there before it.
+    struct ForegroundEntry: Equatable {
+        var at: Date
+        var before: PendingMission?
+        var shown: PendingMission?
+    }
+    static var lastForegroundEntry: ForegroundEntry?
+
+    /// Foreground entry while a late action holds the screen: it opens nothing in the action's place.
+    /// Ordinary app entry (no hold) is unchanged.
+    static func foregroundEntry(_ action: ForegroundAction, hold: Date?, now: Date) -> ForegroundAction {
+        if let hold, now < hold, case .show = action { return .keep }
+        return action
+    }
+
+    /// A late action arriving just after the foreground entry it caused had already put another
+    /// morning up: that screen goes back to what was there before (`.some(nil)`: the week). nil: leave it.
+    static func lateActionScreen(_ fx: SystemEffects, current: PendingMission?, last: ForegroundEntry?, now: Date) -> PendingMission?? {
+        guard fx.holdScreen, let last, now.timeIntervalSince(last.at) < lateActionWindow,
+              let shown = last.shown, current?.morning == shown.morning, current?.isCheck == shown.isCheck else { return nil }
+        return .some(last.before)
+    }
+
     // MARK: Observed rings
 
     /// A ring Rise can identify (the alarm's own Mission/Stop action, or an alert seen in the
@@ -706,13 +840,21 @@ enum AlarmScheduler {
         }
     }
 
+    /// A fixed appointment as the text a system action carries ("" for a recurring schedule).
+    static func appointment(_ schedule: Alarm.Schedule) -> String {
+        if case .fixed(let date) = schedule { return String(date.timeIntervalSinceReferenceDate) }
+        return ""
+    }
+
     private static func submit(id: UUID, schedule: Alarm.Schedule, title: String, button: String,
                                mission: MissionKind, config: AlarmConfig, isBackup: Bool, morning: MorningKey? = nil) async -> Bool {
         let configuration = AlarmManager.AlarmConfiguration<RiseMetadata>.alarm(
             schedule: schedule,
             attributes: attributes(title: title, button: button, mission: mission, configID: config.id, isBackup: isBackup),
-            stopIntent: StopAlarmIntent(alarmID: id.uuidString),
-            secondaryIntent: StartMissionIntent(alarmID: id.uuidString, configID: config.id.uuidString, morning: morning?.token ?? ""),
+            stopIntent: StopAlarmIntent(alarmID: id.uuidString, configID: config.id.uuidString, morning: morning?.token ?? "",
+                                        appointment: Self.appointment(schedule)),
+            secondaryIntent: StartMissionIntent(alarmID: id.uuidString, configID: config.id.uuidString, morning: morning?.token ?? "",
+                                                appointment: Self.appointment(schedule)),
             sound: .default
         )
         do {

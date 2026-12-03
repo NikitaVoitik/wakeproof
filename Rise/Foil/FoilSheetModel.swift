@@ -95,6 +95,9 @@ final class FoilSheet {
         /// the frame it landed on: the first pick's own answer, kept for the hold, the roll and the settle.
         var material: FoilMaterialPoint?
         var firstPickPending = false
+        /// The first pick answered and found no foil under this touch (a black gap): remembered for as
+        /// long as the touch lasts, so a roll planted on it later is not picked again on moved foil.
+        var missed = false
         /// The last ~100 ms of the path (glass points), for the release velocity (FoilTuning).
         var recent: [(CGPoint, TimeInterval)] = []
         /// Hour sweep: the fractional hours travelled so far, at the speed-dependent pitch.
@@ -468,10 +471,13 @@ final class FoilSheet {
         // to its row, anywhere along the reach: the finger can then walk every group out, however far
         // from the stationary root that group's folds stand.
         var held = false
+        var rowY = 0.0
+        var frozenFirst: Int?
         var near = drawn.filter { hypot($0.1.x - finger.x, $0.1.y - finger.y) < 90 }
         if let open = openFan, open.day == day, open.page == pageIndex, open.mode == mode {
             let members = drawn.filter { open.ids.contains($0.0.id) }
-            let rowY = members.map(\.1.y).reduce(0, +) / CGFloat(max(members.count, 1))
+            rowY = Double(members.map(\.1.y).reduce(0, +) / CGFloat(max(members.count, 1)))
+            frozenFirst = open.first
             // Anywhere along its row on the glass: beyond the reach's ends the finger still holds the
             // first or last group out (the reach is narrow edge-on; the finger is not).
             if members.count > 1, abs(finger.y - rowY) < 90, finger.x >= 0, finger.x <= size.width {
@@ -491,11 +497,59 @@ final class FoilSheet {
         // stand out, while the rest keep to the stationary root.
         let row = layout.y(minute: Double(sorted[0].0.hour * 60 + sorted[0].0.minute))
         // No sampled stretch (a degenerate pose): the glass between the thumb margins, at the pose's scale.
-        let reach = Self.fanReach(row: row, day: day, pose: pose, dents: flat, layout: layout)
+        // The reach depends on the row and the unsplayed sheet, not on the finger: sampled once per pose.
+        var reachKey = key
+        reachKey.finger = CGPoint(x: row, y: 0)
+        let sampled: [(sheet: Double, screen: Double)]?
+        if let cached = reachCache, cached.key == reachKey { sampled = cached.reach } else {
+            sampled = Self.fanReach(row: row, day: day, pose: pose, dents: flat, layout: layout)
+            reachCache = (reachKey, sampled)
+        }
+        let reach = sampled
             ?? Self.glassReach(root: sorted[0].1.x, rootSheet: occurrencePoint(sorted[0].0, day: day).x,
                                scale: max(stage.pose.scale, 0.1), width: Double(size.width))
         let rootSheet = sorted.map { occurrencePoint($0.0, day: day).x }
-        if reach.count > 1 {
+        let columnSpan = reach.count > 1 ? reach.last!.screen - reach.first!.screen : 0
+        if reach.count > 1, Self.opensAlongColumn(reachSpan: columnSpan) {
+            // Edge-on the row's reachable foil can be narrower than one fingertip (a contact near the
+            // sheet's edge leaves ~30 pt of it): the folds open along the root's column instead, where
+            // the rows stand at full height. The finger's place along the row (between the glass's thumb
+            // margins) chooses which group stands out; once it leaves the row toward a tip that group is
+            // kept, so the tip it reaches is the one its leader names.
+            let rootScreen = sorted[0].1
+            let probe = FoilDeform.screen(FoilMaterialPoint(sheet: CGPoint(x: rootSheet[0], y: row + 10), layer: Double(day)),
+                                          pose: pose, dents: flat, layout: layout)
+            let measured = Double(probe.y - rootScreen.y) / 10                   // screen points per sheet point, down the column
+            let perSheet = abs(measured) < 0.1 ? 0.1 : measured
+            let top = Double(safeTop) + 90, bottom = Double(size.height) - 150
+            // One fingertip below the root and one above: both inside the band the open fan is held in
+            // (90 pt of the row), so the finger can go to either tip without the fan closing.
+            var slots: [Double] = []   // screen offsets from the root: below, then above
+            var k = 1
+            while slots.count < sorted.count, k < 2 {
+                for sign in [1.0, -1.0] {
+                    let y = Double(rootScreen.y) + sign * Double(k) * Self.fanSpacing
+                    if y > top, y < bottom, slots.count < sorted.count { slots.append(sign * Double(k) * Self.fanSpacing) }
+                }
+                k += 1
+            }
+            let shown = max(min(sorted.count, slots.count), 1)
+            let margin = 28.0, w = Double(size.width)
+            let along = min(max((Double(finger.x) - margin) / max(w - 2 * margin, 1), 0), 1)
+            var first = sorted.count > shown ? Int((along * Double(sorted.count - shown)).rounded()) : 0
+            let onRow = !held || abs(Double(finger.y) - rowY) < Self.fanRowBand
+            if held, !onRow, let kept = frozenFirst { first = kept }
+            var full = held
+            for (i, item) in sorted.enumerated() {
+                let occ = FoilOccurrence(id: item.0.id, day: day)
+                f.offsets[occ] = 0
+                guard i >= first, i < first + shown, i - first < slots.count else { f.lifts[occ] = 0; continue }
+                let proximity = held ? 1 : max(0, 1 - hypot(item.1.x - finger.x, item.1.y - finger.y) / 90)
+                if proximity * 1.6 >= 1 { full = true }
+                f.lifts[occ] = slots[i - first] / perSheet * min(1, proximity * 1.6)
+            }
+            if full { openFan = (day, pageIndex, mode, Set(sorted.map { $0.0.id }), reach.first!.screen, reach.last!.screen, first) }
+        } else if reach.count > 1 {
             let lo = reach.first!.screen, hi = reach.last!.screen
             let span = hi - lo
             let fit = max(Int(span / Self.fanMinSpacing) + 1, 1)
@@ -517,7 +571,7 @@ final class FoilSheet {
                 f.offsets[FoilOccurrence(id: item.0.id, day: day)] = (sheetX - rootSheet[i]) * min(1, proximity * 1.6)
             }
             // Fully open: from here the fan is held along its reach.
-            if full { openFan = (day, pageIndex, mode, Set(sorted.map { $0.0.id }), lo, hi) }
+            if full { openFan = (day, pageIndex, mode, Set(sorted.map { $0.0.id }), lo, hi, nil) }
         }
         // The fanned tips, under the deformation actually drawn (the splay just found).
         fanCache = (key, nil, f)
@@ -525,6 +579,7 @@ final class FoilSheet {
         for (c, _) in sorted {
             var p = occurrencePoint(c, day: day)
             p.x += f.offsets[FoilOccurrence(id: c.id, day: day)] ?? 0
+            p.y += f.lifts[FoilOccurrence(id: c.id, day: day)] ?? 0
             f.tips[c.id] = FoilDeform.screen(FoilMaterialPoint(sheet: p, layer: Double(day)), pose: pose, dents: splayed, layout: layout)
         }
         fanCache = (key, f, nil)
@@ -532,9 +587,16 @@ final class FoilSheet {
     }
 
     @ObservationIgnored private var fanCache: (key: FoilFanKey, fan: FoilFan?, partial: FoilFan?)?
+    @ObservationIgnored private var reachCache: (key: FoilFanKey, reach: [(sheet: Double, screen: Double)]?)?
     /// A fan the finger has fully opened: its date, page, members and screen reach (held while the
     /// finger stays on its row within the reach).
-    @ObservationIgnored private var openFan: (day: Int, page: Int, mode: Mode, ids: Set<UUID>, lo: Double, hi: Double)?
+    @ObservationIgnored private var openFan: (day: Int, page: Int, mode: Mode, ids: Set<UUID>, lo: Double, hi: Double, first: Int?)?
+
+    /// Whether a fan opens along the root's column: the row's reachable foil is too short for two
+    /// folds a fingertip apart.
+    static func opensAlongColumn(reachSpan: Double) -> Bool { reachSpan < fanMinSpacing }
+    /// How far (screen points) the finger may stray from the row and still choose along it.
+    static let fanRowBand = 22.0
 
     /// Fanned folds stand this far apart on the glass, and never closer than a fingertip.
     static let fanSpacing = 58.0, fanMinSpacing = 44.0
@@ -584,7 +646,8 @@ final class FoilSheet {
 
     /// A fanned occurrence of `c` in `fan`: its stationary root and its own tip.
     func fannedTip(_ c: AlarmConfig, in fan: FoilFan?) -> (root: CGPoint, tip: CGPoint)? {
-        guard let fan, let off = fan.offsets[FoilOccurrence(id: c.id, day: fan.day)], abs(off) > 1,
+        let occ = FoilOccurrence(id: c.id, day: fan?.day ?? 0)
+        guard let fan, let off = fan.offsets[occ], abs(off) > 1 || abs(fan.lifts[occ] ?? 0) > 1,
               let root = fan.roots[c.id], let tip = fan.tips[c.id] else { return nil }
         return (root, tip)
     }
@@ -620,6 +683,7 @@ final class FoilSheet {
         identMap = [:]
         identDay = [:]
         let splay = splayOffsets()
+        let lifts = fan()?.lifts ?? [:]
         var roots: [Int: (pos: SIMD2<Float>, radius: Float, count: Int)] = [:]
         var rootOf: [(index: Int, key: Int)] = []
         let page = pages[currentPage]
@@ -663,12 +727,15 @@ final class FoilSheet {
                 let touched = touchedID == c.id && (touchedDay == nil || touchedDay == day)
                 d.highlight = touched ? 1 : (scrubDay == day ? 0.6 : 0)
                 d.splay = Float(splay[FoilOccurrence(id: c.id, day: day)] ?? 0)
+                let rootPos = d.pos
+                // A fold opened along its root's column carries its impression to its own row there.
+                d.pos.y += Float(lifts[FoilOccurrence(id: c.id, day: day)] ?? 0)
                 f.dents.append(d)
                 guard day < 7 else { continue }
                 // Roots are computed per date: alarms sharing a minute on this date grow from one root.
                 let key = day * 1440 + c.hour * 60 + c.minute
                 rootOf.append((f.dents.count - 1, key))
-                var r = roots[key] ?? (pos: d.pos, radius: d.radius, count: 0)
+                var r = roots[key] ?? (pos: rootPos, radius: d.radius, count: 0)
                 r.count += 1
                 roots[key] = r
             }
@@ -875,7 +942,8 @@ final class FoilSheet {
                 holdTimer = nil
                 track.role = .roll
                 track.baseTurn = 0
-                plantRoll(at: thumb.location, thumb: thumbID)
+                // A thumb whose first pick found no foil plants nothing: the roller rolls nothing.
+                if !plantRoll(at: thumb.location, thumb: thumbID) { track.role = .ignore; plantedRoll = false; stage.pin = nil }
                 break
             }
             if others.contains(where: { $0.role == .anchor }) {
@@ -906,7 +974,8 @@ final class FoilSheet {
                     tracks[thumbID]?.planted = true
                     track.role = .roll
                     track.baseTurn = rollProgress
-                    plantRoll(at: anchor.location, thumb: thumbID)
+                    // A thumb whose first pick found no foil plants nothing: the roller rolls nothing.
+                    if !plantRoll(at: anchor.location, thumb: thumbID) { track.role = .ignore }
                 } else {
                     startMaking(at: anchor.location, isNew: true)
                     tracks = tracks.mapValues { var v = $0; if v.role == .bare { v.role = .anchor }; return v }
@@ -955,7 +1024,7 @@ final class FoilSheet {
         // No answer (no renderer yet) is not a miss: the thumb's first pick stays outstanding.
         if var track = tracks[id], track.firstPickPending, pick.answered {
             track.firstPickPending = false
-            if let m = pick.material { track.material = m }
+            if let m = pick.material { track.material = m } else { track.missed = true }
             tracks[id] = track
             // A roll planted on this thumb has been holding its first visible movement for this answer:
             // the picked point becomes hinge and pin together; a pick that found no foil abandons the
@@ -1399,29 +1468,34 @@ final class FoilSheet {
     /// does not move the sheet, so the first moving frame already turns about the touched material
     /// (hinge and pin are the same point from then through the settle). Every frame evaluates its
     /// current deformation (FoilStage.pinned).
-    func plantRoll(at screenPoint: CGPoint, thumb: ObjectIdentifier? = nil) {
+    /// Returns false when nothing was planted: the thumb's own first pick already answered that there
+    /// is no foil under it (a miss is kept for the thumb's lifetime and never picked again).
+    @discardableResult
+    func plantRoll(at screenPoint: CGPoint, thumb: ObjectIdentifier? = nil) -> Bool {
+        let first = thumb.flatMap { tracks[$0] }
+        if first?.missed == true { return false }
         plantedRoll = true
         plantPixel = screenPoint
         pendingSettle = nil
         progressBeforePlant = rollProgress
-        let first = thumb.flatMap { tracks[$0] }
         if let known = first?.material {
             // A deeper lip stays that lip: the thumb's own first-contact answer.
             plantAwaitingPick = true
             commitPlant(known)
-            return
+            return true
         }
-        // Nothing moves and nothing settles until the pick answers (no timeout, no estimate committed):
-        // the front-face estimate only holds the pixel while the sheet stands still.
+        // Nothing moves and nothing settles until the pick answers (no timeout, no estimate): the
+        // roller's movement and release are only recorded, and no estimated pin is installed (a pin
+        // re-solves the pan at once, which would move an already bent sheet on a guess).
         plantAwaitingPick = true
         let pixel = screenPoint
-        stage.pin = materialPoint(at: pixel).map { FoilPin(material: $0, pixel: pixel) }
         // The thumb's pick is already in flight (resolveFirstPick commits it); otherwise ask now.
-        if first?.firstPickPending == true { return }
+        if first?.firstPickPending == true { return true }
         stage.pickMaterial(pixel) { [weak self] pick in
             guard let self, self.plantedRoll, self.plantAwaitingPick, self.plantPixel == pixel, pick.answered else { return }
             self.commitPlant(pick.material)
         }
+        return true
     }
 
     /// The roll is holding its first movement for the pick.
@@ -1983,6 +2057,8 @@ struct FoilFan {
     var roots: [UUID: CGPoint] = [:]
     var tips: [UUID: CGPoint] = [:]
     var offsets: [FoilOccurrence: Double] = [:]
+    /// Folds opened along the root's column (a reach too short for the row): sheet y offsets.
+    var lifts: [FoilOccurrence: Double] = [:]
 }
 
 /// Everything the fan depends on.

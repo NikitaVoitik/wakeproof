@@ -12,15 +12,32 @@ struct StopAlarmIntent: LiveActivityIntent {
     @Parameter(title: "Alarm ID")
     var alarmID: String
 
-    init(alarmID: String) { self.alarmID = alarmID }
-    init() { self.alarmID = "" }
+    /// The alarm and, for a check, deadline or backup, the morning and appointment it was armed for:
+    /// a late press from another morning silences and records nothing.
+    @Parameter(title: "Config ID")
+    var configID: String
+
+    @Parameter(title: "Morning")
+    var morning: String
+
+    @Parameter(title: "Appointment")
+    var appointment: String
+
+    init(alarmID: String, configID: String = "", morning: String = "", appointment: String = "") {
+        self.alarmID = alarmID
+        self.configID = configID
+        self.morning = morning
+        self.appointment = appointment
+    }
+    init() { self.alarmID = ""; self.configID = ""; self.morning = ""; self.appointment = "" }
+
+    var systemAction: AlarmScheduler.SystemAction {
+        .init(kind: .stop, alarmID: alarmID, configID: configID, morning: morning, appointment: appointment)
+    }
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        if let id = UUID(uuidString: alarmID) {
-            try? AlarmManager.shared.stop(id: id)
-            AlarmScheduler.noteRing(alarmID: id, evidence: .stopped)
-        }
+        AlarmScheduler.runSystemAction(systemAction)
         return .result()
     }
 }
@@ -42,45 +59,32 @@ struct StartMissionIntent: LiveActivityIntent {
     @Parameter(title: "Morning")
     var morning: String
 
-    init(alarmID: String, configID: String, morning: String = "") {
+    /// The fixed appointment it was armed for ("" for the recurring main alarm).
+    @Parameter(title: "Appointment")
+    var appointment: String
+
+    init(alarmID: String, configID: String, morning: String = "", appointment: String = "") {
         self.alarmID = alarmID
         self.configID = configID
         self.morning = morning
+        self.appointment = appointment
     }
 
     init() {
         self.alarmID = ""
         self.configID = ""
         self.morning = ""
+        self.appointment = ""
     }
 
+    var systemAction: AlarmScheduler.SystemAction {
+        .init(kind: .mission, alarmID: alarmID, configID: configID, morning: morning, appointment: appointment)
+    }
+
+    /// Identity first (before anything is silenced or recorded), then the morning it belongs to.
     @MainActor
     func perform() async throws -> some IntentResult {
-        if let id = UUID(uuidString: alarmID) {
-            try? AlarmManager.shared.stop(id: id)
-            AlarmScheduler.noteRing(alarmID: id, evidence: .opened)
-        }
-        if configID.hasPrefix("test:"), let test = UUID(uuidString: String(configID.dropFirst(5))) {
-            AlarmScheduler.beginTest(id: test)
-        } else {
-            // Bound to the morning of the alarm that rang (main, backup, check or deadline), not
-            // whichever of this alarm's mornings happens to be first.
-            let config = UUID(uuidString: configID)
-            let alarm = UUID(uuidString: alarmID)
-            // The main alarm resolves to its due occurrence (one ID rings every occurrence), so an
-            // earlier unfinished morning of the same alarm is never what this ring opens.
-            // When no open morning owns that alarm, nothing opens (never another morning of it).
-            // A check or its deadline carries the morning that armed it: that check, else its own
-            // restarted attempt once; when that morning has ended, its cover (if up) goes.
-            let store = AlarmStore.shared
-            let armedFor = config.flatMap { MorningKey(configID: $0, token: morning) }
-            let key = config.flatMap { c in alarm.flatMap { store.resolveRing(alarm: $0, configID: c, armedFor: armedFor) } }
-            if let key {
-                AlarmScheduler.beginMission(configID: config, morning: key)
-            } else if let armedFor {
-                AlarmScheduler.leaveLapsedCheck(armedFor)
-            }
-        }
+        AlarmScheduler.runSystemAction(systemAction)
         return .result()
     }
 }

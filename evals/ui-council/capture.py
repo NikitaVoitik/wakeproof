@@ -156,6 +156,15 @@ def foil_state(session=None, hist=None, mission=None, chain=None, check=8, photo
     return state(cs, session, hist)
 
 
+def foil_dense_tuesday():
+    """Astra's round-10 case: twenty Tuesday 06:43 alarms, one 21-pt thumbprint at 80% width, no skid."""
+    out = []
+    for i in range(20):
+        c = config("%08d-0000-4000-8000-%012d" % (i + 1, i + 1), 6, 43, [3], "N%d" % i, True, "none", 1, 3)
+        c["touchPrint"] = dict(samples=[dict(x=0.8, y=0.42, radius=21, t=0)])
+        out.append(c)
+    return state(out)
+
 def foil_ringing():
     n = now()
     return foil_state(dict(occurrence=n - 400, backupsStart=n - 220, interval=180, count=3, completed=False,
@@ -363,6 +372,8 @@ FOIL_SCENES = [
     ("foil-meet-late-night", "After the beat with the next impression late at night: room kept below it for Check at", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6, "RiseNextMinute": 1405}, [], 2.0, "dark"),
     ("foil-meet-due-soon", "After the beat with another alarm due inside the next minute: that impression framed, with its own radius and skid", foil_ringing_due_soon, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6}, [], 2.0, "dark"),
     ("foil-meet-handsfree", "A hands-free finish at the instant of contact: the withdrawing layer closes the gap, last night's slip on the lit lip", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 0.9, "RiseHandsFree": 1}, [], 2.0, "dark"),
+    ("foil-dense-fan", "Twenty Tuesday 06:43 alarms edge-on, the fan walked to the left end of its row: one fold opened along the column", foil_dense_tuesday, {"RiseScene": "foil-dense-fan"}, [], 3.0, "dark"),
+    ("foil-dense-fan-right", "The same fan walked to the right end: a different fold stands out", foil_dense_tuesday, {"RiseScene": "foil-dense-fan-right"}, [], 3.0, "dark"),
     ("foil-meet-after", "After the beat: today's deformation removed, the next impression held", foil_ringing, {"RiseScene": "finale", "RiseHeld": True, "RiseBeat": 2.6}, [], 2.0, "dark"),
 ]
 

@@ -74,6 +74,27 @@ enum FoilDebug {
                     sheet.splayFinger = sheet.deformedTip(train, day: tuesday)
                 }
                 sheet.stage.redraw()
+            case "foil-dense-fan", "foil-dense-fan-right":
+                // Astra's round-10 case: edge-on, Tuesday's twenty 06:43 alarms at the root; the finger
+                // opens the fan there, then walks along the row to one end.
+                sheet.settleEdge()
+                try? await Task.sleep(for: .milliseconds(1400))
+                if let c = first, let tuesday = (0..<7).first(where: { sheet.dayMask(c) & (1 << $0) != 0 }) {
+                    sheet.touchedID = c.id
+                    sheet.touchedDay = tuesday
+                    let root = sheet.deformedTip(c, day: tuesday)
+                    sheet.splayFinger = root
+                    _ = sheet.fan()
+                    let end = scene == "foil-dense-fan" ? 28 : size.width - 28
+                    var x = root.x
+                    while abs(x - end) > 0.5 {
+                        x += max(min(end - x, 4), -4)
+                        sheet.splayFinger = CGPoint(x: x, y: root.y)
+                        _ = sheet.fan()
+                    }
+                    sheet.shownTouches = [CGPoint(x: end, y: root.y)]
+                }
+                sheet.stage.redraw()
             case "foil-splay":
                 if let first { sheet.splayFinger = sheet.stage.screen(sheet.dentPoint(first)); sheet.touchedID = first.id }
                 sheet.stage.redraw()

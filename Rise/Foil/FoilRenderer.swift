@@ -227,6 +227,23 @@ enum FoilDeform {
         return along * along / (sa * sa) + perp * perp / (sp * sp)
     }
 
+    /// The pick pass's choice of dent at a face's material point (`foilSheetID`): the dent whose
+    /// weight exp(−r²/3.2) is strongest above 0.22, among those pressed into that date (today: all).
+    /// nil: bare foil (the panel). The touch path asks the GPU; this mirrors it for checking.
+    static func pickIdent(_ m: FoilMaterialPoint, pose: FoilPose, dents: [FoilGPUDent]) -> UInt32? {
+        let di = Int(Double(m.day) + 0.5)
+        let p = SIMD2(Double(m.sheet.x), Double(m.sheet.y))
+        var bestW = 0.22
+        var best: UInt32?
+        for d in dents.prefix(FoilRenderer.maxDents) {
+            let applies = (di < 32 && (d.dayMask >> UInt32(di)) & 1 != 0) || di == 0
+            guard applies, d.ident != 0 else { continue }
+            let w = exp(-dentR2(p, d, xs: di == 0 ? 1 : squash(pose), ys: di == 0 ? 1 + 2.6 * pose.roll : 1) / 3.2)
+            if w > bestW { bestW = w; best = d.ident }
+        }
+        return best
+    }
+
     static func faceDepth(_ p: SIMD2<Double>, day: Double, z: Double, xs: Double, dents: [FoilGPUDent]) -> Double {
         let di = Int(day + 0.5)
         var out = z
