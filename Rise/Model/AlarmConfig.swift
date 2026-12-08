@@ -121,7 +121,8 @@ struct AlarmConfig: Codable, Identifiable, Hashable, Sendable {
     var backupCount: Int = 10
     var backupIntervalMinutes: Int = 1
     /// Minutes after the missions before a wake-up check rings (0 = off).
-    var wakeCheckMinutes: Int = 0
+    /// New alarms get one: solving the math in bed and falling back asleep is the classic way out.
+    var wakeCheckMinutes: Int = 10
     /// Payload of the QR/barcode that must be scanned for `.scan`.
     var scanPayload: String?
     /// For one-shot alarms: the exact date it should ring.

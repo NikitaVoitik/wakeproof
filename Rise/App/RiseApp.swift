@@ -12,6 +12,7 @@ struct RiseApp: App {
                     // Authorization is requested from a user action (banner / first save):
                     // AlarmKit silently denies prompts fired during launch.
                     await SigningExpiry.scheduleReminders()
+                    await SelfCheck.runIfRequested()
                 }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in

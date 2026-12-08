@@ -21,6 +21,8 @@ enum DebugScene {
     static let fakeCamera = defaults.bool(forKey: "RiseFakeCamera")
     /// Open a mission chain at this step.
     static let chainStep = defaults.integer(forKey: "RiseChainStep")
+    /// Keep the memory pattern up this long (seconds), so a script can read it.
+    static let memoryShow: Double? = defaults.object(forKey: "RiseMemoryShow") == nil ? nil : defaults.double(forKey: "RiseMemoryShow")
     #else
     static let name: String? = nil
     static let fakeAuthorized = false
@@ -30,6 +32,7 @@ enum DebugScene {
     static let configID: UUID? = nil
     static let fakeCamera = false
     static let chainStep = 0
+    static let memoryShow: Double? = nil
     #endif
 
     static var active: Bool { name != nil }

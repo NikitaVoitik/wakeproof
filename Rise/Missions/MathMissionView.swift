@@ -31,6 +31,9 @@ struct MathMissionView: View {
     @State private var input = ""
     @State private var kicks = 0
     @State private var wrongFlash = false
+    /// The sum just solved, shown in green for a moment before the next one.
+    @State private var correct: MathProblem?
+    @State private var cheers = 0
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -48,6 +51,7 @@ struct MathMissionView: View {
                         Capsule()
                             .fill(i < solved ? Palette.ok : i == solved ? Palette.signal : Palette.faint)
                             .frame(width: 18, height: 4)
+                            .scaleEffect(correct != nil && i == solved - 1 ? 1.5 : 1)
                     }
                 }
                 .accessibilityHidden(true)
@@ -56,7 +60,14 @@ struct MathMissionView: View {
 
             Spacer(minLength: 12)
 
-            equation
+            Group {
+                if let correct {
+                    Text("\(correct.text) = \(correct.answer)")
+                        .foregroundStyle(Palette.ok)
+                } else {
+                    equation
+                }
+            }
                 .font(.system(size: 52, weight: .bold).monospacedDigit())
                 .minimumScaleFactor(0.66)
                 .lineLimit(1)
@@ -68,11 +79,21 @@ struct MathMissionView: View {
             answerSlot
                 .padding(.top, 18)
                 .modifier(Kick(animatableData: CGFloat(kicks)))
-            Text(wrongFlash ? "Not quite — try again" : "Answers check automatically")
-                .font(.footnote)
+                .overlay { if correct != nil { SolvedBurst().allowsHitTesting(false) } }
+            Group {
+                if correct != nil {
+                    Label(solved >= problemCount ? "Correct! That's all of them" : "Correct! \(praise)", systemImage: "checkmark.circle.fill")
+                        .font(.headline)
+                        .foregroundStyle(Palette.ok)
+                } else {
+                    Text(wrongFlash ? "Not quite — try again" : "Answers check automatically")
+                        .font(.footnote)
+                        .foregroundStyle(wrongFlash ? Palette.error : Palette.pencil)
+                }
+            }
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                .foregroundStyle(wrongFlash ? Palette.error : Palette.pencil)
                 .padding(.top, 8)
+                .frame(minHeight: 28)
 
             Spacer(minLength: 16)
 
@@ -82,7 +103,7 @@ struct MathMissionView: View {
         }
         .sensoryFeedback(.impact(weight: .light, intensity: 0.6), trigger: input)
         .sensoryFeedback(.error, trigger: kicks)
-        .sensoryFeedback(.impact(weight: .medium), trigger: solved)
+        .sensoryFeedback(.success, trigger: cheers)
         .onAppear { if difficulty != .normal { problem = .random(difficulty) } }
     }
 
@@ -94,37 +115,67 @@ struct MathMissionView: View {
         return Text("\(problem.a) \(op("+")) \(problem.b)")
     }
 
+    private var praise: String {
+        ["Nice.", "Sharp.", "Good.", "Keep going.", "Waking up."][(solved + problem.a) % 5]
+    }
+
     private var answerSlot: some View {
-        HStack(spacing: 2) {
-            Text(input)
-                .font(.system(size: 44, weight: .bold).monospacedDigit())
-                .foregroundStyle(wrongFlash ? Palette.error : Palette.ink)
-            Rectangle()
-                .fill(Palette.signal)
-                .frame(width: 2, height: 34)
-                .accessibilityHidden(true)
+        HStack(spacing: 8) {
+            if let correct {
+                Text(String(correct.answer))
+                    .font(.system(size: 44, weight: .bold).monospacedDigit())
+                    .foregroundStyle(Palette.ok)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 30, weight: .bold))
+                    .foregroundStyle(Palette.ok)
+                    .transition(.scale(scale: 0.2).combined(with: .opacity))
+            } else {
+                HStack(spacing: 2) {
+                    Text(input)
+                        .font(.system(size: 44, weight: .bold).monospacedDigit())
+                        .foregroundStyle(wrongFlash ? Palette.error : Palette.ink)
+                    Rectangle()
+                        .fill(Palette.signal)
+                        .frame(width: 2, height: 34)
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .frame(minWidth: 160, minHeight: 68)
         .padding(.horizontal, 16)
-        .background(Palette.key, in: .rect(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(wrongFlash ? Palette.error : Palette.faint, lineWidth: 1))
+        .background(correct != nil ? Palette.ok.opacity(0.18) : Palette.key, in: .rect(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(correct != nil ? Palette.ok : wrongFlash ? Palette.error : Palette.faint,
+                                                           lineWidth: correct != nil ? 2 : 1))
+        .scaleEffect(correct != nil ? 1.08 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Answer")
         .accessibilityValue(input.isEmpty ? "empty" : input)
     }
 
     private func type(_ digit: Int) {
-        guard input.count < 4 else { return }
+        guard correct == nil, input.count < 4 else { return }
         input.append(String(digit))
         let expected = String(problem.answer)
         if input == expected {
-            solved += 1
+            // Hold the solved sum on screen in green so you see you got it.
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.55)) {
+                correct = problem
+                solved += 1
+            }
+            cheers += 1
             input = ""
-            if solved >= problemCount {
-                onComplete()
-            } else {
-                withAnimation(.snappy) { problem = .random(difficulty) }
-                AccessibilityNotification.Announcement("Correct. Next sum").post()
+            let last = solved >= problemCount
+            AccessibilityNotification.Announcement(last ? "Correct. All sums done" : "Correct. Next sum").post()
+            Task {
+                try? await Task.sleep(for: .milliseconds(last ? 900 : 800))
+                if last {
+                    onComplete()
+                } else {
+                    withAnimation(.snappy) {
+                        correct = nil
+                        problem = .random(difficulty)
+                    }
+                }
             }
         } else if input.count >= expected.count {
             withAnimation(.linear(duration: 0.3)) { kicks += 1 }
@@ -198,3 +249,4 @@ struct Kick: GeometryEffect {
         ProjectionTransform(CGAffineTransform(translationX: 10 * sin(animatableData * .pi * 4), y: 0))
     }
 }
+

@@ -193,7 +193,9 @@ final class WakePlannerTests: XCTestCase {
     }
 
     func testNoCheckWhenOff() {
-        XCTAssertNil(WakePlanner.checkSession(for: config(), completedAt: date(2026, 12, 2, 7, 4)))
+        var c = config()
+        c.wakeCheckMinutes = 0
+        XCTAssertNil(WakePlanner.checkSession(for: c, completedAt: date(2026, 12, 2, 7, 4)))
     }
 
     // MARK: Stored data from older versions
@@ -259,5 +261,55 @@ final class WakePlannerTests: XCTestCase {
         XCTAssertEqual(WakeRecord.duration(150), "2 min 30 s")
         XCTAssertEqual(WakeRecord.duration(14 * 60), "14 min")
         XCTAssertEqual(WakeRecord.duration(3900), "1 h 5 min")
+    }
+
+    // MARK: Morning lock
+
+    @MainActor
+    private func lockStore(_ c: AlarmConfig) -> AlarmStore {
+        let defaults = UserDefaults(suiteName: "rise.tests.lock.\(UUID().uuidString)")!
+        let store = AlarmStore(defaults: defaults)
+        store.mutate { $0.configs = [c] }
+        return store
+    }
+
+    @MainActor
+    func testLockStartsAnHourBeforeTheAlarm() {
+        let c = config()
+        let store = lockStore(c)
+        let ring = Calendar.current.nextDate(after: Date(), matching: DateComponents(hour: 7, minute: 0, second: 0), matchingPolicy: .nextTime)!
+        XCTAssertNil(store.lockedUntil(c, now: ring.addingTimeInterval(-2 * 3600)))
+        XCTAssertEqual(store.lockedUntil(c, now: ring.addingTimeInterval(-30 * 60)), ring)
+        var off = c
+        off.enabled = false
+        XCTAssertNil(store.lockedUntil(off, now: ring.addingTimeInterval(-30 * 60)))
+    }
+
+    @MainActor
+    func testLockHoldsWhileTheMorningIsOpen() {
+        let c = config()
+        let store = lockStore(c)
+        let rang = Date().addingTimeInterval(-5 * 60)
+        store.mutate { $0.sessions[c.id] = WakeSession(occurrence: rang, backupsStart: rang.addingTimeInterval(60), count: nil, interval: 60) }
+        XCTAssertNotNil(store.lockedUntil(c))
+        XCTAssertFalse(store.delete(id: c.id))
+        var later = c
+        // Far from now whatever time the test runs, so the edited alarm isn't itself within its lock hour.
+        later.hour = (Calendar.current.component(.hour, from: Date()) + 12) % 24
+        XCTAssertFalse(store.upsert(later))
+        XCTAssertEqual(store.config(id: c.id)?.hour, 7)
+        XCTAssertEqual(store.configs.count, 1)
+
+        // Done: the lock lifts.
+        store.mutate { $0.sessions[c.id]?.completed = true }
+        let ring = WakePlanner.nextOccurrence(of: c, after: Date())!
+        if ring.timeIntervalSinceNow > AlarmStore.lockLead {
+            XCTAssertTrue(store.upsert(later))
+            XCTAssertTrue(store.delete(id: c.id))
+        }
+    }
+
+    func testNewAlarmsHaveAWakeUpCheck() {
+        XCTAssertEqual(AlarmConfig().wakeCheckMinutes, 10)
     }
 }

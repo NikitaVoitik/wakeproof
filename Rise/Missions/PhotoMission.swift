@@ -94,6 +94,7 @@ struct PhotoMissionView: View {
     @State private var checking = false
     @State private var lastCloseness: Double?
     @State private var kicks = 0
+    @State private var badge: String?
     @ScaledMetric(relativeTo: .title) private var thumbHeight: CGFloat = 220
 
     /// Distances above this read as "nothing alike" on the meter.
@@ -160,6 +161,7 @@ struct PhotoMissionView: View {
             .padding(.bottom, 12)
         }
         .sensoryFeedback(.error, trigger: kicks)
+        .successBadge(badge)
         .fullScreenCover(isPresented: $shooting) {
             DarkroomCamera(title: "Same spot, same angle", reference: PhotoStore.thumbnail(photoID)) { image in
                 shooting = false
@@ -173,7 +175,11 @@ struct PhotoMissionView: View {
         defer { checking = false }
         guard let d = await PhotoStore.distance(from: photoID, to: image) else { return }
         if d <= step.photoThreshold {
-            onComplete()
+            badge = "That's the spot!"
+            Task {
+                try? await Task.sleep(for: SuccessTiming.beat)
+                onComplete()
+            }
         } else {
             lastCloseness = Double(max(0, min(1, 1 - d / scale)))
             withAnimation(.linear(duration: 0.3)) { kicks += 1 }

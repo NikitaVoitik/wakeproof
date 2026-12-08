@@ -10,6 +10,8 @@ struct MissionView: View {
     @State private var outcome: MissionOutcome?
     @State private var stepIndex: Int
     @State private var emergency = false
+    /// A mission of the chain was just solved: celebrate it before the next one.
+    @State private var clearedStep: MissionKind?
 
     init(pending: PendingMission) {
         self.pending = pending
@@ -20,6 +22,13 @@ struct MissionView: View {
     private var session: WakeSession? {
         guard !pending.preview, let id = pending.configID, let s = store.session(for: id), s.isActive(at: .now) else { return nil }
         return s
+    }
+    /// The emergency stop is for a genuinely bad morning, not for the first groggy
+    /// minutes: it only opens a while after the alarm first rang.
+    static let emergencyDelay: TimeInterval = 15 * 60
+    private var emergencyOpensAt: Date? {
+        if DebugScene.is("emergency") { return nil }
+        return session.map { $0.occurrence.addingTimeInterval(Self.emergencyDelay) }
     }
     private var step: MissionStep { pending.steps.indices.contains(stepIndex) ? pending.steps[stepIndex] : MissionStep(kind: .none) }
 
@@ -36,6 +45,11 @@ struct MissionView: View {
                         EmergencyStopView(onStop: { solved(escaped: true) }, onCancel: { emergency = false })
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .transition(.opacity)
+                    } else if let clearedStep, pending.steps.indices.contains(stepIndex + 1) {
+                        StepCleared(done: clearedStep, next: pending.steps[stepIndex + 1].kind,
+                                    number: stepIndex + 1, total: pending.steps.count)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .transition(.scale(scale: 0.9).combined(with: .opacity))
                     } else {
                         ScrollSafe {
                             content
@@ -43,12 +57,22 @@ struct MissionView: View {
                         .id(stepIndex)
                         .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
                         if !pending.preview {
-                            Button("Emergency stop") { emergency = true }
-                                .font(.footnote)
-                                .foregroundStyle(Palette.pencil)
-                                .frame(minHeight: 44)
-                                .padding(.bottom, 2)
-                                .accessibilityHint("Opens a 30-second hold that stops every alarm for this morning.")
+                            TimelineView(.periodic(from: .now, by: 15)) { context in
+                                if let opens = emergencyOpensAt, context.date < opens {
+                                    Text("Emergency stop opens at \(opens.formatted(date: .omitted, time: .shortened))")
+                                        .font(.footnote)
+                                        .foregroundStyle(Palette.pencil.opacity(0.7))
+                                        .frame(minHeight: 44)
+                                        .padding(.bottom, 2)
+                                } else {
+                                    Button("Emergency stop") { emergency = true }
+                                        .font(.footnote)
+                                        .foregroundStyle(Palette.pencil)
+                                        .frame(minHeight: 44)
+                                        .padding(.bottom, 2)
+                                        .accessibilityHint("Opens a \(Int(EmergencyStopView.holdSeconds))-second hold that stops every alarm for this morning.")
+                                }
+                            }
                         }
                     }
                 }
@@ -62,6 +86,7 @@ struct MissionView: View {
         .interactiveDismissDisabled()
         .sensoryFeedback(.success, trigger: outcome != nil)
         .sensoryFeedback(.impact(weight: .heavy), trigger: stepIndex)
+        .sensoryFeedback(.success, trigger: clearedStep != nil)
         .onAppear {
             if DebugScene.is("finale") { solved() }
             if DebugScene.is("emergency") { emergency = true }
@@ -201,11 +226,18 @@ struct MissionView: View {
     }
 
     private func stepSolved() {
-        guard outcome == nil else { return }
+        guard outcome == nil, clearedStep == nil else { return }
         if stepIndex + 1 < pending.steps.count {
-            stepIndex += 1
-            if !pending.preview { AlarmScheduler.missionStepDone(configID: pending.configID, completed: stepIndex) }
-            AccessibilityNotification.Announcement("Done. Mission \(stepIndex + 1) of \(pending.steps.count): \(step.kind.title)").post()
+            let done = step.kind, next = pending.steps[stepIndex + 1].kind
+            // Save progress right away; the card below is only the celebration.
+            if !pending.preview { AlarmScheduler.missionStepDone(configID: pending.configID, completed: stepIndex + 1) }
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { clearedStep = done }
+            AccessibilityNotification.Announcement("\(done.title) done. Next: \(next.title)").post()
+            Task {
+                try? await Task.sleep(for: .milliseconds(1600))
+                stepIndex += 1
+                withAnimation(.easeOut(duration: 0.25)) { clearedStep = nil }
+            }
         } else {
             solved()
         }
@@ -398,6 +430,7 @@ struct LensHold: View {
 /// The way out for a genuinely bad morning (sick, phone acting up): a long,
 /// deliberate hold on a crimson lens, logged in the history.
 struct EmergencyStopView: View {
+    static let holdSeconds: Double = 60
     let onStop: () -> Void
     let onCancel: () -> Void
 
@@ -416,7 +449,7 @@ struct EmergencyStopView: View {
                     .frame(maxWidth: 320)
                     .padding(.top, 8)
                 Spacer(minLength: 24)
-                LensHold(duration: 30, title: "Hold 30 s", systemImage: "hand.raised.fill",
+                LensHold(duration: Self.holdSeconds, title: "Hold \(Int(Self.holdSeconds)) s", systemImage: "hand.raised.fill",
                          light: .override, tint: Color(white: 0.04), accent: Palette.error,
                          countsDown: true, detentEvery: 5, onComplete: onStop)
                 Text("A heavy tick every 5 seconds.")
@@ -661,3 +694,69 @@ struct HoldMissionView: View {
     }
 }
 
+
+/// Between missions of a chain: a check that draws itself, what you just
+/// cleared, and what's next.
+private struct StepCleared: View {
+    let done: MissionKind
+    let next: MissionKind
+    let number: Int
+    let total: Int
+
+    @State private var drawn: CGFloat = 0
+    @State private var pop = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(Palette.ok.opacity(0.16))
+                Circle()
+                    .trim(from: 0, to: drawn)
+                    .stroke(Palette.ok, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                CheckShape()
+                    .trim(from: 0, to: drawn)
+                    .stroke(Palette.ok, style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round))
+                    .padding(44)
+                SolvedBurst(round: true)
+            }
+            .frame(width: 150, height: 150)
+            .scaleEffect(pop ? 1 : 0.6)
+
+            VStack(spacing: 6) {
+                Text("\(done.title) done")
+                    .font(.largeTitle.weight(.semibold))
+                    .foregroundStyle(Palette.bone)
+                Text("\(number) of \(total) cleared")
+                    .font(.headline)
+                    .foregroundStyle(Palette.ok)
+            }
+            Label("Next: \(next.title)", systemImage: next.systemImage)
+                .font(.headline)
+                .foregroundStyle(Palette.bone)
+                .padding(.horizontal, 18)
+                .frame(minHeight: 44)
+                .background(Color.white.opacity(0.1), in: .capsule)
+                .padding(.top, 6)
+        }
+        .padding(24)
+        .accessibilityElement(children: .combine)
+        .onAppear {
+            if reduceMotion { drawn = 1; pop = true; return }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) { pop = true }
+            withAnimation(.easeOut(duration: 0.5).delay(0.1)) { drawn = 1 }
+        }
+    }
+}
+
+private struct CheckShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.midY + rect.height * 0.05))
+        p.addLine(to: CGPoint(x: rect.minX + rect.width * 0.38, y: rect.maxY - rect.height * 0.1))
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + rect.height * 0.12))
+        return p
+    }
+}

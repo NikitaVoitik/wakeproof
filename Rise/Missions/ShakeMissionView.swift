@@ -10,6 +10,7 @@ struct ShakeMissionView: View {
     @State private var count = DebugScene.shakeCount ?? 0
     @State private var motion = CMMotionManager()
     @State private var lastShake = Date.distantPast
+    @State private var badge: String?
     @Environment(\.dynamicTypeSize) private var typeSize
     private let groupSize = 8
 
@@ -42,7 +43,7 @@ struct ShakeMissionView: View {
                             let index = group * groupSize + i
                             if index < target {
                                 Capsule()
-                                    .fill(index < count ? Palette.signal : Palette.faint)
+                                    .fill(index < count ? (badge != nil ? Palette.ok : Palette.signal) : Palette.faint)
                                     .frame(width: 9, height: typeSize.isAccessibilitySize || target > 40 ? 16 : 30)
                             }
                         }
@@ -62,6 +63,7 @@ struct ShakeMissionView: View {
             }
         }
         .padding(24)
+        .successBadge(badge)
         .sensoryFeedback(trigger: count) { _, new in
             new % groupSize == 0 ? .impact(weight: .heavy) : .impact(weight: .light, intensity: 0.5)
         }
@@ -81,12 +83,16 @@ struct ShakeMissionView: View {
             guard let a = data?.acceleration else { return }
             let g = (a.x * a.x + a.y * a.y + a.z * a.z).squareRoot()
             let now = Date()
-            guard g > 2.2, now.timeIntervalSince(lastShake) > 0.25 else { return }
+            guard badge == nil, g > 2.2, now.timeIntervalSince(lastShake) > 0.25 else { return }
             lastShake = now
             count += 1
             if count >= target {
                 motion.stopAccelerometerUpdates()
-                onComplete()
+                badge = "\(target) shakes. Done!"
+                Task {
+                    try? await Task.sleep(for: SuccessTiming.beat)
+                    onComplete()
+                }
             }
         }
     }

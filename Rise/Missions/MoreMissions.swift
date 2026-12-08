@@ -14,6 +14,8 @@ struct MemoryMissionView: View {
     @State private var round = 0
     @State private var kicks = 0
     @State private var generation = 0
+    /// The round was just solved: its tiles glow green under the badge.
+    @State private var badge: String?
 
     private var spec: (side: Int, tiles: Int, rounds: Int, show: Double) { step.memory }
 
@@ -47,6 +49,7 @@ struct MemoryMissionView: View {
             .frame(maxWidth: 360)
             .padding(.horizontal, 20)
             .modifier(Kick(animatableData: CGFloat(kicks)))
+            .successBadge(badge)
 
             Text("\(picked.count) of \(spec.tiles)")
                 .font(.headline.monospacedDigit())
@@ -63,7 +66,8 @@ struct MemoryMissionView: View {
         let on = showing ? lit.contains(index) : picked.contains(index)
         return Button { tap(index) } label: {
             RoundedRectangle(cornerRadius: 10)
-                .fill(on ? Palette.signal : Palette.key)
+                .fill(on ? (badge != nil ? Palette.ok : Palette.signal) : Palette.key)
+                .animation(.easeOut(duration: 0.2), value: badge != nil)
                 .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.08), lineWidth: 1))
                 .aspectRatio(1, contentMode: .fit)
         }
@@ -80,13 +84,13 @@ struct MemoryMissionView: View {
         picked = []
         showing = true
         AccessibilityNotification.Announcement("Lit: " + lit.sorted().map { "row \($0 / spec.side + 1) column \($0 % spec.side + 1)" }.joined(separator: ", ")).post()
-        try? await Task.sleep(for: .seconds(spec.show))
+        try? await Task.sleep(for: .seconds(DebugScene.memoryShow ?? spec.show))
         guard !Task.isCancelled else { return }
         showing = false
     }
 
     private func tap(_ index: Int) {
-        guard !showing, !picked.contains(index) else { return }
+        guard !showing, badge == nil, !picked.contains(index) else { return }
         guard lit.contains(index) else {
             withAnimation(.linear(duration: 0.3)) { kicks += 1 }
             generation += 1
@@ -95,7 +99,13 @@ struct MemoryMissionView: View {
         picked.insert(index)
         if picked == lit {
             round += 1
-            if round >= spec.rounds { onComplete() } else { generation += 1 }
+            let last = round >= spec.rounds
+            badge = last ? (spec.rounds > 1 ? "Correct! All rounds done" : "Correct!") : "Correct! Round \(round + 1) next"
+            Task {
+                try? await Task.sleep(for: SuccessTiming.beat)
+                badge = nil
+                if last { onComplete() } else { generation += 1 }
+            }
         }
     }
 }
@@ -110,6 +120,7 @@ struct TypingMissionView: View {
 
     @State private var phrase = ""
     @State private var input = ""
+    @State private var badge: String?
     @FocusState private var focused: Bool
 
     private static let words = [
@@ -142,12 +153,18 @@ struct TypingMissionView: View {
             Spacer()
         }
         .padding(20)
+        .successBadge(badge)
         .onAppear {
             phrase = (0..<step.typingWords).map { _ in Self.words.randomElement()! }.joined(separator: " ")
             focused = true
         }
         .onChange(of: input) { _, new in
-            if Self.normalize(new) == Self.normalize(phrase) { onComplete() }
+            guard badge == nil, Self.normalize(new) == Self.normalize(phrase) else { return }
+            badge = "Typed it exactly"
+            Task {
+                try? await Task.sleep(for: SuccessTiming.beat)
+                onComplete()
+            }
         }
     }
 
@@ -156,7 +173,9 @@ struct TypingMissionView: View {
         let matched = min(Self.normalize(input).commonPrefix(with: phrase).count, phrase.count)
         var result = AttributedString(phrase)
         result.foregroundColor = Palette.ink
-        if matched > 0 {
+        if badge != nil {
+            result.foregroundColor = Palette.ok
+        } else if matched > 0 {
             let end = result.characters.index(result.startIndex, offsetBy: matched)
             result[result.startIndex..<end].foregroundColor = Palette.signal
         }
@@ -181,6 +200,9 @@ struct WalkMissionView: View {
     @State private var pedometer = CMPedometer()
     @State private var steps = 0
     @State private var unavailable = false
+    @State private var badge: String?
+    @State private var halfwayShown = false
+    @State private var finished = false
 
     var body: some View {
         if unavailable {
@@ -199,13 +221,13 @@ struct WalkMissionView: View {
                     .foregroundStyle(Palette.ink)
                 Text("\(max(step.walkSteps - steps, 0))")
                     .font(.system(size: 112, weight: .heavy).monospacedDigit())
-                    .foregroundStyle(Palette.ink)
+                    .foregroundStyle(finished ? Palette.ok : Palette.ink)
                     .contentTransition(.numericText(countsDown: true))
                     .animation(.snappy(duration: 0.15), value: steps)
                 Stamp("Steps to go")
                     .padding(.top, -12)
                 ProgressView(value: Double(min(steps, step.walkSteps)), total: Double(step.walkSteps))
-                    .tint(Palette.signal)
+                    .tint(finished ? Palette.ok : Palette.signal)
                     .padding(.horizontal, 40)
                 Text("Steps update every few seconds.")
                     .font(.footnote)
@@ -214,6 +236,7 @@ struct WalkMissionView: View {
             }
             .padding(24)
             .accessibilityElement(children: .combine)
+            .successBadge(badge)
             .onAppear(perform: start)
             .onDisappear { pedometer.stopUpdates() }
         }
@@ -238,11 +261,19 @@ struct WalkMissionView: View {
                     unavailable = true
                     return
                 }
-                guard let n = data?.numberOfSteps.intValue else { return }
+                guard let n = data?.numberOfSteps.intValue, !finished else { return }
                 steps = n
                 if n >= step.walkSteps {
                     pedometer.stopUpdates()
+                    finished = true
+                    badge = "\(step.walkSteps) steps. You're up!"
+                    try? await Task.sleep(for: SuccessTiming.beat)
                     onComplete()
+                } else if !halfwayShown, n * 2 >= step.walkSteps {
+                    halfwayShown = true
+                    badge = "Halfway there"
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !finished { badge = nil }
                 }
             }
         }
@@ -260,6 +291,7 @@ struct OrderMissionView: View {
     @State private var layout: [Int] = []
     @State private var next = 1
     @State private var kicks = 0
+    @State private var badge: String?
     @ScaledMetric(relativeTo: .title) private var keyHeight: CGFloat = 64
 
     var body: some View {
@@ -284,6 +316,7 @@ struct OrderMissionView: View {
             }
             .padding(.horizontal, 12)
             .modifier(Kick(animatableData: CGFloat(kicks)))
+            .successBadge(badge)
             Spacer(minLength: 8)
         }
         .sensoryFeedback(.error, trigger: kicks)
@@ -298,7 +331,8 @@ struct OrderMissionView: View {
         return Button { tap(n) } label: {
             Text("\(n)")
                 .font(.system(size: min(keyHeight * 0.45, 34), weight: .bold).monospacedDigit())
-                .foregroundStyle(done ? Palette.faint : Palette.ink)
+                .foregroundStyle(done ? Palette.ok.opacity(0.75) : Palette.ink)
+                .animation(.easeOut(duration: 0.15), value: done)
                 .frame(maxWidth: .infinity, minHeight: min(keyHeight, 84))
         }
         .buttonStyle(KeyStyle())
@@ -312,12 +346,19 @@ struct OrderMissionView: View {
     }
 
     private func tap(_ n: Int) {
+        guard badge == nil else { return }
         guard n == next else {
             withAnimation(.linear(duration: 0.3)) { kicks += 1 }
             if step.difficulty != .easy { shuffle() }
             return
         }
         next += 1
-        if next > step.order.count { onComplete() }
+        if next > step.order.count {
+            badge = "Correct! All in order"
+            Task {
+                try? await Task.sleep(for: SuccessTiming.beat)
+                onComplete()
+            }
+        }
     }
 }

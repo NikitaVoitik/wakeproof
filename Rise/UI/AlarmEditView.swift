@@ -10,6 +10,8 @@ struct AlarmEditView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.colorScheme) private var scheme
+    /// The alarm locked while this sheet was open (it's within an hour of ringing).
+    @State private var lockedWhileEditing = false
     @State private var registeringCode = false
     @State private var takingPhoto = false
     @State private var savingPhoto = false
@@ -47,7 +49,7 @@ struct AlarmEditView: View {
 
                     if !isNew {
                         Button(role: .destructive) {
-                            store.delete(id: config.id)
+                            guard store.delete(id: config.id) else { lockedWhileEditing = true; return }
                             Task { await AlarmScheduler.sync() }
                             dismiss()
                         } label: {
@@ -84,6 +86,11 @@ struct AlarmEditView: View {
                 }
             }
             .sheet(isPresented: $registeringCode) { registerSheet }
+            .alert("This alarm is locked", isPresented: $lockedWhileEditing) {
+                Button("Close without saving", role: .cancel) { dismiss() }
+            } message: {
+                Text("It rings within the hour, so it can't be changed or deleted until you're up.")
+            }
             .fullScreenCover(isPresented: $takingPhoto) {
                 DarkroomCamera(title: "Your spot", hint: "Somewhere you have to get up for: the sink, the kettle, the front door.") { image in
                     takingPhoto = false
@@ -634,7 +641,7 @@ struct AlarmEditView: View {
 
     private func save() {
         if isNew { config.enabled = true }
-        store.upsert(config)
+        guard store.upsert(config) else { lockedWhileEditing = true; return }
         let when = nextRing.map { dayStamp($0).lowercased() } ?? ""
         AccessibilityNotification.Announcement("\(config.missionSummary) alarm saved for \(when) at \(config.timeText)").post()
         Task {

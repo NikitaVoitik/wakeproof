@@ -76,7 +76,30 @@ final class AlarmStore {
 
     func session(for id: UUID) -> WakeSession? { state.sessions[id] }
 
-    func upsert(_ config: AlarmConfig) {
+    /// How long before it rings an alarm stops taking changes.
+    static let lockLead: TimeInterval = 60 * 60
+
+    /// An alarm can't be switched off, deleted or edited from an hour before it
+    /// rings until its missions (and wake-up check) are done, so a half-asleep you
+    /// can't talk your way out of it. Returns when it unlocks, or nil if it isn't locked.
+    func lockedUntil(_ config: AlarmConfig, now: Date = Date()) -> Date? {
+        guard config.enabled else { return nil }
+        if let s = state.sessions[config.id], s.isActive(at: now) || s.isCheckPending(at: now) {
+            return s.end.addingTimeInterval(60)
+        }
+        guard let next = WakePlanner.nextOccurrence(of: config, after: now),
+              next.timeIntervalSince(now) <= Self.lockLead else { return nil }
+        return next
+    }
+
+    func isLocked(_ id: UUID, now: Date = Date()) -> Bool {
+        config(id: id).flatMap { lockedUntil($0, now: now) } != nil
+    }
+
+    /// Saves a new or changed alarm. Refuses changes to a locked one (returns false).
+    @discardableResult
+    func upsert(_ config: AlarmConfig) -> Bool {
+        if isLocked(config.id) { return false }
         var config = config
         if !config.repeats {
             // Re-arm a one-shot for the next time its hour:minute comes around.
@@ -98,13 +121,18 @@ final class AlarmStore {
             state.configs.append(config)
         }
         save()
+        return true
     }
 
-    func delete(id: UUID) {
+    /// Deletes an alarm unless it's locked (returns false).
+    @discardableResult
+    func delete(id: UUID) -> Bool {
+        if isLocked(id) { return false }
         if let photo = config(id: id)?.photoID { PhotoStore.delete(photo) }
         state.configs.removeAll { $0.id == id }
         state.sessions[id] = nil
         save()
+        return true
     }
 
     func mutate(_ body: (inout PersistedState) -> Void) {

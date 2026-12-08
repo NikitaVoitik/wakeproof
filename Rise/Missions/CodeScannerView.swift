@@ -63,7 +63,7 @@ struct ScanMissionView: View {
                     matched = true
                     setTorch(false)
                     Task {
-                        try? await Task.sleep(for: .milliseconds(250))
+                        try? await Task.sleep(for: SuccessTiming.beat)
                         onComplete()
                     }
                 } else {
@@ -108,6 +108,7 @@ struct ScanMissionView: View {
             .padding(.bottom, 28)
             .animation(.easeOut(duration: 0.2), value: wrongCode)
         }
+        .successBadge(matched ? "Code matched" : nil)
         .sensoryFeedback(.error, trigger: wrongCount)
         .onDisappear { setTorch(false) }
     }

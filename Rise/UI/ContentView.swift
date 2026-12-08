@@ -13,6 +13,8 @@ struct ContentView: View {
     @State private var showingExpiry = false
     @State private var showingHistory = false
     @State private var quickSet: Date?
+    /// Shown when you try to switch off, edit or delete a locked alarm.
+    @State private var lockNotice: (label: String, ringsAt: Date?)?
     @State private var startTap = 0
     /// Light angle behind the glass, from the scroll position.
     @State private var reedShift: CGFloat = 0
@@ -209,6 +211,12 @@ struct ContentView: View {
                    message: "Same missions and backups as your regular alarm. It deletes itself once you're up.") { EmptyView() }
                 .transition(.opacity)
         }
+        if let lockNotice {
+            Notice(systemImage: "lock.fill", title: "\(lockNotice.label) is locked",
+                   message: lockNotice.ringsAt.map { "It rings at \($0.formatted(date: .omitted, time: .shortened)). Alarms lock an hour before they ring and unlock once you're up." }
+                       ?? "It can't be switched off, edited or deleted until you've finished this morning's missions.") { EmptyView() }
+                .transition(.opacity)
+        }
         if testScheduled {
             Notice(systemImage: "bell.badge.fill", title: "Test alarm in 10 seconds",
                    message: "Lock your phone. Tap Mission on the alarm to try the whole morning.") { EmptyView() }
@@ -305,10 +313,25 @@ struct ContentView: View {
     }
 
     private func edit(_ config: AlarmConfig, isNew: Bool) {
+        if !isNew, refuseIfLocked(config) { return }
         editing = EditRequest(config: config, isNew: isNew)
     }
 
+    /// Explains the lock instead of opening or changing a locked alarm.
+    private func refuseIfLocked(_ config: AlarmConfig) -> Bool {
+        guard let until = store.lockedUntil(config) else { return false }
+        // Before it rings, `until` is the ring time; during the morning it's the end of the chain.
+        let morningOpen = store.session(for: config.id).map { $0.isActive(at: .now) || $0.isCheckPending(at: .now) } == true
+        withAnimation { lockNotice = (config.displayLabel, morningOpen ? nil : until) }
+        Task {
+            try? await Task.sleep(for: .seconds(6))
+            withAnimation { lockNotice = nil }
+        }
+        return true
+    }
+
     private func toggle(_ config: AlarmConfig, _ enabled: Bool) {
+        if refuseIfLocked(config) { return }
         var updated = config
         updated.enabled = enabled
         store.upsert(updated)
@@ -365,6 +388,7 @@ struct ContentView: View {
                 store.upsert(copy)
             },
             delete: { config in
+                if refuseIfLocked(config) { return }
                 store.delete(id: config.id)
                 Task { await AlarmScheduler.sync() }
             }
