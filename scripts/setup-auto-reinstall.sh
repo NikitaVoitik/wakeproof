@@ -41,7 +41,11 @@ PLIST
     ;;
   status)
     if launchctl print "gui/$UID/$LABEL" >/dev/null 2>&1; then echo "On"; else echo "Off"; fi
-    [[ -f "$STATE/installed-expiry" ]] && echo "Installed build valid until: $(cat "$STATE/installed-expiry")"
+    [[ -f "$STATE/installed-expiry" ]] && echo "Rise valid until:  $(cat "$STATE/installed-expiry")"
+    FERRO="$HOME/Library/Application Support/Ferro/installed-expiry"
+    [[ -f "$FERRO" ]] && echo "Ferro valid until: $(cat "$FERRO")"
+    BICING="$HOME/Library/Application Support/Bicing/installed-expiry"
+    [[ -f "$BICING" ]] && echo "Bicing valid until: $(cat "$BICING")"
     [[ -f "$STATE/near-since" ]] && echo "iPhone nearby since: $(date -r "$(cat "$STATE/near-since")")"
     tail -n 5 "$STATE/auto-reinstall.log" 2>/dev/null || true
     ;;
