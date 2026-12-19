@@ -11,6 +11,7 @@ struct RiseApp: App {
                 .task {
                     // Authorization is requested from a user action (banner / first save):
                     // AlarmKit silently denies prompts fired during launch.
+                    PhotoStore.backUp(AlarmStore.shared.state.configs.compactMap(\.photoID))
                     await SigningExpiry.scheduleReminders()
                     await SelfCheck.runIfRequested()
                 }

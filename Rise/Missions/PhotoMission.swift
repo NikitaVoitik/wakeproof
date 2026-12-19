@@ -4,7 +4,12 @@ import Vision
 
 /// Reference photos for the Photo mission, kept in Application Support. Matching
 /// uses on-device Vision feature prints: nothing leaves the phone.
+///
+/// Each photo and its print are also kept in the Keychain, so a Photo mission still
+/// works after Rise is deleted and reinstalled (the files are rewritten on first use).
 enum PhotoStore {
+    private static let vault = KeychainVault()
+
     private static var folder: URL {
         let url = URL.applicationSupportDirectory.appending(path: "RisePhotos", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -13,6 +18,29 @@ enum PhotoStore {
 
     private static func imageURL(_ id: String) -> URL { folder.appending(path: "\(id).jpg") }
     private static func printURL(_ id: String) -> URL { folder.appending(path: "\(id).print") }
+
+    /// The photo's two files, each with its Keychain account.
+    private static func files(_ id: String) -> [(url: URL, account: String)] {
+        [(imageURL(id), "photo.\(id).jpg"), (printURL(id), "photo.\(id).print")]
+    }
+
+    /// Brings back files a reinstall wiped, from the Keychain copy.
+    private static func restoreIfMissing(_ id: String) {
+        for file in files(id) where !FileManager.default.fileExists(atPath: file.url.path) {
+            guard let data = vault.read(file.account) else { continue }
+            try? data.write(to: file.url, options: .completeFileProtectionUntilFirstUserAuthentication)
+        }
+    }
+
+    /// Copies photos saved before the Keychain backup existed.
+    static func backUp(_ ids: [String]) {
+        for id in ids {
+            for file in files(id) where vault.read(file.account) == nil {
+                guard let data = try? Data(contentsOf: file.url) else { continue }
+                vault.write(data, file.account)
+            }
+        }
+    }
 
     /// Saves the reference photo and its feature print. Returns its ID.
     static func save(_ image: UIImage) async -> String? {
@@ -30,21 +58,27 @@ enum PhotoStore {
         } catch {
             return nil
         }
+        vault.write(jpeg, "photo.\(id).jpg")
+        vault.write(printData, "photo.\(id).print")
         return id
     }
 
     static func thumbnail(_ id: String) -> UIImage? {
-        UIImage(contentsOfFile: imageURL(id).path)
+        restoreIfMissing(id)
+        return UIImage(contentsOfFile: imageURL(id).path)
     }
 
     static func delete(_ id: String) {
-        try? FileManager.default.removeItem(at: imageURL(id))
-        try? FileManager.default.removeItem(at: printURL(id))
+        for file in files(id) {
+            try? FileManager.default.removeItem(at: file.url)
+            vault.delete(file.account)
+        }
     }
 
     /// Distance between the reference and a new photo: about 0 for the same view,
     /// larger the more it differs. nil if either can't be read.
     static func distance(from id: String, to image: UIImage) async -> Float? {
+        restoreIfMissing(id)
         let url = printURL(id)
         let small = normalized(image, maxSide: 1024)
         return await Task.detached(priority: .userInitiated) {

@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// Persisted app state. Everything lives in one small JSON blob in UserDefaults.
+/// Persisted app state. Everything lives in one small JSON blob in UserDefaults,
+/// mirrored to the Keychain so alarms come back after the app is deleted and reinstalled.
 struct PersistedState: Codable {
     var configs: [AlarmConfig] = []
     /// Current wake session per config ID.
@@ -46,6 +47,7 @@ final class AlarmStore {
 
     private static let key = "rise.state.v1"
     private let defaults: UserDefaults
+    private let vault: BackupVault
 
     private(set) var state: PersistedState
 
@@ -56,11 +58,22 @@ final class AlarmStore {
     /// the mission screen doesn't make you start over. Not persisted on purpose.
     var missionProgress: [UUID: Int] = [:]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, vault: BackupVault = KeychainVault()) {
         self.defaults = defaults
+        self.vault = vault
         if let data = defaults.data(forKey: Self.key),
            let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) {
             state = decoded
+            // Builds before the backup existed never wrote one.
+            vault.write(data, Self.key)
+        } else if let data = vault.read(Self.key),
+                  var restored = try? JSONDecoder().decode(PersistedState.self, from: data) {
+            // Fresh install over a deleted Rise: iOS dropped its alarms with the app,
+            // so nothing is armed. The next sync arms them again once alarms are allowed.
+            restored.scheduledMain = [:]
+            restored.scheduledBackups = [:]
+            state = restored
+            save()
         } else {
             state = PersistedState()
         }
@@ -159,6 +172,7 @@ final class AlarmStore {
     private func save() {
         if let data = try? JSONEncoder().encode(state) {
             defaults.set(data, forKey: Self.key)
+            vault.write(data, Self.key)
         }
     }
 }

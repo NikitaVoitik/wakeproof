@@ -268,7 +268,7 @@ final class WakePlannerTests: XCTestCase {
     @MainActor
     private func lockStore(_ c: AlarmConfig) -> AlarmStore {
         let defaults = UserDefaults(suiteName: "rise.tests.lock.\(UUID().uuidString)")!
-        let store = AlarmStore(defaults: defaults)
+        let store = AlarmStore(defaults: defaults, vault: MemoryVault())
         store.mutate { $0.configs = [c] }
         return store
     }
